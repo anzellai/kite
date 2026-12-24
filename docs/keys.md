@@ -80,7 +80,7 @@ In Insert mode: text, Backspace, Delete, Enter (keeps the indent), Tab
 
 | Key | Action |
 |---|---|
-| `/` / `?` | search forward / backward (plain text); the match is selected |
+| `/` / `?` | search forward / backward; the match is selected. The pattern is a regex (RE2), and one that does not compile is plain text |
 | `n` / `N` | next / previous match (wraps round, with a message) |
 | `*` | search the word under the cursor |
 

@@ -513,6 +513,17 @@ def search_forward_backward():
 
 
 @test
+def search_regex():
+    with Ctx() as k:
+        s = k.keys("/[a-z]+ta<ret>")
+        eq((sel(s)[0], seltext(s)), ((1, 7), "beta"), "a regex pattern")
+        s = k.keys("n")
+        eq(seltext(s), "delta", "n with a regex")
+        s = k.keys("gg/(epsilon<ret>")
+        eq((sel(s)[0], seltext(s)), ((2, 9), "(epsilon"), "an invalid regex is plain text")
+
+
+@test
 def search_wraps_and_star():
     with Ctx() as k:
         s = k.keys("G/alpha<ret>")

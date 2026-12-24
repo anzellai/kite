@@ -39,6 +39,7 @@ import Sky.Core.Dict as Dict
 import Sky.Core.Error as Error
 import Sky.Core.List as List
 import Sky.Core.Process as Process
+import Sky.Core.Regex as Regex
 import Sky.Core.String as String
 import Sky.Core.Tuple as Tuple
 import Kite.Buffer as Buffer exposing (Buffer)
@@ -1850,11 +1851,10 @@ searchNext forward m =
                      else
                          S.selFrom d.sel) of
 
-                Just ( p, wrapped ) ->
+                Just ( ( p, len ), wrapped ) ->
                     let
                         m2 = pushJump m
-                        endP =
-                            pos p.line (p.col + String.length m.search - 1)
+                        endP = pos p.line (p.col + len - 1)
                         m3 =
                             setDoc
                                 { d
@@ -1875,12 +1875,32 @@ searchNext forward m =
 
 {-| Find `needle` after (or before) `from`, wrapping round the buffer. Returns
 the match start and whether the search wrapped. -}
-findText : Bool -> String -> Buffer -> Pos -> Maybe ( Pos, Bool )
+{-| Matches of a search pattern in one line, as (column, length). The pattern
+is a regex (RE2) like in Helix; one that does not compile is plain text. -}
+matcher : String -> String -> List ( Int, Int )
+matcher needle =
+    case Regex.fromString needle of
+
+        Ok re ->
+            \line ->
+                List.map
+                    (\mt -> ( mt.index, max 1 (String.length mt.match) ))
+                    (Regex.findAllMatches re line)
+
+        Err _ ->
+            \line ->
+                List.map
+                    (\i -> ( i, String.length needle ))
+                    (String.indexes needle line)
+
+
+findText : Bool -> String -> Buffer -> Pos -> Maybe ( ( Pos, Int ), Bool )
 findText forward needle buf from =
     let
         count = Buffer.lineCount buf
+        find = matcher needle
         inLine l pred =
-            List.filter pred (String.indexes needle (Buffer.get l buf))
+            List.filter (\( c, _ ) -> pred c) (find (Buffer.get l buf))
         fwd i =
             if i >= count then
                 wrapFwd 0
@@ -1888,8 +1908,8 @@ findText forward needle buf from =
             else
                 case inLine i (\c -> i /= from.line || c > from.col) of
 
-                    c :: _ ->
-                        Just ( pos i c, False )
+                    ( c, len ) :: _ ->
+                        Just ( ( pos i c, len ), False )
 
                     [] ->
                         fwd (i + 1)
@@ -1900,8 +1920,8 @@ findText forward needle buf from =
             else
                 case inLine i (\c -> i /= from.line || c <= from.col) of
 
-                    c :: _ ->
-                        Just ( pos i c, True )
+                    ( c, len ) :: _ ->
+                        Just ( ( pos i c, len ), True )
 
                     [] ->
                         wrapFwd (i + 1)
@@ -1913,8 +1933,8 @@ findText forward needle buf from =
                 case List.reverse
                          (inLine i (\c -> i /= from.line || c < from.col)) of
 
-                    c :: _ ->
-                        Just ( pos i c, False )
+                    ( c, len ) :: _ ->
+                        Just ( ( pos i c, len ), False )
 
                     [] ->
                         bwd (i - 1)
@@ -1926,8 +1946,8 @@ findText forward needle buf from =
                 case List.reverse
                          (inLine i (\c -> i /= from.line || c >= from.col)) of
 
-                    c :: _ ->
-                        Just ( pos i c, True )
+                    ( c, len ) :: _ ->
+                        Just ( ( pos i c, len ), True )
 
                     [] ->
                         wrapBwd (i - 1)

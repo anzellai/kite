@@ -27,6 +27,9 @@ nix develop -c ./scripts/build.sh                # build only: kite-out/kite
 nix develop -c make test                          # every test
 ```
 
+There is no `nix build` package yet: the Sky build fetches Go modules, which a
+Nix sandbox does not allow. Build inside `nix develop` as above.
+
 `kite --help` prints the usage. Ctrl-C always quits (and drops changes).
 
 ## Config
@@ -129,7 +132,7 @@ That deletes the first line of `notes.txt` and writes the file.
 
 ## Known limits (round 1)
 
-- One selection (no multiple cursors). Search is plain text.
+- One selection (no multiple cursors).
 - Wide (CJK) characters count as one cell.
 - The terminal loop waits 50 ms after Esc before it acts on it (the Sky
   runtime tells Esc from Alt sequences that way).

@@ -19,3 +19,4 @@ result
 result-*
 .direnv/
 kite-out/
+__pycache__/
