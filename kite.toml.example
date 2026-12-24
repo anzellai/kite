@@ -24,11 +24,16 @@ picker-selected = "#45475a"
 tree-dir = "#89b4fa"
 tree-file = "#cdd6f4"
 border = "#585b70"
+warning = "#f9e2af"       # diagnostics: warning sign and underline
+info = "#89dceb"          # diagnostics: info and hint
+hint = "#94e2d5"
+popup = "#313244"         # hover, signature help and completion
 
 [editor]
 tab-width = 4             # spaces for Tab, > and <
 line-numbers = "relative" # relative, absolute or off
 scrolloff = 3             # lines kept above and below the cursor
+format-on-save = true     # format with the language server before a write
 
 [keys.normal]
 # key = built-in action name, or ":command". Keys: one character, or a name
@@ -54,3 +59,14 @@ case "$KITE_FILE" in
   *) echo "message no formatter for $KITE_FILE" ;;
 esac
 '''
+
+# Language servers. Nothing to set: for each language Kite tries the usual
+# servers (docs/lsp.md) and uses the first one on PATH. A table here
+# replaces them for one language.
+#
+# [lsp.python]
+# command = "pylsp"
+# args = ["-v"]
+#
+# [lsp.rust]
+# enabled = false

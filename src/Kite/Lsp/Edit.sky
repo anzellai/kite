@@ -1,0 +1,448 @@
+module Kite.Lsp.Edit exposing
+    ( LspPos
+    , Range
+    , TextEdit
+    , applyEdits
+    , filterBy
+    , fromCol
+    , matchRank
+    , pathToUri
+    , stripSnippet
+    , toCol
+    , uriToPath
+    )
+
+{-| Pure helpers for LSP data: positions in the server's encoding, text edits
+on a buffer, the completion filter, snippets, and file URIs.
+
+Kite counts columns in code points. A server counts in UTF-16 units unless it
+agreed to UTF-32 (code points) at start-up; `toCol` and `fromCol` convert. -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Char as Char
+import Sky.Core.List as List
+import Sky.Core.String as String
+import Kite.Buffer as Buffer exposing (Buffer)
+
+type alias LspPos =
+    { line : Int
+    , character : Int
+    }
+
+type alias Range =
+    { start : LspPos
+    , end : LspPos
+    }
+
+type alias TextEdit =
+    { range : Range
+    , newText : String
+    }
+
+
+-- ── Positions ──────────────────────────────────────────────────────
+units : String -> Char -> Int
+units enc c =
+    if enc == "utf-16" && Char.toCode c > 65535 then
+        2
+
+    else if enc == "utf-8" then
+        let
+            n = Char.toCode c
+        in
+            if n < 128 then
+                1
+
+            else if n < 2048 then
+                2
+
+            else if n < 65536 then
+                3
+
+            else
+                4
+
+    else
+        1
+
+
+{-| The code point column of a server `character` on `line`. -}
+toCol : String -> String -> Int -> Int
+toCol enc line character =
+    if enc == "utf-32" then
+        min character (String.length line)
+
+    else
+        let
+            go cs u col =
+                case cs of
+
+                    [] ->
+                        col
+
+                    c :: rest ->
+                        let
+                            next = u + units enc c
+                        in
+                            if next > character then
+                                col
+
+                            else
+                                go rest next (col + 1)
+        in
+            go (String.toList line) 0 0
+
+
+{-| The server `character` of a code point column on `line`. -}
+fromCol : String -> String -> Int -> Int
+fromCol enc line col =
+    if enc == "utf-32" then
+        col
+
+    else
+        List.foldl
+            (\c n -> n + units enc c)
+            0
+            (List.take col (String.toList line))
+            + max 0 (col - String.length line)
+
+
+-- ── Text edits ─────────────────────────────────────────────────────
+before : ( LspPos, Int ) -> ( LspPos, Int ) -> Int
+before ( a, i ) ( b, j ) =
+    if a.line /= b.line then
+        a.line - b.line
+
+    else if a.character /= b.character then
+        a.character - b.character
+
+    else
+        i - j
+
+
+{-| Apply LSP text edits to the lines of a document (the buffer holds every
+line the server sees, so a document that ends with a newline has a last empty
+line). Edits do not overlap; they are applied from the last to the first, so
+each range still means what the server meant. -}
+applyEdits : String -> List TextEdit -> Buffer -> Buffer
+applyEdits enc edits buf =
+    let
+        indexed = List.indexedMap (\i e -> ( i, e )) edits
+        ordered =
+            List.reverse
+                (List.sortWith
+                    (\( i, a ) ( j, b ) ->
+                        before ( a.range.start, i ) ( b.range.start, j ))
+                    indexed)
+    in
+        List.foldl (\( _, e ) b -> applyOne enc e b) buf ordered
+
+
+applyOne : String -> TextEdit -> Buffer -> Buffer
+applyOne enc e buf =
+    let
+        count = Buffer.lineCount buf
+        posOf p =
+            if p.line >= count then
+                let
+                    l = count - 1
+                in
+                    ( l, String.length (Buffer.get l buf) )
+
+            else if p.line < 0 then
+                ( 0, 0 )
+
+            else
+                ( p.line, toCol enc (Buffer.get p.line buf) p.character )
+        ( sl, sc ) = posOf e.range.start
+        ( el0, ec0 ) = posOf e.range.end
+        ( el, ec ) =
+            if el0 < sl || (el0 == sl && ec0 < sc) then
+                ( sl, sc )
+
+            else
+                ( el0, ec0 )
+        prefix = String.left sc (Buffer.get sl buf)
+        suffix = String.dropLeft ec (Buffer.get el buf)
+        newLines = String.split "\n" (prefix ++ e.newText ++ suffix)
+    in
+        Buffer.replaceLines sl (el + 1) newLines buf
+
+
+-- ── Completion filter ──────────────────────────────────────────────
+isSubsequence : List Char -> List Char -> Bool
+isSubsequence needle hay =
+    case needle of
+
+        [] ->
+            True
+
+        n :: ns ->
+            case hay of
+
+                [] ->
+                    False
+
+                h :: hs ->
+                    if n == h then
+                        isSubsequence ns hs
+
+                    else
+                        isSubsequence needle hs
+
+
+{-| How well `candidate` matches what was typed: 0 a prefix with the same
+case, 1 a prefix ignoring case, 2 the letters in order (fuzzy), Nothing no
+match. An empty prefix matches everything with 0. -}
+matchRank : String -> String -> Maybe Int
+matchRank prefix candidate =
+    if prefix == "" || String.startsWith prefix candidate then
+        Just 0
+
+    else
+        let
+            p = String.toLower prefix
+            c = String.toLower candidate
+        in
+            if String.startsWith p c then
+                Just 1
+
+            else if isSubsequence (String.toList p) (String.toList c) then
+                Just 2
+
+            else
+                Nothing
+
+
+{-| Keep the items that match, best rank first, the server's order kept within
+a rank. -}
+filterBy : (a -> String) -> String -> List a -> List a
+filterBy key prefix items =
+    let
+        ranked =
+            List.filterMap
+                (\( i, item ) ->
+                    Maybe.map
+                        (\r -> ( r, i, item ))
+                        (matchRank prefix (key item)))
+                (List.indexedMap (\i x -> ( i, x )) items)
+    in
+        List.map
+            (\( _, _, item ) -> item)
+            (List.sortWith
+                (\( r1, i1, _ ) ( r2, i2, _ ) ->
+                    if r1 /= r2 then
+                        r1 - r2
+
+                    else
+                        i1 - i2)
+                ranked)
+
+
+-- ── Snippets ───────────────────────────────────────────────────────
+{-| A snippet as plain text: `${1:name}` gives `name`, `$1` and `$0` give
+nothing, `\$` gives `$`. -}
+stripSnippet : String -> String
+stripSnippet s =
+    let
+        go cs acc =
+            case cs of
+
+                [] ->
+                    String.concat (List.reverse acc)
+
+                '\\' :: c :: rest ->
+                    go rest (String.fromChar c :: acc)
+
+                '$' :: '{' :: rest ->
+                    let
+                        body = takeBraced rest 0 []
+                    in
+                        go
+                            body.rest
+                            (stripSnippet (placeholderText body.text) :: acc)
+
+                '$' :: c :: rest ->
+                    if Char.isDigit c then
+                        go (dropDigits rest) acc
+
+                    else
+                        go (c :: rest) ("$" :: acc)
+
+                c :: rest ->
+                    go rest (String.fromChar c :: acc)
+    in
+        go (String.toList s) []
+
+
+dropDigits : List Char -> List Char
+dropDigits cs =
+    case cs of
+
+        c :: rest ->
+            if Char.isDigit c then
+                dropDigits rest
+
+            else
+                cs
+
+        [] ->
+            []
+
+
+takeBraced : List Char -> Int -> List Char -> { text : String, rest : List Char }
+takeBraced cs depth acc =
+    case cs of
+
+        [] ->
+            { text = String.fromList (List.reverse acc), rest = [] }
+
+        '\\' :: c :: rest ->
+            takeBraced rest depth (c :: '\\' :: acc)
+
+        '{' :: rest ->
+            takeBraced rest (depth + 1) ('{' :: acc)
+
+        '}' :: rest ->
+            if depth == 0 then
+                { text = String.fromList (List.reverse acc), rest = rest }
+
+            else
+                takeBraced rest (depth - 1) ('}' :: acc)
+
+        c :: rest ->
+            takeBraced rest depth (c :: acc)
+
+
+{-| `1:name` gives `name`; `1|a,b|` gives `a`; `1` gives nothing. -}
+placeholderText : String -> String
+placeholderText body =
+    let
+        digits =
+            String.fromList
+                (List.filter Char.isDigit (List.take 3 (String.toList body)))
+        afterNum =
+            String.dropLeft
+                (String.length
+                    (String.fromList (takeDigits (String.toList body))))
+                body
+    in
+        if String.startsWith ":" afterNum then
+            String.dropLeft 1 afterNum
+
+        else if String.startsWith "|" afterNum then
+            Maybe.withDefault
+                ""
+                (List.head (String.split "," (String.replace "|" "" afterNum)))
+
+        else if digits /= "" then
+            ""
+
+        else
+            -- A variable such as ${TM_FILENAME}: drop it.
+            ""
+
+
+takeDigits : List Char -> List Char
+takeDigits cs =
+    case cs of
+
+        c :: rest ->
+            if Char.isDigit c then
+                c :: takeDigits rest
+
+            else
+                []
+
+        [] ->
+            []
+
+
+-- ── URIs ───────────────────────────────────────────────────────────
+hexDigits : String
+hexDigits =
+    "0123456789ABCDEF"
+
+
+keepChar : Char -> Bool
+keepChar c =
+    Char.isAlpha c && Char.toCode c < 128 || Char.isDigit c
+        || String.contains (String.fromChar c) "/-._~:@!$&'()*+,;="
+
+
+{-| `/a b/c.go` gives `file:///a%20b/c.go`. -}
+pathToUri : String -> String
+pathToUri path =
+    "file://"
+        ++ String.concat
+               (List.map
+                   (\c ->
+                       if keepChar c then
+                           String.fromChar c
+
+                       else
+                           String.concat
+                               (List.map
+                                   (\b ->
+                                       "%"
+                                           ++ String.slice
+                                                  (b // 16)
+                                                  (b // 16 + 1)
+                                                  hexDigits
+                                           ++ String.slice
+                                                  (modBy 16 b)
+                                                  (modBy 16 b + 1)
+                                                  hexDigits)
+                                   (String.toBytes (String.fromChar c))))
+                   (String.toList path))
+
+
+hexValue : Char -> Maybe Int
+hexValue c =
+    let
+        n = Char.toCode c
+    in
+        if n >= 48 && n <= 57 then
+            Just (n - 48)
+
+        else if n >= 65 && n <= 70 then
+            Just (n - 55)
+
+        else if n >= 97 && n <= 102 then
+            Just (n - 87)
+
+        else
+            Nothing
+
+
+{-| `file:///a%20b/c.go` gives `/a b/c.go`. Not a file URI: Nothing. -}
+uriToPath : String -> Maybe String
+uriToPath uri =
+    if String.startsWith "file://" uri then
+        let
+            body = String.dropLeft 7 uri
+            go cs acc =
+                case cs of
+
+                    [] ->
+                        List.reverse acc
+
+                    '%' :: a :: b :: rest ->
+                        case ( hexValue a, hexValue b ) of
+
+                            ( Just x, Just y ) ->
+                                go rest ((x * 16 + y) :: acc)
+
+                            _ ->
+                                go (a :: b :: rest) (37 :: acc)
+
+                    c :: rest ->
+                        go
+                            rest
+                            (List.reverse (String.toBytes (String.fromChar c))
+                                ++ acc)
+        in
+            Just (String.fromBytes (go (String.toList body) []))
+
+    else
+        Nothing

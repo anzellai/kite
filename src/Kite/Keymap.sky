@@ -388,6 +388,19 @@ defaultNormal =
     , ( "space p", "clipboard_paste" )
     , ( "space ?", "help" )
     , ( "space w", "save" )
+    , ( "g d", "goto_definition" )
+    , ( "g y", "goto_type_definition" )
+    , ( "g i", "goto_implementation" )
+    , ( "g r", "goto_references" )
+    , ( "K", "hover" )
+    , ( "] d", "next_diagnostic" )
+    , ( "[ d", "prev_diagnostic" )
+    , ( "space d", "diagnostics_picker" )
+    , ( "space D", "workspace_diagnostics" )
+    , ( "space r", "rename_symbol" )
+    , ( "space a", "code_action" )
+    , ( "space s", "document_symbols" )
+    , ( "space =", "format" )
     ]
 
 
@@ -482,6 +495,20 @@ actionNames =
     , ( "help", "list every key and command" )
     , ( "save", "write the buffer" )
     , ( "normal_mode", "leave insert mode" )
+    , ( "goto_definition", "go to the definition (LSP)" )
+    , ( "goto_type_definition", "go to the type definition (LSP)" )
+    , ( "goto_implementation", "go to the implementation (LSP)" )
+    , ( "goto_references", "list the references (LSP)" )
+    , ( "hover", "show the type and docs under the cursor (LSP)" )
+    , ( "next_diagnostic", "go to the next diagnostic" )
+    , ( "prev_diagnostic", "go to the previous diagnostic" )
+    , ( "diagnostics_picker", "pick a diagnostic of this file" )
+    , ( "workspace_diagnostics", "pick a diagnostic of any file" )
+    , ( "rename_symbol", "rename the symbol under the cursor (LSP)" )
+    , ( "code_action", "pick a code action (LSP)" )
+    , ( "document_symbols", "pick a symbol of this file (LSP)" )
+    , ( "format", "format the buffer (LSP)" )
+    , ( "lsp_info", "list the language servers" )
     ]
 
 

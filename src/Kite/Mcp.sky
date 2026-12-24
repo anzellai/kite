@@ -20,12 +20,17 @@ import Sky.Core.Json.Decode as Decode exposing (Decoder)
 import Sky.Core.Json.Encode as Encode
 import Sky.Core.List as List
 import Sky.Core.String as String
+import Sky.Core.Process as Process exposing (Process)
+import Sky.Core.System as System
 import Sky.Core.Task as Task exposing (Step(..))
+import Sky.Core.Time as Time
 import Kite.Boot as Boot
 import Kite.Buffer as Buffer
 import Kite.Editor as E exposing (Mode(..), Model, PromptKind(..))
 import Kite.Effects as Effects
 import Kite.Keymap as Keymap
+import Kite.Lsp.Frame as Frame
+import Kite.Lsp.Host as Host
 import Kite.Render as Render
 import Kite.Selection as S
 import Kite.Tree as Tree
@@ -35,9 +40,17 @@ protocolVersion : String
 protocolVersion =
     "2025-06-18"
 
+type alias Proc =
+    { proc : Process
+    , offset : Int
+    , buf : String
+    }
+
 type alias Session =
     { model : Model
     , emptyReads : Int
+    , host : Dict String Proc
+    , timers : List E.Msg
     }
 
 
@@ -46,9 +59,12 @@ serve argv =
     let
         boot <- Boot.load False argv
         ( model0, effects ) = E.init boot
-        model <- runEffects effects model0
+        s0 =
+            { model = model0, emptyReads = 0, host = Dict.empty, timers = [] }
+        s1 <- runEffects effects s0
+        s2 <- settle s1
     in
-        Task.loop loopStep { model = model, emptyReads = 0 }
+        Task.loop loopStep s2
 
 
 {-| Workaround: `Io.readLine` returns `Ok ""` at end of input, the same as an
@@ -62,7 +78,10 @@ loopStep session =
     in
         if String.trim line == "" then
             if session.emptyReads >= 1000 then
-                Task.succeed (Done ())
+                let
+                    _ <- closeAll session
+                in
+                    Task.succeed (Done ())
 
             else
                 Task.succeed
@@ -70,7 +89,7 @@ loopStep session =
 
         else
             let
-                ( reply, nextModel ) <- handleLine line session.model
+                ( reply, next ) <- handleLine line session
                 _ <-
                     case reply of
 
@@ -80,44 +99,307 @@ loopStep session =
                         Nothing ->
                             Task.succeed ()
             in
-                Task.succeed (Loop { model = nextModel, emptyReads = 0 })
+                Task.succeed (Loop { next | emptyReads = 0 })
+
+
+closeAll : Session -> Task Error ()
+closeAll s =
+    Task.sequence
+        (List.map
+            (\p -> Process.close p.proc |> Task.onError (\_ -> Task.succeed ()))
+            (Dict.values s.host))
+        |> Task.map (\_ -> ())
 
 
 -- ── Effects ────────────────────────────────────────────────────────
-runEffects : List E.Effect -> Model -> Task Error Model
-runEffects effects model =
+{-| Perform effects in order, feeding each answer back into the core. Server
+processes live here (`host`); timers (`Later`) wait in `timers` until the
+call has no request left in flight (see `settle`). -}
+runEffects : List E.Effect -> Session -> Task Error Session
+runEffects effects s =
     case effects of
 
         [] ->
-            Task.succeed model
+            Task.succeed s
 
         eff :: rest ->
-            case Effects.perform eff of
+            case eff of
 
-                Just task ->
+                E.LspStart r ->
                     let
-                        msg <- task
-                        ( next, more ) = E.update msg model
+                        started <- Host.spawn r.candidates r.root
                     in
-                        runEffects (more ++ rest) next
+                        case started of
 
-                Nothing ->
-                    runEffects rest model
+                            Ok ( p, command ) ->
+                                applyThen
+                                    (E.LspStarted r.key (Ok command))
+                                    rest
+                                    { s
+                                        | host =
+                                            Dict.insert
+                                                r.key
+                                                { proc = p
+                                                , offset = 0
+                                                , buf = ""
+                                                }
+                                                s.host
+                                    }
+
+                            Err reason ->
+                                applyThen
+                                    (E.LspStarted r.key (Err reason))
+                                    rest
+                                    s
+
+                E.LspSend r ->
+                    case Dict.get r.key s.host of
+
+                        Just p ->
+                            let
+                                _ <-
+                                    Process.write p.proc (Frame.encode r.body)
+                                        |> Task.toResult
+                            in
+                                runEffects rest s
+
+                        Nothing ->
+                            runEffects rest s
+
+                E.LspStop key ->
+                    case Dict.get key s.host of
+
+                        Just p ->
+                            let
+                                _ <- Process.close p.proc |> Task.toResult
+                            in
+                                runEffects
+                                    rest
+                                    { s | host = Dict.remove key s.host }
+
+                        Nothing ->
+                            runEffects rest s
+
+                E.Later r ->
+                    runEffects rest { s | timers = s.timers ++ [ r.msg ] }
+
+                _ ->
+                    case Effects.perform eff of
+
+                        Just task ->
+                            let
+                                msg <- task
+                            in
+                                applyThen msg rest s
+
+                        Nothing ->
+                            runEffects rest s
 
 
-applyMsgs : List E.Msg -> Model -> Task Error Model
-applyMsgs msgs model =
+applyThen : E.Msg -> List E.Effect -> Session -> Task Error Session
+applyThen msg rest s =
+    let
+        ( next, more ) = E.update msg s.model
+    in
+        runEffects (more ++ rest) { s | model = next }
+
+
+applyMsgs : List E.Msg -> Session -> Task Error Session
+applyMsgs msgs s =
     case msgs of
 
         [] ->
-            Task.succeed model
+            Task.succeed s
 
         msg :: rest ->
             let
-                ( next, effects ) = E.update msg model
-                settled <- runEffects effects next
+                settled <- applyThen msg [] s
             in
                 applyMsgs rest settled
+
+
+-- ── Language servers ───────────────────────────────────────────────
+{-| How long a call waits for language-server answers: `$KITE_LSP_WAIT_MS`,
+default 10 s. -}
+lspWaitMs : () -> Int
+lspWaitMs _ =
+    Maybe.withDefault
+        10000
+        (String.toInt (System.getenvOr "KITE_LSP_WAIT_MS" ""))
+
+
+{-| Read what every server has sent (waiting up to `ms` for each), and feed
+each complete message to the core. -}
+pump : Int -> Session -> Task Error Session
+pump ms s =
+    pumpKeys ms (Dict.keys s.host) s
+
+
+pumpKeys : Int -> List String -> Session -> Task Error Session
+pumpKeys ms keys s =
+    case keys of
+
+        [] ->
+            Task.succeed s
+
+        key :: rest ->
+            case Dict.get key s.host of
+
+                Just p ->
+                    let
+                        got <-
+                            Process.readWithin ms p.proc Process.Stdout p.offset
+                                |> Task.toResult
+                    in
+                        case got of
+
+                            Ok chunk ->
+                                let
+                                    fed =
+                                        Frame.feed
+                                            (if chunk.dropped then
+                                                ""
+
+                                            else
+                                                p.buf)
+                                            chunk.data
+                                    s2 =
+                                        { s
+                                            | host =
+                                                Dict.insert
+                                                    key
+                                                    { p
+                                                        | offset = chunk.next
+                                                        , buf = fed.rest
+                                                    }
+                                                    s.host
+                                        }
+                                    s3 <-
+                                        applyMsgs
+                                            (List.map
+                                                (E.LspIncoming key)
+                                                fed.messages)
+                                            s2
+                                in
+                                    if chunk.eof then
+                                        let
+                                            how <-
+                                                Process.wait p.proc
+                                                    |> Task.map Host.exitText
+                                                    |> Task.onError
+                                                           (\_ ->
+                                                               Task.succeed
+                                                                   "ended")
+                                            s4 <-
+                                                applyMsgs
+                                                    [ E.LspExited key how ]
+                                                    { s3
+                                                        | host =
+                                                            Dict.remove
+                                                                key
+                                                                s3.host
+                                                    }
+                                        in
+                                            pumpKeys ms rest s4
+
+                                    else
+                                        pumpKeys ms rest s3
+
+                            Err e ->
+                                let
+                                    s4 <-
+                                        applyMsgs
+                                            [ E.LspExited key (Error.toString e)
+                                            ]
+                                            { s
+                                                | host = Dict.remove key s.host
+                                            }
+                                in
+                                    pumpKeys ms rest s4
+
+                Nothing ->
+                    pumpKeys ms rest s
+
+
+fireTimers : Session -> Task Error Session
+fireTimers s =
+    applyMsgs s.timers { s | timers = [] }
+
+
+{-| Settle a call: read server answers until no request is in flight (then
+fire the timers it set, which may send more), or until the wait is over. So an
+answer always shows the result of `gd`, `K`, a completion or a format-on-save.
+Notifications such as diagnostics are not requests: see the `diagnostics`
+tool's `wait`. -}
+settle : Session -> Task Error Session
+settle s =
+    if Dict.isEmpty s.host && List.isEmpty s.timers then
+        Task.succeed s
+
+    else
+        let
+            now <- Time.now ()
+        in
+            settleUntil (now + lspWaitMs ()) s
+
+
+settleUntil : Int -> Session -> Task Error Session
+settleUntil deadline s =
+    let
+        busy = E.lspPendingCount s.model > 0
+        s1 <-
+            pump
+                (if busy then
+                    20
+
+                else
+                    1)
+                s
+    in
+        if E.lspPendingCount s1.model > 0 && not (Dict.isEmpty s1.host) then
+            let
+                now <- Time.now ()
+            in
+                if now >= deadline then
+                    fireTimers s1
+
+                else
+                    settleUntil deadline s1
+
+        else if not (List.isEmpty s1.timers) then
+            let
+                s2 <- fireTimers s1
+            in
+                settleUntil deadline s2
+
+        else
+            Task.succeed s1
+
+
+{-| Wait until the server published diagnostics for `path` since its last
+change, with at least `min` of them, or until `deadline`. -}
+waitDiagnostics : String -> Int -> Int -> Session -> Task Error Session
+waitDiagnostics path min deadline s =
+    let
+        done =
+            E.diagnosticsFresh path s.model
+                && List.length (E.diagnosticsFor path s.model) >= min
+    in
+        if done || Dict.isEmpty s.host then
+            Task.succeed s
+
+        else
+            let
+                now <- Time.now ()
+            in
+                if now >= deadline then
+                    Task.succeed s
+
+                else
+                    let
+                        s1 <- pump 20 s
+                    in
+                        waitDiagnostics path min deadline s1
 
 -- ── JSON-RPC ───────────────────────────────────────────────────────
 type alias Request =
@@ -163,7 +445,7 @@ errorResponse id code message =
             ])
 
 
-handleLine : String -> Model -> Task Error ( Maybe String, Model )
+handleLine : String -> Session -> Task Error ( Maybe String, Session )
 handleLine line model =
     case Decode.decodeString requestDecoder line of
 
@@ -188,7 +470,7 @@ handleLine line model =
                     handleRequest id req model
 
 
-handleRequest : Encode.Value -> Request -> Model -> Task Error ( Maybe String, Model )
+handleRequest : Encode.Value -> Request -> Session -> Task Error ( Maybe String, Session )
 handleRequest id req model =
     case req.method of
 
@@ -396,6 +678,22 @@ tools =
               ]
               [ "command" ])
     , tool
+          "diagnostics"
+          "Language-server diagnostics for a file (default: the current buffer). wait (ms) waits until the server has published diagnostics for the file since its last change, with at least min of them. all = every file."
+          (schema
+              [ ( "path", "string", "file path as the buffers show it" )
+              , ( "wait"
+                , "integer"
+                , "milliseconds to wait for fresh diagnostics"
+                )
+              , ( "min"
+                , "integer"
+                , "with wait: the least number of diagnostics to wait for"
+                )
+              , ( "all", "boolean", "diagnostics of every file" )
+              ]
+              [])
+    , tool
           "close"
           "Close the current buffer. Refuses unsaved changes unless force is true."
           (schema
@@ -421,183 +719,250 @@ argBool name args =
         (Decode.decodeValue (Decode.field name Decode.bool) args)
 
 
-withState : Model -> Task Error ( Outcome, Model )
-withState m =
-    Task.succeed ( ToolOk (stateJson m), m )
+withState : Session -> Task Error ( Outcome, Session )
+withState s =
+    Task.succeed ( ToolOk (stateJson s.model), s )
 
 
-missing : String -> Model -> Task Error ( Outcome, Model )
-missing name m =
-    Task.succeed ( ToolError ("missing argument: " ++ name), m )
+missing : String -> Session -> Task Error ( Outcome, Session )
+missing name s =
+    Task.succeed ( ToolError ("missing argument: " ++ name), s )
 
 
-callTool : String -> Encode.Value -> Model -> Task Error ( Outcome, Model )
-callTool name args m =
-    case name of
+diagJson : E.Diagnostic -> Encode.Value
+diagJson x =
+    Encode.object
+        [ ( "file", Encode.string x.path )
+        , ( "line", Encode.int (x.line + 1) )
+        , ( "col", Encode.int (x.col + 1) )
+        , ( "endLine", Encode.int (x.endLine + 1) )
+        , ( "endCol", Encode.int (x.endCol + 1) )
+        , ( "severity", Encode.string x.severity )
+        , ( "message", Encode.string x.message )
+        , ( "source", Encode.string x.source )
+        ]
 
-        "open" ->
-            case argString "path" args of
 
-                Just p ->
-                    let
-                        opened <- runCommand ("e " ++ p) m
-                    in
-                        withState opened
+callTool : String -> Encode.Value -> Session -> Task Error ( Outcome, Session )
+callTool name args s0 =
+    let
+        s <- settle s0
+        m = s.model
+    in
+        case name of
 
-                Nothing ->
-                    missing "path" m
+            "open" ->
+                case argString "path" args of
 
-        "keys" ->
-            case argString "keys" args of
+                    Just p ->
+                        let
+                            opened <- runCommand ("e " ++ p) s
+                            settled <- settle opened
+                        in
+                            withState settled
 
-                Just k ->
-                    let
-                        next <-
-                            applyMsgs
-                                (List.map E.KeyPress (Keymap.parseInput k))
-                                m
-                    in
-                        withState next
+                    Nothing ->
+                        missing "path" s
 
-                Nothing ->
-                    missing "keys" m
+            "keys" ->
+                case argString "keys" args of
 
-        "type" ->
-            case argString "text" args of
+                    Just k ->
+                        let
+                            next <-
+                                applyMsgs
+                                    (List.map E.KeyPress (Keymap.parseInput k))
+                                    s
+                            settled <- settle next
+                        in
+                            withState settled
 
-                Just t ->
-                    let
-                        keys = List.map typedKey (String.toList t)
-                        wrapped =
-                            if m.mode == Insert then
-                                keys
+                    Nothing ->
+                        missing "keys" s
 
-                            else
-                                [ "i" ] ++ keys ++ [ "esc" ]
-                        next <-
+            "type" ->
+                case argString "text" args of
+
+                    Just t ->
+                        let
+                            keys = List.map typedKey (String.toList t)
+                            wrapped =
+                                if m.mode == Insert then
+                                    keys
+
+                                else
+                                    [ "i" ] ++ keys ++ [ "esc" ]
+                        in
                             if m.mode == Insert || m.mode == Normal then
-                                applyMsgs (List.map E.KeyPress wrapped) m
+                                let
+                                    next <-
+                                        applyMsgs
+                                            (List.map E.KeyPress wrapped)
+                                            s
+                                    settled <- settle next
+                                in
+                                    withState settled
 
                             else
-                                Task.succeed m
-                    in
-                        if m.mode == Insert || m.mode == Normal then
-                            withState next
+                                Task.succeed
+                                    ( ToolError
+                                          "type works in Normal or Insert mode; press <esc> first"
+                                    , s
+                                    )
+
+                    Nothing ->
+                        missing "text" s
+
+            "state" ->
+                withState s
+
+            "diagnostics" ->
+                let
+                    d = E.currentDoc m
+                    path = Maybe.withDefault d.path (argString "path" args)
+                    wait = Maybe.withDefault 0 (argInt "wait" args)
+                    min = Maybe.withDefault 0 (argInt "min" args)
+                    now <- Time.now ()
+                    s2 <-
+                        if wait > 0 then
+                            waitDiagnostics path min (now + wait) s
 
                         else
-                            Task.succeed
-                                ( ToolError
-                                      "type works in Normal or Insert mode; press <esc> first"
-                                , m
-                                )
+                            Task.succeed s
+                    list =
+                        if argBool "all" args then
+                            List.concatMap
+                                identity
+                                (Dict.values s2.model.diagnostics)
 
-                Nothing ->
-                    missing "text" m
+                        else
+                            E.diagnosticsFor path s2.model
+                in
+                    Task.succeed
+                        ( ToolOk
+                              (Encode.object
+                                  [ ( "file", Encode.string path )
+                                  , ( "fresh"
+                                    , Encode.bool
+                                          (E.diagnosticsFresh path s2.model)
+                                    )
+                                  , ( "count", Encode.int (List.length list) )
+                                  , ( "diagnostics", Encode.list diagJson list )
+                                  , ( "lsp"
+                                    , Encode.string (E.lspStatusText s2.model)
+                                    )
+                                  ])
+                        , s2
+                        )
 
-        "state" ->
-            withState m
+            "buffer" ->
+                let
+                    d = E.currentDoc m
+                    count = Buffer.lineCount d.buffer
+                    a = Maybe.withDefault 1 (argInt "start" args)
+                    b = Maybe.withDefault count (argInt "end" args)
+                    lines =
+                        Buffer.slice (max 0 (a - 1)) (min count b) d.buffer
+                    textValue =
+                        case ( argInt "start" args, argInt "end" args ) of
 
-        "buffer" ->
-            let
-                d = E.currentDoc m
-                count = Buffer.lineCount d.buffer
-                a = Maybe.withDefault 1 (argInt "start" args)
-                b = Maybe.withDefault count (argInt "end" args)
-                lines = Buffer.slice (max 0 (a - 1)) (min count b) d.buffer
-                textValue =
-                    case ( argInt "start" args, argInt "end" args ) of
+                            ( Nothing, Nothing ) ->
+                                Buffer.toText d.finalNewline d.buffer
 
-                        ( Nothing, Nothing ) ->
-                            Buffer.toText d.finalNewline d.buffer
+                            _ ->
+                                String.join "\n" lines
+                in
+                    Task.succeed
+                        ( ToolOk
+                              (Encode.object
+                                  [ ( "file", Encode.string d.path )
+                                  , ( "lineCount", Encode.int count )
+                                  , ( "start", Encode.int (max 1 a) )
+                                  , ( "end", Encode.int (min count b) )
+                                  , ( "text", Encode.string textValue )
+                                  ])
+                        , s
+                        )
 
-                        _ ->
-                            String.join "\n" lines
-            in
-                Task.succeed
-                    ( ToolOk
-                          (Encode.object
-                              [ ( "file", Encode.string d.path )
-                              , ( "lineCount", Encode.int count )
-                              , ( "start", Encode.int (max 1 a) )
-                              , ( "end", Encode.int (min count b) )
-                              , ( "text", Encode.string textValue )
-                              ])
-                    , m
-                    )
+            "screen" ->
+                let
+                    rows = Maybe.withDefault m.rows (argInt "rows" args)
+                    cols = Maybe.withDefault m.cols (argInt "cols" args)
+                    ( sized, _ ) =
+                        if rows /= m.rows || cols /= m.cols then
+                            E.update (E.Resized rows cols) m
 
-        "screen" ->
-            let
-                rows = Maybe.withDefault m.rows (argInt "rows" args)
-                cols = Maybe.withDefault m.cols (argInt "cols" args)
-                ( sized, _ ) =
-                    if rows /= m.rows || cols /= m.cols then
-                        E.update (E.Resized rows cols) m
+                        else
+                            ( m, [] )
+                    f = Render.frame sized
+                    lines = Render.plainRows f
+                in
+                    Task.succeed
+                        ( ToolOk
+                              (Encode.object
+                                  [ ( "rows", Encode.int sized.rows )
+                                  , ( "cols", Encode.int sized.cols )
+                                  , ( "lines", Encode.list Encode.string lines )
+                                  , ( "text"
+                                    , Encode.string (String.join "\n" lines)
+                                    )
+                                  , ( "cursor"
+                                    , Encode.object
+                                          [ ( "row"
+                                            , Encode.int (f.cursorRow + 1)
+                                            )
+                                          , ( "col"
+                                            , Encode.int (f.cursorCol + 1)
+                                            )
+                                          , ( "shape"
+                                            , Encode.string
+                                                  (if f.insertCursor then
+                                                      "underline"
 
-                    else
-                        ( m, [] )
-                f = Render.frame sized
-                lines = Render.plainRows f
-            in
-                Task.succeed
-                    ( ToolOk
-                          (Encode.object
-                              [ ( "rows", Encode.int sized.rows )
-                              , ( "cols", Encode.int sized.cols )
-                              , ( "lines", Encode.list Encode.string lines )
-                              , ( "text"
-                                , Encode.string (String.join "\n" lines)
-                                )
-                              , ( "cursor"
-                                , Encode.object
-                                      [ ( "row", Encode.int (f.cursorRow + 1) )
-                                      , ( "col", Encode.int (f.cursorCol + 1) )
-                                      , ( "shape"
-                                        , Encode.string
-                                              (if f.insertCursor then
-                                                  "underline"
+                                                  else
+                                                      "block")
+                                            )
+                                          ]
+                                    )
+                                  ])
+                        , { s | model = sized }
+                        )
 
-                                              else
-                                                  "block")
-                                        )
-                                      ]
-                                )
-                              ])
-                    , sized
-                    )
+            "command" ->
+                case argString "command" args of
 
-        "command" ->
-            case argString "command" args of
+                    Just c ->
+                        let
+                            cmd =
+                                if String.startsWith ":" c then
+                                    String.dropLeft 1 c
 
-                Just c ->
-                    let
-                        cmd =
-                            if String.startsWith ":" c then
-                                String.dropLeft 1 c
+                                else
+                                    c
+                            next <- runCommand cmd s
+                            settled <- settle next
+                        in
+                            withState settled
+
+                    Nothing ->
+                        missing "command" s
+
+            "close" ->
+                let
+                    next <-
+                        runCommand
+                            (if argBool "force" args then
+                                "bc!"
 
                             else
-                                c
-                        next <- runCommand cmd m
-                    in
-                        withState next
+                                "bc")
+                            s
+                    settled <- settle next
+                in
+                    withState settled
 
-                Nothing ->
-                    missing "command" m
-
-        "close" ->
-            let
-                next <-
-                    runCommand
-                        (if argBool "force" args then
-                            "bc!"
-
-                        else
-                            "bc")
-                        m
-            in
-                withState next
-
-        other ->
-            Task.succeed ( ToolError ("unknown tool: " ++ other), m )
+            other ->
+                Task.succeed ( ToolError ("unknown tool: " ++ other), s )
 
 
 typedKey : Char -> String
@@ -618,11 +983,11 @@ typedKey c =
 
 
 {-| Run a : command from Normal mode: Esc out of any mode, then type it. -}
-runCommand : String -> Model -> Task Error Model
-runCommand cmd m =
+runCommand : String -> Session -> Task Error Session
+runCommand cmd s =
     let
         leave =
-            case m.mode of
+            case s.model.mode of
 
                 Normal ->
                     []
@@ -633,7 +998,7 @@ runCommand cmd m =
             leave ++ [ ":" ] ++ List.map typedKey (String.toList cmd)
                 ++ [ "ret" ]
     in
-        applyMsgs (List.map E.KeyPress keys) m
+        applyMsgs (List.map E.KeyPress keys) s
 
 
 -- ── State ──────────────────────────────────────────────────────────
@@ -670,6 +1035,9 @@ modeName m =
 
         Prompt GrepPrompt ->
             "grep"
+
+        Prompt RenamePrompt ->
+            "rename"
 
         Picking ->
             "picker"
@@ -760,4 +1128,77 @@ stateJson m =
             , ( "tree", treeJson )
             , ( "top", Encode.int (d.top + 1) )
             , ( "quit", Encode.bool m.quit )
+            , ( "language", Encode.string d.lang )
+            , ( "lsp"
+              , Encode.object
+                    [ ( "status", Encode.string (E.lspStatusText m) )
+                    , ( "pending", Encode.int (E.lspPendingCount m) )
+                    , ( "servers"
+                      , Encode.list
+                            (\sv ->
+                                Encode.object
+                                    [ ( "language", Encode.string sv.language )
+                                    , ( "command", Encode.string sv.command )
+                                    , ( "root", Encode.string sv.root )
+                                    , ( "status"
+                                      , Encode.string (statusName sv.status)
+                                      )
+                                    ])
+                            (Dict.values m.lsp)
+                      )
+                    ]
+              )
+            , ( "diagnostics"
+              , Encode.list diagJson (E.diagnosticsFor d.path m)
+              )
+            , ( "popup"
+              , case m.popup of
+
+                    Just p ->
+                        Encode.object
+                            [ ( "kind", Encode.string p.kind )
+                            , ( "text"
+                              , Encode.string (String.join "\n" p.lines)
+                              )
+                            ]
+
+                    Nothing ->
+                        Encode.null
+              )
+            , ( "completion"
+              , case m.completion of
+
+                    Just c ->
+                        Encode.object
+                            [ ( "index", Encode.int c.index )
+                            , ( "items"
+                              , Encode.list
+                                    (\i -> Encode.string i.label)
+                                    (List.take 50 c.shown)
+                              )
+                            ]
+
+                    Nothing ->
+                        Encode.null
+              )
             ]
+
+
+statusName : E.LspStatus -> String
+statusName st =
+    case st of
+
+        E.LspStarting ->
+            "starting"
+
+        E.LspInitializing ->
+            "initializing"
+
+        E.LspReady ->
+            "ready"
+
+        E.LspFailed r ->
+            "failed: " ++ r
+
+        E.LspOff ->
+            "stopped"

@@ -106,6 +106,51 @@
         }
       );
 
+      # `nix run . -- file.txt` (or `nix run github:...`): builds kite once
+      # into ~/.cache/kite/<source hash>/ with the pinned tools, then runs it
+      # with those tools first on PATH. The build is impure (the Sky build
+      # fetches Go modules), so it runs here, not in a Nix sandbox.
+      apps = forAllSystems (
+        system:
+        let
+          t = tools system;
+          pkgs = t.pkgs;
+          binPath = pkgs.lib.makeBinPath [
+            t.sky
+            t.go
+            pkgs.ripgrep
+            pkgs.fd
+            pkgs.sd
+            pkgs.gopls
+            pkgs.git
+            pkgs.coreutils
+          ];
+          runner = pkgs.writeShellScriptBin "kite" ''
+            set -eu
+            export PATH="${binPath}:$PATH"
+            export GOTOOLCHAIN=local
+            cache="''${XDG_CACHE_HOME:-$HOME/.cache}/kite/${builtins.baseNameOf self.outPath}"
+            if [ ! -x "$cache/kite-out/kite" ]; then
+              echo "kite: first run, building into $cache (a minute or two)..." >&2
+              rm -rf "$cache.tmp"
+              mkdir -p "$cache.tmp"
+              cp -R ${self}/. "$cache.tmp/"
+              chmod -R u+w "$cache.tmp"
+              "$cache.tmp/scripts/build.sh" >&2
+              rm -rf "$cache"
+              mv "$cache.tmp" "$cache"
+            fi
+            exec "$cache/kite-out/kite" "$@"
+          '';
+        in
+        {
+          default = {
+            type = "app";
+            program = "${runner}/bin/kite";
+          };
+        }
+      );
+
       devShells = forAllSystems (
         system:
         let

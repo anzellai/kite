@@ -1,0 +1,1039 @@
+module Kite.Lsp.Protocol exposing
+    ( Caps
+    , CodeAction
+    , Command
+    , CompletionItem
+    , Incoming(..)
+    , Location
+    , LspDiagnostic
+    , Symbol
+    , WorkspaceEdit
+    , applyEditParams
+    , capsDecoder
+    , codeActionParams
+    , codeActionsDecoder
+    , completionDecoder
+    , completionParams
+    , decodeIncoming
+    , defaultCaps
+    , diagnosticsDecoder
+    , didChangeParams
+    , didCloseParams
+    , didOpenParams
+    , didSaveParams
+    , docParams
+    , errorResponse
+    , executeCommandParams
+    , formattingParams
+    , hoverDecoder
+    , initializeParams
+    , locationsDecoder
+    , notification
+    , positionParams
+    , referencesParams
+    , renameParams
+    , request
+    , response
+    , signatureDecoder
+    , symbolsDecoder
+    , textEditsDecoder
+    , workspaceEditDecoder
+    )
+
+{-| LSP messages as JSON: builders for what Kite sends and decoders for what
+servers answer. Nothing here does IO. -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Json.Decode as Decode exposing (Decoder)
+import Sky.Core.Json.Encode as Encode
+import Sky.Core.List as List
+import Sky.Core.Maybe as Maybe
+import Sky.Core.String as String
+import Kite.Lsp.Edit as Edit exposing (LspPos, Range, TextEdit)
+
+type alias Value =
+    Encode.Value
+
+type Incoming
+    = Response Int (Result String Value)
+    | ServerRequest Value String Value
+    | Notification String Value
+
+type alias Caps =
+    { encoding : String
+    , sync : Int
+    , formatting : Bool
+    , rename : Bool
+    , codeAction : Bool
+    , codeActionResolve : Bool
+    , completion : Bool
+    , completionTriggers : List String
+    , signatureTriggers : List String
+    , hover : Bool
+    , definition : Bool
+    , typeDefinition : Bool
+    , implementation : Bool
+    , references : Bool
+    , symbols : Bool
+    }
+
+type alias Location =
+    { uri : String
+    , range : Range
+    }
+
+type alias LspDiagnostic =
+    { range : Range
+    , severity : Int
+    , message : String
+    , source : String
+    , raw : Value
+    }
+
+type alias CompletionItem =
+    { label : String
+    , kind : Int
+    , detail : String
+    , insertText : String
+    , filterText : String
+    , edit : Maybe TextEdit
+    , additional : List TextEdit
+    }
+
+type alias Symbol =
+    { name : String
+    , kind : Int
+    , uri : String
+    , range : Range
+    , container : String
+    }
+
+type alias WorkspaceEdit =
+    { changes : List ( String, List TextEdit ) }
+
+type alias Command =
+    { title : String
+    , command : String
+    , arguments : Value
+    }
+
+type alias CodeAction =
+    { title : String
+    , edit : Maybe WorkspaceEdit
+    , command : Maybe Command
+    , raw : Value
+    }
+
+
+defaultCaps : Caps
+defaultCaps =
+    { encoding = "utf-16"
+    , sync = 1
+    , formatting = False
+    , rename = False
+    , codeAction = False
+    , codeActionResolve = False
+    , completion = False
+    , completionTriggers = []
+    , signatureTriggers = []
+    , hover = False
+    , definition = False
+    , typeDefinition = False
+    , implementation = False
+    , references = False
+    , symbols = False
+    }
+
+
+-- ── Envelopes ──────────────────────────────────────────────────────
+request : Int -> String -> Value -> String
+request id method params =
+    Encode.encode
+        0
+        (Encode.object
+            [ ( "jsonrpc", Encode.string "2.0" )
+            , ( "id", Encode.int id )
+            , ( "method", Encode.string method )
+            , ( "params", params )
+            ])
+
+
+notification : String -> Value -> String
+notification method params =
+    Encode.encode
+        0
+        (Encode.object
+            [ ( "jsonrpc", Encode.string "2.0" )
+            , ( "method", Encode.string method )
+            , ( "params", params )
+            ])
+
+
+response : Value -> Value -> String
+response id result =
+    Encode.encode
+        0
+        (Encode.object
+            [ ( "jsonrpc", Encode.string "2.0" )
+            , ( "id", id )
+            , ( "result", result )
+            ])
+
+
+errorResponse : Value -> Int -> String -> String
+errorResponse id code message =
+    Encode.encode
+        0
+        (Encode.object
+            [ ( "jsonrpc", Encode.string "2.0" )
+            , ( "id", id )
+            , ( "error"
+              , Encode.object
+                    [ ( "code", Encode.int code )
+                    , ( "message", Encode.string message )
+                    ]
+              )
+            ])
+
+
+opt : String -> Decoder a -> Decoder (Maybe a)
+opt name d =
+    Decode.maybe (Decode.field name d)
+
+
+withDefault : a -> String -> Decoder a -> Decoder a
+withDefault def name d =
+    Decode.map
+        (Maybe.withDefault def)
+        (opt name (Decode.oneOf [ d, Decode.null def ]))
+
+
+{-| A message from a server: an answer to one of our requests, a request of its
+own, or a notification. -}
+decodeIncoming : String -> Maybe Incoming
+decodeIncoming text =
+    let
+        envelope =
+            Decode.map4
+                (\id method params result ->
+                    { id = id
+                    , method = method
+                    , params = params
+                    , result = result
+                    })
+                (opt "id" Decode.value)
+                (opt "method" Decode.string)
+                (opt "params" Decode.value)
+                (opt "result" Decode.value)
+        errorText =
+            Decode.decodeString
+                (Decode.at [ "error", "message" ] Decode.string)
+                text
+    in
+        case Decode.decodeString envelope text of
+
+            Err _ ->
+                Nothing
+
+            Ok e ->
+                case ( e.method, e.id ) of
+
+                    ( Just method, Just id ) ->
+                        Just
+                            (ServerRequest
+                                id
+                                method
+                                (Maybe.withDefault Encode.null e.params))
+
+                    ( Just method, Nothing ) ->
+                        Just
+                            (Notification
+                                method
+                                (Maybe.withDefault Encode.null e.params))
+
+                    ( Nothing, Just id ) ->
+                        case Decode.decodeValue Decode.int id of
+
+                            Ok n ->
+                                case errorText of
+
+                                    Ok msg ->
+                                        Just (Response n (Err msg))
+
+                                    Err _ ->
+                                        Just
+                                            (Response
+                                                n
+                                                (Ok
+                                                    (Maybe.withDefault
+                                                        Encode.null
+                                                        e.result)))
+
+                            Err _ ->
+                                Nothing
+
+                    ( Nothing, Nothing ) ->
+                        Nothing
+
+
+-- ── What Kite sends ────────────────────────────────────────────────
+posValue : LspPos -> Value
+posValue p =
+    Encode.object
+        [ ( "line", Encode.int p.line )
+        , ( "character", Encode.int p.character )
+        ]
+
+
+rangeValue : Range -> Value
+rangeValue r =
+    Encode.object [ ( "start", posValue r.start ), ( "end", posValue r.end ) ]
+
+
+docId : String -> Value
+docId uri =
+    Encode.object [ ( "uri", Encode.string uri ) ]
+
+
+strings : List String -> Value
+strings xs =
+    Encode.list Encode.string xs
+
+
+initializeParams : String -> String -> Value
+initializeParams rootUri rootName =
+    let
+        dyn = Encode.object [ ( "dynamicRegistration", Encode.bool False ) ]
+    in
+        Encode.object
+            [ ( "processId", Encode.null )
+            , ( "clientInfo"
+              , Encode.object
+                    [ ( "name", Encode.string "kite" )
+                    , ( "version", Encode.string "0.2.0" )
+                    ]
+              )
+            , ( "rootUri", Encode.string rootUri )
+            , ( "workspaceFolders"
+              , Encode.list
+                    identity
+                    [ Encode.object
+                          [ ( "uri", Encode.string rootUri )
+                          , ( "name", Encode.string rootName )
+                          ]
+                    ]
+              )
+            , ( "capabilities"
+              , Encode.object
+                    [ ( "general"
+                      , Encode.object
+                            [ ( "positionEncodings"
+                              , strings [ "utf-32", "utf-16" ]
+                              )
+                            ]
+                      )
+                    , ( "workspace"
+                      , Encode.object
+                            [ ( "applyEdit", Encode.bool True )
+                            , ( "workspaceEdit"
+                              , Encode.object
+                                    [ ( "documentChanges", Encode.bool True ) ]
+                              )
+                            , ( "configuration", Encode.bool True )
+                            , ( "workspaceFolders", Encode.bool True )
+                            , ( "executeCommand", dyn )
+                            ]
+                      )
+                    , ( "window"
+                      , Encode.object
+                            [ ( "workDoneProgress", Encode.bool True ) ]
+                      )
+                    , ( "textDocument"
+                      , Encode.object
+                            [ ( "synchronization"
+                              , Encode.object
+                                    [ ( "didSave", Encode.bool True )
+                                    , ( "dynamicRegistration"
+                                      , Encode.bool False
+                                      )
+                                    ]
+                              )
+                            , ( "publishDiagnostics"
+                              , Encode.object
+                                    [ ( "relatedInformation"
+                                      , Encode.bool False
+                                      )
+                                    ]
+                              )
+                            , ( "completion"
+                              , Encode.object
+                                    [ ( "completionItem"
+                                      , Encode.object
+                                            [ ( "snippetSupport"
+                                              , Encode.bool False
+                                              )
+                                            , ( "documentationFormat"
+                                              , strings
+                                                    [ "plaintext", "markdown" ]
+                                              )
+                                            ]
+                                      )
+                                    , ( "contextSupport", Encode.bool True )
+                                    ]
+                              )
+                            , ( "hover"
+                              , Encode.object
+                                    [ ( "contentFormat"
+                                      , strings [ "plaintext", "markdown" ]
+                                      )
+                                    ]
+                              )
+                            , ( "signatureHelp"
+                              , Encode.object
+                                    [ ( "signatureInformation"
+                                      , Encode.object
+                                            [ ( "documentationFormat"
+                                              , strings
+                                                    [ "plaintext", "markdown" ]
+                                              )
+                                            ]
+                                      )
+                                    ]
+                              )
+                            , ( "definition"
+                              , Encode.object
+                                    [ ( "linkSupport", Encode.bool True ) ]
+                              )
+                            , ( "typeDefinition"
+                              , Encode.object
+                                    [ ( "linkSupport", Encode.bool True ) ]
+                              )
+                            , ( "implementation"
+                              , Encode.object
+                                    [ ( "linkSupport", Encode.bool True ) ]
+                              )
+                            , ( "references", dyn )
+                            , ( "documentSymbol"
+                              , Encode.object
+                                    [ ( "hierarchicalDocumentSymbolSupport"
+                                      , Encode.bool True
+                                      )
+                                    ]
+                              )
+                            , ( "formatting", dyn )
+                            , ( "rename"
+                              , Encode.object
+                                    [ ( "prepareSupport", Encode.bool False ) ]
+                              )
+                            , ( "codeAction"
+                              , Encode.object
+                                    [ ( "codeActionLiteralSupport"
+                                      , Encode.object
+                                            [ ( "codeActionKind"
+                                              , Encode.object
+                                                    [ ( "valueSet"
+                                                      , strings
+                                                            [ ""
+                                                            , "quickfix"
+                                                            , "refactor"
+                                                            , "refactor.extract"
+                                                            , "refactor.inline"
+                                                            , "refactor.rewrite"
+                                                            , "source"
+                                                            , "source.organizeImports"
+                                                            ]
+                                                      )
+                                                    ]
+                                              )
+                                            ]
+                                      )
+                                    , ( "resolveSupport"
+                                      , Encode.object
+                                            [ ( "properties"
+                                              , strings [ "edit" ]
+                                              )
+                                            ]
+                                      )
+                                    ]
+                              )
+                            ]
+                      )
+                    ]
+              )
+            ]
+
+
+didOpenParams : String -> String -> Int -> String -> Value
+didOpenParams uri languageId version text =
+    Encode.object
+        [ ( "textDocument"
+          , Encode.object
+                [ ( "uri", Encode.string uri )
+                , ( "languageId", Encode.string languageId )
+                , ( "version", Encode.int version )
+                , ( "text", Encode.string text )
+                ]
+          )
+        ]
+
+
+didChangeParams : String -> Int -> String -> Value
+didChangeParams uri version text =
+    Encode.object
+        [ ( "textDocument"
+          , Encode.object
+                [ ( "uri", Encode.string uri )
+                , ( "version", Encode.int version )
+                ]
+          )
+        , ( "contentChanges"
+          , Encode.list
+                identity
+                [ Encode.object [ ( "text", Encode.string text ) ] ]
+          )
+        ]
+
+
+didSaveParams : String -> Value
+didSaveParams uri =
+    Encode.object [ ( "textDocument", docId uri ) ]
+
+
+didCloseParams : String -> Value
+didCloseParams uri =
+    Encode.object [ ( "textDocument", docId uri ) ]
+
+
+docParams : String -> Value
+docParams uri =
+    Encode.object [ ( "textDocument", docId uri ) ]
+
+
+positionParams : String -> LspPos -> Value
+positionParams uri p =
+    Encode.object [ ( "textDocument", docId uri ), ( "position", posValue p ) ]
+
+
+referencesParams : String -> LspPos -> Value
+referencesParams uri p =
+    Encode.object
+        [ ( "textDocument", docId uri )
+        , ( "position", posValue p )
+        , ( "context"
+          , Encode.object [ ( "includeDeclaration", Encode.bool True ) ]
+          )
+        ]
+
+
+completionParams : String -> LspPos -> Maybe String -> Value
+completionParams uri p trigger =
+    Encode.object
+        [ ( "textDocument", docId uri )
+        , ( "position", posValue p )
+        , ( "context"
+          , case trigger of
+
+                Just ch ->
+                    Encode.object
+                        [ ( "triggerKind", Encode.int 2 )
+                        , ( "triggerCharacter", Encode.string ch )
+                        ]
+
+                Nothing ->
+                    Encode.object [ ( "triggerKind", Encode.int 1 ) ]
+          )
+        ]
+
+
+renameParams : String -> LspPos -> String -> Value
+renameParams uri p newName =
+    Encode.object
+        [ ( "textDocument", docId uri )
+        , ( "position", posValue p )
+        , ( "newName", Encode.string newName )
+        ]
+
+
+formattingParams : String -> Int -> Value
+formattingParams uri tabSize =
+    Encode.object
+        [ ( "textDocument", docId uri )
+        , ( "options"
+          , Encode.object
+                [ ( "tabSize", Encode.int tabSize )
+                , ( "insertSpaces", Encode.bool True )
+                ]
+          )
+        ]
+
+
+codeActionParams : String -> Range -> List Value -> Value
+codeActionParams uri range diagnostics =
+    Encode.object
+        [ ( "textDocument", docId uri )
+        , ( "range", rangeValue range )
+        , ( "context"
+          , Encode.object
+                [ ( "diagnostics", Encode.list identity diagnostics )
+                , ( "triggerKind", Encode.int 1 )
+                ]
+          )
+        ]
+
+
+executeCommandParams : Command -> Value
+executeCommandParams c =
+    Encode.object
+        [ ( "command", Encode.string c.command ), ( "arguments", c.arguments ) ]
+
+
+applyEditParams : Decoder ( String, WorkspaceEdit )
+applyEditParams =
+    Decode.map2
+        (\label edit -> ( label, edit ))
+        (withDefault "" "label" Decode.string)
+        (Decode.field "edit" workspaceEditDecoder)
+
+
+-- ── What servers answer ────────────────────────────────────────────
+posDecoder : Decoder LspPos
+posDecoder =
+    Decode.map2
+        (\l c -> { line = l, character = c })
+        (Decode.field "line" Decode.int)
+        (Decode.field "character" Decode.int)
+
+
+rangeDecoder : Decoder Range
+rangeDecoder =
+    Decode.map2
+        (\s e -> { start = s, end = e })
+        (Decode.field "start" posDecoder)
+        (Decode.field "end" posDecoder)
+
+
+textEditDecoder : Decoder TextEdit
+textEditDecoder =
+    Decode.map2
+        (\r t -> { range = r, newText = t })
+        (Decode.field "range" rangeDecoder)
+        (Decode.field "newText" Decode.string)
+
+
+{-| `TextEdit[] | null`. -}
+textEditsDecoder : Decoder (List TextEdit)
+textEditsDecoder =
+    Decode.oneOf [ Decode.list textEditDecoder, Decode.null [] ]
+
+
+{-| A capability is on when it is there and not `false`. -}
+provided : String -> Decoder Bool
+provided name =
+    Decode.map
+        (\v ->
+            case v of
+
+                Just x ->
+                    case Decode.decodeValue Decode.bool x of
+
+                        Ok b ->
+                            b
+
+                        Err _ ->
+                            case Decode.decodeValue (Decode.null True) x of
+
+                                Ok _ ->
+                                    False
+
+                                Err _ ->
+                                    True
+
+                Nothing ->
+                    False)
+        (opt name Decode.value)
+
+
+triggers : String -> Decoder (List String)
+triggers name =
+    Decode.map
+        (Maybe.withDefault [])
+        (opt
+            name
+            (Decode.oneOf
+                [ Decode.map
+                      (Maybe.withDefault [])
+                      (opt "triggerCharacters" (Decode.list Decode.string))
+                , Decode.succeed []
+                ]))
+
+
+{-| The `capabilities` of an initialize answer. -}
+capsDecoder : Decoder Caps
+capsDecoder =
+    let
+        sync =
+            Decode.map
+                (Maybe.withDefault 1)
+                (opt
+                    "textDocumentSync"
+                    (Decode.oneOf
+                        [ Decode.int
+                        , Decode.map
+                              (Maybe.withDefault 1)
+                              (opt "change" Decode.int)
+                        , Decode.succeed 1
+                        ]))
+        resolve =
+            Decode.map
+                (Maybe.withDefault False)
+                (opt
+                    "codeActionProvider"
+                    (Decode.oneOf
+                        [ Decode.map
+                              (Maybe.withDefault False)
+                              (opt "resolveProvider" Decode.bool)
+                        , Decode.succeed False
+                        ]))
+        part1 =
+            Decode.map5
+                (\enc s fmt ren ca ->
+                    { encoding = enc
+                    , sync = s
+                    , formatting = fmt
+                    , rename = ren
+                    , codeAction = ca
+                    })
+                (withDefault "utf-16" "positionEncoding" Decode.string)
+                sync
+                (provided "documentFormattingProvider")
+                (provided "renameProvider")
+                (provided "codeActionProvider")
+        part2 =
+            Decode.map5
+                (\res comp ct st hov ->
+                    { resolve = res
+                    , completion = comp
+                    , ct = ct
+                    , st = st
+                    , hover = hov
+                    })
+                resolve
+                (provided "completionProvider")
+                (triggers "completionProvider")
+                (triggers "signatureHelpProvider")
+                (provided "hoverProvider")
+        part3 =
+            Decode.map5
+                (\def td impl refs syms ->
+                    { def = def
+                    , td = td
+                    , impl = impl
+                    , refs = refs
+                    , syms = syms
+                    })
+                (provided "definitionProvider")
+                (provided "typeDefinitionProvider")
+                (provided "implementationProvider")
+                (provided "referencesProvider")
+                (provided "documentSymbolProvider")
+    in
+        Decode.field
+            "capabilities"
+            (Decode.map3
+                (\a b c ->
+                    { encoding = a.encoding
+                    , sync = a.sync
+                    , formatting = a.formatting
+                    , rename = a.rename
+                    , codeAction = a.codeAction
+                    , codeActionResolve = b.resolve
+                    , completion = b.completion
+                    , completionTriggers = b.ct
+                    , signatureTriggers = b.st
+                    , hover = b.hover
+                    , definition = c.def
+                    , typeDefinition = c.td
+                    , implementation = c.impl
+                    , references = c.refs
+                    , symbols = c.syms
+                    })
+                part1
+                part2
+                part3)
+
+
+{-| `publishDiagnostics` params: the file URI and its diagnostics. -}
+diagnosticsDecoder : Decoder ( String, List LspDiagnostic )
+diagnosticsDecoder =
+    let
+        one =
+            Decode.map5
+                (\r sev msg src raw ->
+                    { range = r
+                    , severity = sev
+                    , message = msg
+                    , source = src
+                    , raw = raw
+                    })
+                (Decode.field "range" rangeDecoder)
+                (withDefault 1 "severity" Decode.int)
+                (Decode.field "message" Decode.string)
+                (withDefault "" "source" Decode.string)
+                Decode.value
+    in
+        Decode.map2
+            (\u ds -> ( u, ds ))
+            (Decode.field "uri" Decode.string)
+            (Decode.field "diagnostics" (Decode.list one))
+
+
+locationDecoder : Decoder Location
+locationDecoder =
+    Decode.oneOf
+        [ Decode.map2
+              (\u r -> { uri = u, range = r })
+              (Decode.field "uri" Decode.string)
+              (Decode.field "range" rangeDecoder)
+        , Decode.map2
+              (\u r -> { uri = u, range = r })
+              (Decode.field "targetUri" Decode.string)
+              (Decode.field "targetSelectionRange" rangeDecoder)
+        ]
+
+
+{-| `Location | Location[] | LocationLink[] | null`. -}
+locationsDecoder : Decoder (List Location)
+locationsDecoder =
+    Decode.oneOf
+        [ Decode.list locationDecoder
+        , Decode.map (\l -> [ l ]) locationDecoder
+        , Decode.null []
+        ]
+
+
+markedText : Decoder String
+markedText =
+    Decode.oneOf [ Decode.string, Decode.field "value" Decode.string ]
+
+
+{-| Hover contents as plain text (`null` gives ""). -}
+hoverDecoder : Decoder String
+hoverDecoder =
+    Decode.oneOf
+        [ Decode.field
+              "contents"
+              (Decode.oneOf
+                  [ markedText
+                  , Decode.map (String.join "\n\n") (Decode.list markedText)
+                  ])
+        , Decode.null ""
+        ]
+
+
+{-| The active signature: its label, the active parameter's label, and the
+first lines of its documentation. -}
+signatureDecoder : Decoder String
+signatureDecoder =
+    let
+        sig =
+            Decode.map2
+                (\label doc -> { label = label, doc = doc })
+                (Decode.field "label" Decode.string)
+                (withDefault "" "documentation" markedText)
+    in
+        Decode.oneOf
+            [ Decode.map2
+                  (\sigs active ->
+                      case List.head (List.drop active sigs) of
+
+                          Just s ->
+                              if s.doc == "" then
+                                  s.label
+
+                              else
+                                  s.label ++ "\n" ++ s.doc
+
+                          Nothing ->
+                              case List.head sigs of
+
+                                  Just s ->
+                                      s.label
+
+                                  Nothing ->
+                                      "")
+                  (withDefault [] "signatures" (Decode.list sig))
+                  (withDefault 0 "activeSignature" Decode.int)
+            , Decode.null ""
+            ]
+
+
+completionItemDecoder : Decoder CompletionItem
+completionItemDecoder =
+    let
+        editDecoder =
+            Decode.oneOf
+                [ textEditDecoder
+                , Decode.map2
+                      (\r t -> { range = r, newText = t })
+                      (Decode.field "insert" rangeDecoder)
+                      (Decode.field "newText" Decode.string)
+                ]
+        base =
+            Decode.map5
+                (\label kind detail insert filt ->
+                    { label = label
+                    , kind = kind
+                    , detail = detail
+                    , insert = insert
+                    , filt = filt
+                    })
+                (Decode.field "label" Decode.string)
+                (withDefault 0 "kind" Decode.int)
+                (withDefault "" "detail" Decode.string)
+                (withDefault "" "insertText" Decode.string)
+                (withDefault "" "filterText" Decode.string)
+        format = withDefault 1 "insertTextFormat" Decode.int
+    in
+        Decode.map4
+            (\b fmt edit extra ->
+                let
+                    clean t =
+                        if fmt == 2 then
+                            Edit.stripSnippet t
+
+                        else
+                            t
+                in
+                    { label = b.label
+                    , kind = b.kind
+                    , detail = b.detail
+                    , insertText = clean b.insert
+                    , filterText = b.filt
+                    , edit =
+                        Maybe.map (\e -> { e | newText = clean e.newText }) edit
+                    , additional = extra
+                    })
+            base
+            format
+            (opt "textEdit" editDecoder)
+            (withDefault [] "additionalTextEdits" (Decode.list textEditDecoder))
+
+
+{-| `CompletionItem[] | CompletionList | null`. -}
+completionDecoder : Decoder (List CompletionItem)
+completionDecoder =
+    Decode.oneOf
+        [ Decode.list completionItemDecoder
+        , Decode.field "items" (Decode.list completionItemDecoder)
+        , Decode.null []
+        ]
+
+
+{-| `DocumentSymbol[]` (flattened, children after their parent) or
+`SymbolInformation[]`. -}
+symbolsDecoder : String -> Decoder (List Symbol)
+symbolsDecoder uri =
+    let
+        info =
+            Decode.map4
+                (\name kind loc container ->
+                    { name = name
+                    , kind = kind
+                    , uri = loc.uri
+                    , range = loc.range
+                    , container = container
+                    })
+                (Decode.field "name" Decode.string)
+                (Decode.field "kind" Decode.int)
+                (Decode.field "location" locationDecoder)
+                (withDefault "" "containerName" Decode.string)
+        docSym container =
+            Decode.map4
+                (\name kind range children ->
+                    { name = name
+                    , kind = kind
+                    , uri = uri
+                    , range = range
+                    , container = container
+                    }
+                        :: children)
+                (Decode.field "name" Decode.string)
+                (Decode.field "kind" Decode.int)
+                (Decode.field "selectionRange" rangeDecoder)
+                (Decode.andThen
+                    (\name ->
+                        Decode.map
+                            List.concat
+                            (withDefault
+                                []
+                                "children"
+                                (Decode.list (Decode.lazy (\_ -> docSym name)))))
+                    (Decode.field "name" Decode.string))
+    in
+        Decode.oneOf
+            [ Decode.list info
+            , Decode.map List.concat (Decode.list (docSym ""))
+            , Decode.null []
+            ]
+
+
+{-| `changes` and `documentChanges` (text document edits; file create, rename
+and delete operations are skipped). -}
+workspaceEditDecoder : Decoder WorkspaceEdit
+workspaceEditDecoder =
+    let
+        docChange =
+            Decode.oneOf
+                [ Decode.map2
+                      (\uri edits -> Just ( uri, edits ))
+                      (Decode.at [ "textDocument", "uri" ] Decode.string)
+                      (Decode.field "edits" (Decode.list textEditDecoder))
+                , Decode.succeed Nothing
+                ]
+    in
+        Decode.map2
+            (\changes docs ->
+                { changes = List.filterMap identity docs ++ changes })
+            (withDefault
+                []
+                "changes"
+                (Decode.keyValuePairs (Decode.list textEditDecoder)))
+            (withDefault [] "documentChanges" (Decode.list docChange))
+
+
+commandDecoder : Decoder Command
+commandDecoder =
+    Decode.map3
+        (\t c a -> { title = t, command = c, arguments = a })
+        (withDefault "" "title" Decode.string)
+        (Decode.field "command" Decode.string)
+        (withDefault (Encode.list identity []) "arguments" Decode.value)
+
+
+codeActionDecoder : Decoder CodeAction
+codeActionDecoder =
+    Decode.oneOf
+        [ Decode.map2
+              (\c raw ->
+                  { title = c.title
+                  , edit = Nothing
+                  , command = Just c
+                  , raw = raw
+                  })
+              (Decode.andThen
+                  (\_ -> commandDecoder)
+                  (Decode.field "command" Decode.string))
+              Decode.value
+        , Decode.map4
+              (\t e c raw -> { title = t, edit = e, command = c, raw = raw })
+              (Decode.field "title" Decode.string)
+              (opt "edit" workspaceEditDecoder)
+              (opt "command" commandDecoder)
+              Decode.value
+        ]
+
+
+{-| `(Command | CodeAction)[] | null`. -}
+codeActionsDecoder : Decoder (List CodeAction)
+codeActionsDecoder =
+    Decode.oneOf [ Decode.list codeActionDecoder, Decode.null [] ]

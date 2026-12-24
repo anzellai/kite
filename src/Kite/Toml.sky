@@ -1,4 +1,4 @@
-module Kite.Toml exposing (Parsed, parse, table)
+module Kite.Toml exposing (Parsed, array, isArray, parse, table)
 
 {-| A small TOML subset, enough for kite.toml.
 
@@ -6,7 +6,8 @@ Supported: `[table]` and `[a.b]` headers (parts may be quoted), `key = value`
 lines with bare or quoted keys, basic strings `"..."` (escapes `\" \\ \n \t
 \r \e \uXXXX`), literal strings `'...'`, multi-line strings `"""..."""` and
 `'''...'''`, bare values (numbers, booleans; kept as their text), `#` comments.
-Not supported: arrays, inline tables, dates. Such a value is an error on its
+one-line arrays of strings (`["a", 'b']`). Not supported: other arrays,
+inline tables, dates. Such a value is an error on its
 line, and the rest of the file still loads.
 
 Every table is a `Dict String String` from key to value text. A key defined two
@@ -327,10 +328,21 @@ parseValue key v st =
             [] ->
                 err "unclosed string" st
 
-    else if String.startsWith "[" v || String.startsWith "{" v then
-        err
-            ("arrays and inline tables are not supported (key \"" ++ key ++ "\")")
-            st
+    else if String.startsWith "[" v then
+        case readArray (String.toList (String.dropLeft 1 v)) [] of
+
+            Just ( items, rest ) ->
+                afterValue rest (setValue key (arrayText items) st)
+
+            Nothing ->
+                err
+                    ("an array must be strings on one line, like [\"a\", \"b\"] (key \""
+                        ++ key
+                        ++ "\")")
+                    st
+
+    else if String.startsWith "{" v then
+        err ("inline tables are not supported (key \"" ++ key ++ "\")") st
 
     else
         let
@@ -516,3 +528,93 @@ closeIndex basic delim text =
 
         else
             all
+
+
+-- ── Arrays ─────────────────────────────────────────────────────────
+{-| An array is kept in its table as text: a record-separator mark, then the
+items with a unit separator between them. `array` reads it back. -}
+arrayText : List String -> String
+arrayText items =
+    "\u{001E}" ++ String.join "\u{001F}" items
+
+
+isArray : String -> Bool
+isArray v =
+    String.startsWith "\u{001E}" v
+
+
+{-| The items of an array value; Nothing when the value is not an array. -}
+array : String -> Maybe (List String)
+array v =
+    if isArray v then
+        let
+            body = String.dropLeft 1 v
+        in
+            if body == "" then
+                Just []
+
+            else
+                Just (String.split "\u{001F}" body)
+
+    else
+        Nothing
+
+
+{-| Read the items after `[` up to `]`: strings separated by commas. Returns
+the items and the text after `]`. -}
+readArray : List Char -> List String -> Maybe ( List String, String )
+readArray cs acc =
+    case cs of
+
+        [] ->
+            Nothing
+
+        ']' :: rest ->
+            Just ( List.reverse acc, String.fromList rest )
+
+        ' ' :: rest ->
+            readArray rest acc
+
+        '\t' :: rest ->
+            readArray rest acc
+
+        ',' :: rest ->
+            readArray rest acc
+
+        '"' :: rest ->
+            case readBasic rest [] of
+
+                Just ( item, after ) ->
+                    readArray (String.toList after) (item :: acc)
+
+                Nothing ->
+                    Nothing
+
+        '\'' :: rest ->
+            let
+                item = takeWhileChars (\c -> c /= '\'') rest
+                after = List.drop (List.length item + 1) rest
+            in
+                if List.length item == List.length rest then
+                    Nothing
+
+                else
+                    readArray after (String.fromList item :: acc)
+
+        _ ->
+            Nothing
+
+
+takeWhileChars : (Char -> Bool) -> List Char -> List Char
+takeWhileChars p cs =
+    case cs of
+
+        c :: rest ->
+            if p c then
+                c :: takeWhileChars p rest
+
+            else
+                []
+
+        [] ->
+            []

@@ -22,6 +22,7 @@ type Action
     | SwitchBuffer Int
     | RunAction String
     | NoAction
+    | Choose Int
 
 type alias Item =
     { label : String

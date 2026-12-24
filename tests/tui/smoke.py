@@ -64,6 +64,29 @@ def main():
         ok = k.read_until(lambda b: b.count(b"\x1b[?25h") >= 1 and len(PtyKite.last_frame_of(b).split(b"\r\n")) == 30, 5.0)
         check(rows0 == 20 and ok, f"redraws at the new size after a resize ({rows0} -> 30 rows)")
         k.close()
+
+        # Language server in the terminal UI (gopls from the dev shell).
+        if shutil.which("gopls"):
+            g = os.path.join(d, "go")
+            here = os.path.dirname(os.path.abspath(__file__))
+            shutil.copytree(os.path.join(here, "..", "e2e", "lsp-fixtures", "go"), g)
+            k = PtyKite(binary, ["main.go"], g, rows=24, cols=90)
+            check(k.wait_frames(1, contains=b"gopls  ", timeout=30), "gopls starts: the status line names it")
+            k.typed(b":11\r")
+            k.typed(b"o")
+            k.typed(b"unused := 3")
+            k.key(b"\x1b", contains=b" NOR ")
+            check(k.read_until(lambda b: b"E1" in PtyKite.last_frame_of(b), 30.0), "a diagnostic arrives: E1 in the status line")
+            check(any("\u25cf" in line and "unused := 3" in line for line in k.screen_text()), "the gutter sign is on the line")
+            k.typed(b":13\rfD;gd")
+            check(k.read_until(lambda b: b"util.go" in PtyKite.last_frame_of(b), 30.0), "gd opens util.go")
+            k.typed(b":q!")
+            os.write(k.fd, b"\r")
+            code = k.wait_exit(10.0)
+            check(code == 0, f":q! with a server running exits 0 (got {code})")
+            os.close(k.fd)
+        else:
+            check(False, "gopls is on PATH (run inside the dev shell)")
     finally:
         shutil.rmtree(d, ignore_errors=True)
     print(f"{'FAILED' if failures else 'passed'}: {len(failures)} failure(s)")

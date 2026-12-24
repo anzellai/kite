@@ -4,12 +4,16 @@ module Main exposing (main)
 `kite mcp [--config path] [files...]` runs the MCP driver on stdio. -}
 
 import Sky.Core.Prelude exposing (..)
+import Sky.Core.Dict as Dict exposing (Dict)
 import Sky.Core.Error as Error
 import Sky.Core.Io as Io
 import Sky.Core.List as List
+import Sky.Core.Process as Process exposing (Process)
+import Sky.Core.Set as Set exposing (Set)
 import Sky.Core.String as String
 import Sky.Core.System as System
 import Sky.Core.Task as Task
+import Sky.Core.Time as Time
 import Std.App as App
 import Std.Cmd as Cmd
 import Std.Sub as Sub
@@ -17,6 +21,8 @@ import Kite.Boot as Boot
 import Kite.Editor as E
 import Kite.Effects as Effects
 import Kite.Keymap as Keymap
+import Kite.Lsp.Frame as Frame
+import Kite.Lsp.Host as Host
 import Kite.Mcp as Mcp
 import Kite.Render as Render
 
@@ -35,12 +41,22 @@ type Msg
     | EffectFailed Error
     | Tick
     | SizeRead ( Int, Int )
+    | Spawned String (Result Error (Result String ( Process, String )))
+    | ProcEvent String Process.Event
+    | Wrote String
     | Ignore
 
+{-| Language servers: the process of each server key, the bytes of a message
+still arriving, and the messages waiting to be written. Writes to one server
+go one at a time, in order. -}
 type alias Model =
     { editor : Maybe E.Model
     , bootError : String
     , watchSize : Bool
+    , procs : Dict String Process
+    , inbuf : Dict String String
+    , outq : Dict String (List String)
+    , writing : Set String
     }
 
 
@@ -49,54 +65,153 @@ init _ =
     ( { editor = Nothing
       , bootError = ""
       , watchSize = System.getenvOr "KITE_SIZE" "" == ""
+      , procs = Dict.empty
+      , inbuf = Dict.empty
+      , outq = Dict.empty
+      , writing = Set.empty
       }
     , Cmd.perform (System.args () |> Task.andThen (Boot.load True)) Booted
     )
 
 
-toCmd : E.Effect -> Cmd Msg
-toCmd effect =
-    case effect of
+coreResult : Result Error E.Msg -> Msg
+coreResult r =
+    case r of
 
-        E.Quit code ->
-            Cmd.perform
-                (Io.writeStdout "\u{001B}[0 q"
-                    |> Task.andThen (\_ -> System.exit code))
-                (\_ -> Ignore)
+        Ok msg ->
+            Core msg
+
+        Err e ->
+            EffectFailed e
+
+
+{-| Perform the effects of one update, in order. Server writes join the
+server's queue. -}
+perform : List E.Effect -> Model -> ( Model, List (Cmd Msg) )
+perform effects model =
+    List.foldl
+        (\effect ( m, cmds ) ->
+            case effect of
+
+                E.Quit code ->
+                    ( m
+                    , cmds
+                          ++ [ Cmd.perform
+                                   (Io.writeStdout "\u{001B}[0 q"
+                                       |> Task.andThen (\_ -> System.exit code))
+                                   (\_ -> Ignore)
+                             ]
+                    )
+
+                E.LspStart r ->
+                    ( m
+                    , cmds
+                          ++ [ Cmd.perform
+                                   (Host.spawn r.candidates r.root)
+                                   (Spawned r.key)
+                             ]
+                    )
+
+                E.LspSend r ->
+                    let
+                        q = Maybe.withDefault [] (Dict.get r.key m.outq)
+                        ( m2, c ) =
+                            flush
+                                r.key
+                                { m
+                                    | outq =
+                                        Dict.insert
+                                            r.key
+                                            (q ++ [ r.body ])
+                                            m.outq
+                                }
+                    in
+                        ( m2, cmds ++ c )
+
+                E.LspStop key ->
+                    case Dict.get key m.procs of
+
+                        Just p ->
+                            ( { m
+                                  | procs = Dict.remove key m.procs
+                                  , outq = Dict.remove key m.outq
+                              }
+                            , cmds
+                                  ++ [ Cmd.perform
+                                           (Process.close p)
+                                           (\_ -> Ignore)
+                                     ]
+                            )
+
+                        Nothing ->
+                            ( m, cmds )
+
+                E.Later r ->
+                    ( m
+                    , cmds
+                          ++ [ Cmd.perform (Time.sleep r.ms) (\_ -> Core r.msg)
+                             ]
+                    )
+
+                _ ->
+                    case Effects.perform effect of
+
+                        Just task ->
+                            ( m, cmds ++ [ Cmd.perform task coreResult ] )
+
+                        Nothing ->
+                            ( m, cmds ))
+        ( model, [] )
+        effects
+
+
+{-| Start writing a server's queue unless a write is in flight. -}
+flush : String -> Model -> ( Model, List (Cmd Msg) )
+flush key m =
+    case ( Dict.get key m.procs, Dict.get key m.outq ) of
+
+        ( Just p, Just (first :: rest) ) ->
+            if Set.member key m.writing then
+                ( m, [] )
+
+            else
+                ( { m
+                      | outq = Dict.insert key [] m.outq
+                      , writing = Set.insert key m.writing
+                  }
+                , [ Cmd.perform
+                        (Process.write
+                            p
+                            (String.concat
+                                (List.map Frame.encode (first :: rest))))
+                        (\_ -> Wrote key)
+                  ]
+                )
 
         _ ->
-            case Effects.perform effect of
-
-                Just task ->
-                    Cmd.perform
-                        task
-                        (\r ->
-                            case r of
-
-                                Ok msg ->
-                                    Core msg
-
-                                Err e ->
-                                    EffectFailed e)
-
-                Nothing ->
-                    Cmd.none
+            ( m, [] )
 
 
 applyCore : E.Msg -> Model -> ( Model, Cmd Msg )
 applyCore msg model =
+    let
+        ( m, cmds ) = applyCoreList msg model
+    in
+        ( m, Cmd.batch cmds )
+
+
+applyCoreList : E.Msg -> Model -> ( Model, List (Cmd Msg) )
+applyCoreList msg model =
     case model.editor of
 
         Just ed ->
             let
                 ( next, effects ) = E.update msg ed
             in
-                ( { model | editor = Just next }
-                , Cmd.batch (List.map toCmd effects)
-                )
+                perform effects { model | editor = Just next }
 
         Nothing ->
-            ( model, Cmd.none )
+            ( model, [] )
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
@@ -106,10 +221,9 @@ update msg model =
         Booted (Ok boot) ->
             let
                 ( ed, effects ) = E.init boot
+                ( m2, cmds ) = perform effects { model | editor = Just ed }
             in
-                ( { model | editor = Just ed }
-                , Cmd.batch (List.map toCmd effects)
-                )
+                ( m2, Cmd.batch cmds )
 
         Booted (Err e) ->
             ( { model | bootError = Error.toString e }, Cmd.none )
@@ -160,6 +274,74 @@ update msg model =
                 Nothing ->
                     ( model, Cmd.none )
 
+        Spawned key (Ok (Ok ( p, command ))) ->
+            let
+                ( m2, c1 ) =
+                    applyCoreList
+                        (E.LspStarted key (Ok command))
+                        { model | procs = Dict.insert key p model.procs }
+                ( m3, c2 ) = flush key m2
+            in
+                ( m3, Cmd.batch (c1 ++ c2) )
+
+        Spawned key (Ok (Err reason)) ->
+            applyCore (E.LspStarted key (Err reason)) model
+
+        Spawned key (Err e) ->
+            applyCore (E.LspStarted key (Err (Error.toString e))) model
+
+        ProcEvent key event ->
+            case event of
+
+                Process.Output Process.Stdout chunk ->
+                    let
+                        pending =
+                            if chunk.dropped then
+                                ""
+
+                            else
+                                Maybe.withDefault "" (Dict.get key model.inbuf)
+                        fed = Frame.feed pending chunk.data
+                        ( m2, cmds ) =
+                            List.foldl
+                                (\body ( mm, cs ) ->
+                                    let
+                                        ( mm2, c ) =
+                                            applyCoreList
+                                                (E.LspIncoming key body)
+                                                mm
+                                    in
+                                        ( mm2, cs ++ c ))
+                                ( { model
+                                      | inbuf =
+                                          Dict.insert key fed.rest model.inbuf
+                                  }
+                                , []
+                                )
+                                fed.messages
+                    in
+                        ( m2, Cmd.batch cmds )
+
+                Process.Output Process.Stderr _ ->
+                    ( model, Cmd.none )
+
+                Process.Exited st ->
+                    applyCore
+                        (E.LspExited key (Host.exitText st))
+                        { model
+                            | procs = Dict.remove key model.procs
+                            , inbuf = Dict.remove key model.inbuf
+                            , outq = Dict.remove key model.outq
+                            , writing = Set.remove key model.writing
+                        }
+
+        Wrote key ->
+            let
+                ( m2, cmds ) =
+                    flush key { model | writing = Set.remove key model.writing }
+            in
+                ( m2, Cmd.batch cmds )
+
         Ignore ->
             ( model, Cmd.none )
 
@@ -183,11 +365,17 @@ view model =
 again once a second (`stty size`). -}
 subscriptions : Model -> Sub Msg
 subscriptions model =
-    if model.watchSize then
-        Sub.every 1000 Tick
+    let
+        servers =
+            List.map
+                (\( key, p ) -> Process.events p (ProcEvent key))
+                (Dict.toList model.procs)
+    in
+        if model.watchSize then
+            Sub.batch (Sub.every 1000 Tick :: servers)
 
-    else
-        Sub.none
+        else
+            Sub.batch servers
 
 
 app =

@@ -1,0 +1,729 @@
+module LspTest exposing (tests)
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Bytes as Bytes
+import Sky.Core.Dict as Dict
+import Sky.Core.Json.Decode as Decode
+import Sky.Core.List as List
+import Sky.Core.String as String
+import Sky.Test as Test exposing (Test)
+import Kite.Buffer as Buffer
+import Kite.Config as Config
+import Kite.Editor as E exposing (Effect(..), Msg(..))
+import Kite.Keymap as Keymap
+import Kite.Lsp.Edit as Edit
+import Kite.Lsp.Frame as Frame
+import Kite.Lsp.Protocol as P
+import Kite.Lsp.Servers as Servers exposing (Resolution(..))
+import Kite.Toml as Toml
+
+
+edit : Int -> Int -> Int -> Int -> String -> Edit.TextEdit
+edit sl sc el ec t =
+    { range =
+        { start = { line = sl, character = sc }
+        , end = { line = el, character = ec }
+        }
+    , newText = t
+    }
+
+
+applyText : String -> List Edit.TextEdit -> String -> String
+applyText enc edits text =
+    String.join
+        "\n"
+        (Buffer.toLines
+            (Edit.applyEdits
+                enc
+                edits
+                (Buffer.fromLines (String.split "\n" text))))
+
+
+langName : String -> String
+langName path =
+    Maybe.withDefault "" (Maybe.map .name (Servers.languageFor path))
+
+
+resolveFor : String -> String -> Maybe Resolution
+resolveFor toml name =
+    Maybe.map
+        (Servers.resolve (Config.fromText toml).lsp)
+        (List.head (List.filter (\l -> l.name == name) Servers.languages))
+
+
+-- ── The core, with no IO: LSP messages in, effects out ──────────────
+openGo : E.Model
+openGo =
+    let
+        ( m0, _ ) =
+            E.init
+                { config = Config.defaultConfig
+                , configPath = ""
+                , files = []
+                , cwd = "/proj"
+                , rows = 10
+                , cols = 60
+                }
+        ( m1, _ ) =
+            E.update
+                (FileRead
+                    { path = "main.go", line = 0, col = 0 }
+                    (Ok (Just "package main\n\nfunc main() {\n\tx := 1\n}\n")))
+                m0
+    in
+        m1
+
+
+feed : List Msg -> E.Model -> ( E.Model, List Effect )
+feed msgs m =
+    List.foldl
+        (\msg ( acc, effs ) ->
+            let
+                ( next, e ) = E.update msg acc
+            in
+                ( next, effs ++ e ))
+        ( m, [] )
+        msgs
+
+
+keys : String -> E.Model -> ( E.Model, List Effect )
+keys k m =
+    feed (List.map KeyPress (Keymap.parseInput k)) m
+
+
+sent : List Effect -> List String
+sent effs =
+    List.filterMap
+        (\e ->
+            case e of
+
+                LspSend r ->
+                    Just r.body
+
+                _ ->
+                    Nothing)
+        effs
+
+
+methodsOf : List Effect -> List String
+methodsOf effs =
+    List.filterMap
+        (\b ->
+            Result.toMaybe
+                (Decode.decodeString (Decode.field "method" Decode.string) b))
+        (sent effs)
+
+
+docId : Int
+docId =
+    (E.currentDoc openGo).id
+
+
+key : String
+key =
+    "go:/proj"
+
+
+initReply : String
+initReply =
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"positionEncoding\":\"utf-32\",\"definitionProvider\":true,\"documentFormattingProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}}}}"
+
+
+{-| A Go buffer with a ready server, and every effect on the way. -}
+readyGo : ( E.Model, List Effect )
+readyGo =
+    feed
+        [ RootFound { docId = docId, language = "go" } "/proj"
+        , LspStarted key (Ok "gopls")
+        , LspIncoming key initReply
+        ]
+        openGo
+
+
+diagNote : String
+diagNote =
+    "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///proj/main.go\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":3,\"character\":1},\"end\":{\"line\":3,\"character\":2}},\"severity\":1,\"message\":\"declared and not used: x\"}]}}"
+
+
+coreTests : List Test
+coreTests =
+    [ Test.test
+          "opening a Go file asks for its project root"
+          (\_ ->
+              let
+                  ( _, effs ) =
+                      E.update
+                          (FileRead
+                              { path = "a/b.go", line = 0, col = 0 }
+                              (Ok (Just "package b\n")))
+                          openGo
+              in
+                  Test.equal
+                      [ ( "/proj/a", "go", [ "go.work", "go.mod" ] ) ]
+                      (List.filterMap
+                          (\e ->
+                              case e of
+
+                                  FindRoot r ->
+                                      Just ( r.dir, r.language, r.markers )
+
+                                  _ ->
+                                      Nothing)
+                          effs))
+    , Test.test
+          "the root starts one server with the built-in candidates"
+          (\_ ->
+              let
+                  ( _, effs ) =
+                      feed
+                          [ RootFound { docId = docId, language = "go" } "/proj"
+                          ]
+                          openGo
+              in
+                  Test.equal
+                      [ ( key, [ "gopls" ], "/proj" ) ]
+                      (List.filterMap
+                          (\e ->
+                              case e of
+
+                                  LspStart r ->
+                                      Just
+                                          ( r.key
+                                          , List.map .command r.candidates
+                                          , r.root
+                                          )
+
+                                  _ ->
+                                      Nothing)
+                          effs))
+    , Test.test
+          "initialize first; didOpen waits for the answer, then initialized and didOpen"
+          (\_ ->
+              let
+                  ( m1, e1 ) =
+                      feed
+                          [ RootFound { docId = docId, language = "go" } "/proj"
+                          , LspStarted key (Ok "gopls")
+                          ]
+                          openGo
+                  ( _, e2 ) = feed [ LspIncoming key initReply ] m1
+              in
+                  Test.equal
+                      ( [ "initialize" ]
+                      , [ "initialized", "textDocument/didOpen" ]
+                      )
+                      ( methodsOf e1, methodsOf e2 ))
+    , Test.test
+          "an edit sends didChange with the whole text"
+          (\_ ->
+              let
+                  ( m, _ ) = readyGo
+                  ( _, effs ) = keys "ggxd" m
+              in
+                  Test.equal
+                      ( [ "textDocument/didChange" ], True )
+                      ( methodsOf effs
+                      , List.any
+                            (String.contains "\\nfunc main() {")
+                            (sent effs)
+                      ))
+    , Test.test
+          "publishDiagnostics fills the diagnostics and the status line"
+          (\_ ->
+              let
+                  ( m, _ ) = readyGo
+                  ( m2, _ ) = feed [ LspIncoming key diagNote ] m
+              in
+                  Test.equal
+                      ( [ ( 3, 1, "error" ) ], True, "gopls" )
+                      ( List.map
+                            (\x -> ( x.line, x.col, x.severity ))
+                            (E.diagnosticsFor "main.go" m2)
+                      , E.diagnosticsFresh "main.go" m2
+                      , E.lspStatusText m2
+                      ))
+    , Test.test
+          "gd sends a definition request; the answer opens the file at the place"
+          (\_ ->
+              let
+                  ( m, _ ) = readyGo
+                  ( m2, e1 ) = keys "gd" m
+                  answer =
+                      "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"uri\":\"file:///proj/util.go\",\"range\":{\"start\":{\"line\":5,\"character\":5},\"end\":{\"line\":5,\"character\":13}}}]}"
+                  ( m3, e2 ) = feed [ LspIncoming key answer ] m2
+              in
+                  Test.equal
+                      ( [ "textDocument/definition" ]
+                      , 1
+                      , 0
+                      , [ ( "util.go", 6, 6 ) ]
+                      )
+                      ( methodsOf e1
+                      , E.lspPendingCount m2
+                      , E.lspPendingCount m3
+                      , List.filterMap
+                            (\e ->
+                                case e of
+
+                                    ReadFile t ->
+                                        Just ( t.path, t.line, t.col )
+
+                                    _ ->
+                                        Nothing)
+                            e2
+                      ))
+    , Test.test
+          "a missing default server is silent: no message, status no LSP"
+          (\_ ->
+              let
+                  ( m, _ ) =
+                      feed
+                          [ RootFound { docId = docId, language = "go" } "/proj"
+                          , LspStarted key (Err "not on PATH: gopls")
+                          ]
+                          openGo
+              in
+                  Test.equal
+                      ( "no LSP", False )
+                      ( E.lspStatusText m, m.isError ))
+    , Test.test
+          "a server request gets an answer (workspace/configuration)"
+          (\_ ->
+              let
+                  ( m, _ ) = readyGo
+                  ( _, effs ) =
+                      feed
+                          [ LspIncoming
+                                key
+                                "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"workspace/configuration\",\"params\":{\"items\":[{},{}]}}"
+                          ]
+                          m
+              in
+                  Test.equal
+                      [ "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":[null,null]}"
+                      ]
+                      (sent effs))
+    , Test.test
+          "save formats first, then writes the formatted text"
+          (\_ ->
+              let
+                  ( m, _ ) = readyGo
+                  ( m2, e1 ) = keys ":w<ret>" m
+                  answer =
+                      "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"range\":{\"start\":{\"line\":3,\"character\":0},\"end\":{\"line\":3,\"character\":1}},\"newText\":\"    \"}]}"
+                  ( _, e2 ) = feed [ LspIncoming key answer ] m2
+                  writes =
+                      List.filterMap
+                          (\e ->
+                              case e of
+
+                                  WriteFile w ->
+                                      Just w.text
+
+                                  _ ->
+                                      Nothing)
+              in
+                  Test.equal
+                      ( [ "textDocument/formatting" ]
+                      , []
+                      , [ "package main\n\nfunc main() {\n    x := 1\n}\n" ]
+                      )
+                      ( methodsOf e1, writes e1, writes e2 ))
+    ]
+
+
+tests : List Test
+tests =
+    [ Test.suite "core" coreTests
+    , Test.suite
+          "framing"
+          [ Test.test
+                "encode counts bytes"
+                (\_ ->
+                    Test.equal
+                        "Content-Length: 8\r\n\r\n{\"é\":1}"
+                        (Frame.encode "{\"é\":1}"))
+          , Test.test
+                "one whole message"
+                (\_ ->
+                    let
+                        f = Frame.feed "" (Frame.encode "{\"a\":1}")
+                    in
+                        Test.equal
+                            ( [ "{\"a\":1}" ], "" )
+                            ( f.messages, f.rest ))
+          , Test.test
+                "two messages in one read"
+                (\_ ->
+                    let
+                        f =
+                            Frame.feed
+                                ""
+                                (Frame.encode "[1]" ++ Frame.encode "[2,3]")
+                    in
+                        Test.equal
+                            ( [ "[1]", "[2,3]" ], "" )
+                            ( f.messages, f.rest ))
+          , Test.test
+                "a message split over three reads, the split inside the header and the body"
+                (\_ ->
+                    let
+                        whole = Frame.encode "{\"key\":\"value\"}"
+                        a = Frame.feed "" (String.left 10 whole)
+                        b = Frame.feed a.rest (String.slice 10 30 whole)
+                        c = Frame.feed b.rest (String.dropLeft 30 whole)
+                    in
+                        Test.equal
+                            ( [], [], [ "{\"key\":\"value\"}" ] )
+                            ( a.messages, b.messages, c.messages ))
+          , Test.test
+                "multi-byte body: the length is in bytes, and a split inside a character waits"
+                (\_ ->
+                    let
+                        body = "{\"t\":\"héllo 🙂 wörld\"}"
+                        whole = Frame.encode body
+                        n = Bytes.length whole
+                        -- Cut two bytes into the emoji (it is four bytes long).
+                        cut =
+                            Bytes.length (Frame.encode "{\"t\":\"héllo ") + 2
+                        a = Frame.feed "" (Bytes.slice 0 cut whole)
+                        b = Frame.feed a.rest (Bytes.slice cut n whole)
+                    in
+                        Test.equal
+                            ( [], [ body ], "" )
+                            ( a.messages, b.messages, b.rest ))
+          , Test.test
+                "a message and the start of the next"
+                (\_ ->
+                    let
+                        f =
+                            Frame.feed "" (Frame.encode "[1]" ++ "Content-Len")
+                    in
+                        Test.equal
+                            ( [ "[1]" ], "Content-Len" )
+                            ( f.messages, f.rest ))
+          , Test.test
+                "extra header lines and a lower-case name"
+                (\_ ->
+                    let
+                        f =
+                            Frame.feed
+                                ""
+                                "content-length: 3\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n[9]"
+                    in
+                        Test.equal [ "[9]" ] f.messages)
+          , Test.test
+                "a header with no length is skipped"
+                (\_ ->
+                    let
+                        f =
+                            Frame.feed
+                                ""
+                                ("X-Junk: 1\r\n\r\n" ++ Frame.encode "[1]")
+                    in
+                        Test.equal
+                            ( [ "[1]" ], 1 )
+                            ( f.messages, List.length f.errors ))
+          ]
+    , Test.suite
+          "servers"
+          [ Test.test
+                "languages from file names"
+                (\_ ->
+                    Test.equal
+                        [ "go"
+                        , "rust"
+                        , "python"
+                        , "typescript"
+                        , "tsx"
+                        , "sky"
+                        , "c"
+                        , "cpp"
+                        , "bash"
+                        , "yaml"
+                        , "json"
+                        , "markdown"
+                        , "nix"
+                        , "toml"
+                        , "elm"
+                        , "zig"
+                        , "lua"
+                        , "html"
+                        , "css"
+                        , "javascript"
+                        , ""
+                        ]
+                        (List.map
+                            langName
+                            [ "a/main.go"
+                            , "lib.rs"
+                            , "x.py"
+                            , "app.ts"
+                            , "App.tsx"
+                            , "src/Main.sky"
+                            , "a.c"
+                            , "b.cpp"
+                            , "run.sh"
+                            , "ci.yml"
+                            , "package.json"
+                            , "README.md"
+                            , "flake.nix"
+                            , "Cargo.toml"
+                            , "Main.elm"
+                            , "build.zig"
+                            , "init.lua"
+                            , "index.html"
+                            , "site.css"
+                            , "x.mjs"
+                            , "notes.txt"
+                            ]))
+          , Test.test
+                "defaults with no kite.toml: python tries pyright then pylsp"
+                (\_ ->
+                    Test.equal
+                        (Just
+                            (Defaults
+                                [ { command = "pyright-langserver"
+                                  , args = [ "--stdio" ]
+                                  }
+                                , { command = "pylsp", args = [] }
+                                ]))
+                        (resolveFor "" "python"))
+          , Test.test
+                "an override replaces the command and the arguments"
+                (\_ ->
+                    Test.equal
+                        (Just
+                            (Custom
+                                { command = "my-gopls"
+                                , args = [ "-remote", "auto" ]
+                                }))
+                        (resolveFor
+                            "[lsp.go]\ncommand = \"my-gopls\"\nargs = [\"-remote\", 'auto']\n"
+                            "go"))
+          , Test.test
+                "args alone keep the default command"
+                (\_ ->
+                    Test.equal
+                        (Just (Custom { command = "gopls", args = [ "-v" ] }))
+                        (resolveFor "[lsp.go]\nargs = [\"-v\"]\n" "go"))
+          , Test.test
+                "enabled = false turns a language off"
+                (\_ ->
+                    Test.equal
+                        (Just Disabled)
+                        (resolveFor "[lsp.rust]\nenabled = false\n" "rust"))
+          , Test.test
+                "an override of one language leaves the others"
+                (\_ ->
+                    Test.equal
+                        (Just (Defaults [ { command = "gopls", args = [] } ]))
+                        (resolveFor "[lsp.rust]\nenabled = false\n" "go"))
+          , Test.test
+                "a bad override is a warning, not a crash"
+                (\_ ->
+                    Test.equal
+                        3
+                        (List.length
+                            (Config.fromText
+                                "[lsp.klingon]\ncommand = \"x\"\n[lsp.go]\nargs = \"--x\"\ncolour = 1\n").warnings))
+          , Test.test
+                "toml arrays"
+                (\_ ->
+                    Test.equal
+                        (Just [ "a", "b c", "d\"e" ])
+                        (Maybe.andThen
+                            Toml.array
+                            (Dict.get
+                                "x"
+                                (Toml.table
+                                    "t"
+                                    (Toml.parse
+                                        "[t]\nx = [ \"a\", 'b c' , \"d\\\"e\" ]  # note\n")))))
+          , Test.test
+                "an empty toml array"
+                (\_ ->
+                    Test.equal
+                        (Just [])
+                        (Maybe.andThen
+                            Toml.array
+                            (Dict.get
+                                "x"
+                                (Toml.table "t" (Toml.parse "[t]\nx = []\n")))))
+          , Test.test
+                "format-on-save defaults to true and can be turned off"
+                (\_ ->
+                    Test.equal
+                        ( True, False )
+                        ( (Config.fromText "").editor.formatOnSave
+                        , (Config.fromText "[editor]\nformat-on-save = false\n").editor.formatOnSave
+                        ))
+          ]
+    , Test.suite
+          "text edits"
+          [ Test.test
+                "one replacement"
+                (\_ ->
+                    Test.equal
+                        "hello there"
+                        (applyText
+                            "utf-32"
+                            [ edit 0 6 0 11 "there" ]
+                            "hello world"))
+          , Test.test
+                "several edits apply as the server meant them"
+                (\_ ->
+                    Test.equal
+                        "A b C\nx"
+                        (applyText
+                            "utf-32"
+                            [ edit 0 0 0 1 "A"
+                            , edit 0 4 0 5 "C"
+                            , edit 1 0 1 1 "x"
+                            ]
+                            "a b c\ny"))
+          , Test.test
+                "edits across lines, and an insert of new lines"
+                (\_ ->
+                    Test.equal
+                        "one\nTWO\nthree\nfour"
+                        (applyText
+                            "utf-32"
+                            [ edit 0 3 2 0 "\nTWO\n" ]
+                            "one\ntwo\nthree\nfour"))
+          , Test.test
+                "two inserts at one place keep their order"
+                (\_ ->
+                    Test.equal
+                        "ab|x"
+                        (applyText
+                            "utf-32"
+                            [ edit 0 0 0 0 "a"
+                            , edit 0 0 0 0 "b"
+                            , edit 0 0 0 0 "|"
+                            ]
+                            "x"))
+          , Test.test
+                "a range past the end clamps to the end"
+                (\_ ->
+                    Test.equal
+                        "keep"
+                        (applyText
+                            "utf-32"
+                            [ edit 0 4 9 0 "" ]
+                            "keep\ndrop\nmore"))
+          , Test.test
+                "utf-16 columns after an emoji (2 units) and an accented letter (1 unit)"
+                (\_ ->
+                    Test.equal
+                        "🙂é NEW"
+                        (applyText "utf-16" [ edit 0 4 0 7 "NEW" ] "🙂é old"))
+          , Test.test
+                "toCol / fromCol round trip in utf-16"
+                (\_ ->
+                    Test.equal
+                        ( 2, 3, 5 )
+                        ( Edit.toCol "utf-16" "🙂ab" 3
+                        , Edit.fromCol "utf-16" "🙂ab" 2
+                        , Edit.fromCol "utf-16" "🙂🙂x" 3
+                        ))
+          , Test.test
+                "utf-8 columns"
+                (\_ ->
+                    Test.equal
+                        ( 2, 3 )
+                        ( Edit.toCol "utf-8" "éab" 3
+                        , Edit.fromCol "utf-8" "éab" 2
+                        ))
+          , Test.test
+                "workspace edit: changes and documentChanges"
+                (\_ ->
+                    let
+                        json =
+                            "{\"changes\":{\"file:///a.go\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"newText\":\"X\"}]},"
+                                ++ "\"documentChanges\":[{\"textDocument\":{\"uri\":\"file:///b.go\",\"version\":3},\"edits\":[{\"range\":{\"start\":{\"line\":1,\"character\":2},\"end\":{\"line\":1,\"character\":2}},\"newText\":\"y\"}]},{\"kind\":\"create\",\"uri\":\"file:///c.go\"}]}"
+                    in
+                        Test.equal
+                            (Ok [ ( "file:///b.go", 1 ), ( "file:///a.go", 1 ) ])
+                            (Result.map
+                                (\we ->
+                                    List.map
+                                        (\( u, es ) -> ( u, List.length es ))
+                                        we.changes)
+                                (Decode.decodeString P.workspaceEditDecoder json)))
+          , Test.test
+                "file URIs with spaces and non-ASCII names"
+                (\_ ->
+                    Test.equal
+                        ( "file:///tmp/a%20b/caf%C3%A9.go"
+                        , Just "/tmp/a b/café.go"
+                        )
+                        ( Edit.pathToUri "/tmp/a b/café.go"
+                        , Edit.uriToPath "file:///tmp/a%20b/caf%C3%A9.go"
+                        ))
+          ]
+    , Test.suite
+          "completion"
+          [ Test.test
+                "prefix first, then case-blind prefix, then fuzzy, server order kept"
+                (\_ ->
+                    Test.equal
+                        [ "Println", "Printf", "printHelp", "SPrint" ]
+                        (Edit.filterBy
+                            identity
+                            "Print"
+                            [ "SPrint"
+                            , "Println"
+                            , "Errorf"
+                            , "printHelp"
+                            , "Printf"
+                            ]))
+          , Test.test
+                "fuzzy: the letters in order"
+                (\_ ->
+                    Test.equal
+                        [ "fmtPrintln" ]
+                        (Edit.filterBy
+                            identity
+                            "fpl"
+                            [ "fmtPrintln", "flag", "Plf" ]))
+          , Test.test
+                "an empty prefix keeps everything"
+                (\_ ->
+                    Test.equal
+                        [ "b", "a" ]
+                        (Edit.filterBy identity "" [ "b", "a" ]))
+          , Test.test
+                "no match gives nothing"
+                (\_ -> Test.equal [] (Edit.filterBy identity "zz" [ "abc" ]))
+          , Test.test
+                "snippets become plain text"
+                (\_ ->
+                    Test.equal
+                        "Println(a, b)"
+                        (Edit.stripSnippet "Println(${1:a}, ${2:b})$0"))
+          , Test.test
+                "a snippet with an escaped dollar"
+                (\_ -> Test.equal "cost $5" (Edit.stripSnippet "cost \\$5$1"))
+          , Test.test
+                "completion list decoding: CompletionList, text edit, insert text"
+                (\_ ->
+                    Test.equal
+                        (Ok [ ( "X", "X" ), ( "Y", "Yy" ) ])
+                        (Result.map
+                            (List.map
+                                (\i ->
+                                    ( i.label
+                                    , case i.edit of
+
+                                          Just e ->
+                                              e.newText
+
+                                          Nothing ->
+                                              i.insertText
+                                    )))
+                            (Decode.decodeString
+                                P.completionDecoder
+                                "{\"isIncomplete\":false,\"items\":[{\"label\":\"X\",\"kind\":5,\"textEdit\":{\"range\":{\"start\":{\"line\":0,\"character\":2},\"end\":{\"line\":0,\"character\":2}},\"newText\":\"X\"}},{\"label\":\"Y\",\"insertText\":\"Yy\"}]}")))
+          ]
+    ]

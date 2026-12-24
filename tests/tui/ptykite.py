@@ -94,6 +94,11 @@ class PtyKite:
             raise RuntimeError(f"timeout on key {data!r}; tail={self.buf[-300:]!r}")
         return dt
 
+    def typed(self, data, timeout=30.0):
+        """Send bytes one key at a time, waiting for a frame after each."""
+        for b in data:
+            self.key(bytes([b]), timeout=timeout)
+
     def wait_exit(self, timeout=5.0):
         end = time.time() + timeout
         while time.time() < end:

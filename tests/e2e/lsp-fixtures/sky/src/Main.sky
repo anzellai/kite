@@ -1,0 +1,13 @@
+module Main exposing (main)
+
+import Sky.Core.Prelude exposing (..)
+import Std.Log exposing (println)
+
+
+greet : String -> String
+greet name =
+    "Hi " ++ name
+
+
+main =
+    println (greet 42)

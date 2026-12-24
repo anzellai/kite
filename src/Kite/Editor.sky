@@ -5,6 +5,9 @@ module Kite.Editor exposing
     , Doc
     , Effect(..)
     , Jump
+    , LspReq(..)
+    , LspServer
+    , LspStatus(..)
     , Mode(..)
     , Model
     , Msg(..)
@@ -17,6 +20,11 @@ module Kite.Editor exposing
     , gutterWidth
     , init
     , isDirty
+    , lspPendingCount
+    , lspStatusText
+    , diagnosticsFor
+    , diagnosticsFresh
+    , relPath
     , treeWidth
     , update
     )
@@ -28,8 +36,10 @@ The core does no IO. `update` returns the new model and a list of effects
 performs each effect and feeds the answer back as a `Msg`. The terminal app
 and the MCP driver are two front ends on this one core.
 
-LSP seam: `diagnostics` holds diagnostics by path; a later round adds effects
-that start a language server and messages that fill it.
+LSP: the core holds the state of every language server (status,
+capabilities, open documents, pending requests) and builds every message.
+The front ends only move bytes: `LspStart` spawns a server, `LspSend` writes
+one message, and each message a server sends comes back as `LspIncoming`.
 
 -}
 
@@ -37,14 +47,20 @@ import Sky.Core.Prelude exposing (..)
 import Sky.Core.Char as Char
 import Sky.Core.Dict as Dict
 import Sky.Core.Error as Error
+import Sky.Core.Json.Decode as Decode
+import Sky.Core.Json.Encode as Encode
 import Sky.Core.List as List
 import Sky.Core.Process as Process
 import Sky.Core.Regex as Regex
+import Sky.Core.Set as Set exposing (Set)
 import Sky.Core.String as String
 import Sky.Core.Tuple as Tuple
 import Kite.Buffer as Buffer exposing (Buffer)
 import Kite.Config as Config exposing (Config)
 import Kite.Keymap as Keymap
+import Kite.Lsp.Edit as LspEdit exposing (LspPos, TextEdit)
+import Kite.Lsp.Protocol as P
+import Kite.Lsp.Servers as Servers
 import Kite.Motion as Motion exposing (FindKind(..))
 import Kite.Picker as Picker exposing (Picker)
 import Kite.Selection as S exposing (Pos, Sel, pos)
@@ -61,6 +77,7 @@ type PromptKind
     = CommandPrompt
     | SearchPrompt Bool
     | GrepPrompt
+    | RenamePrompt
 
 type Await
     = NoAwait
@@ -94,6 +111,8 @@ type alias Doc =
     , wantCol : Int
     , finalNewline : Bool
     , isNew : Bool
+    , lang : String
+    , lspKey : String
     }
 
 type alias Jump =
@@ -105,8 +124,75 @@ type alias Diagnostic =
     { path : String
     , line : Int
     , col : Int
+    , endLine : Int
+    , endCol : Int
     , severity : String
     , message : String
+    , source : String
+    , raw : Encode.Value
+    }
+
+type LspStatus
+    = LspStarting
+    | LspInitializing
+    | LspReady
+    | LspFailed String
+    | LspOff
+
+type alias DocSync =
+    { uri : String
+    , lspVersion : Int
+    , stamp : Int
+    , path : String
+    }
+
+type alias LspServer =
+    { key : String
+    , language : String
+    , languageId : String
+    , root : String
+    , command : String
+    , custom : Bool
+    , status : LspStatus
+    , nextId : Int
+    , caps : P.Caps
+    , queue : List String
+    , docs : Dict Int DocSync
+    }
+
+type LspReq
+    = ReqInitialize
+    | ReqGoto String
+    | ReqReferences
+    | ReqHover
+    | ReqSignature
+    | ReqCompletion { docId : Int, line : Int, col : Int }
+    | ReqRename
+    | ReqCodeActions
+    | ReqResolveAction
+    | ReqSymbols String
+    | ReqFormat { docId : Int, version : Int, save : Maybe Bool }
+    | ReqExecute
+    | ReqShutdown
+
+type alias Pending =
+    { key : String
+    , id : Int
+    , req : LspReq
+    }
+
+type alias Popup =
+    { kind : String
+    , lines : List String
+    }
+
+type alias Completion =
+    { docId : Int
+    , line : Int
+    , startCol : Int
+    , items : List P.CompletionItem
+    , shown : List P.CompletionItem
+    , index : Int
     }
 
 {-| What a replace-style command writes back into. `whole` = the whole buffer.
@@ -139,6 +225,12 @@ type Effect
 }
     | ListDir String
     | Quit Int
+    | FindRoot { docId : Int, language : String, dir : String, markers : List String }
+    | LspStart { key : String, candidates : List Servers.Candidate, root : String }
+    | LspSend { key : String, body : String }
+    | LspStop String
+    | EditFile { path : String, edits : List TextEdit, encoding : String }
+    | Later { ms : Int, msg : Msg }
 
 type Msg
     = KeyPress String
@@ -148,6 +240,13 @@ type Msg
     | FileWritten { docId : Int, path : String, version : Int, quitAfter : Bool } (Result Error ())
     | ShellDone Purpose (Result Error Process.Completed)
     | DirListed String (Result Error (List Tree.Entry))
+    | RootFound { docId : Int, language : String } String
+    | LspStarted String (Result String String)
+    | LspIncoming String String
+    | LspExited String String
+    | FileEdited String (Result Error ())
+    | CompletionTick Int
+    | FormatTimeout Int Int
 
 type alias Model =
     { docs : List Doc
@@ -182,7 +281,14 @@ type alias Model =
     , insertBase : Int
     , quit : Bool
     , cwd : String
-    , diagnostics : List Diagnostic
+    , diagnostics : Dict String (List Diagnostic)
+    , diagFresh : Set String
+    , lsp : Dict String LspServer
+    , lspPending : List Pending
+    , popup : Maybe Popup
+    , completion : Maybe Completion
+    , complToken : Int
+    , choices : List P.CodeAction
     }
 
 type alias Boot =
@@ -218,6 +324,8 @@ newDoc id path buffer finalNewline isNew =
     , wantCol = 0
     , finalNewline = finalNewline
     , isNew = isNew
+    , lang = ""
+    , lspKey = ""
     }
 
 
@@ -272,7 +380,14 @@ init boot =
             , insertBase = 0
             , quit = False
             , cwd = boot.cwd
-            , diagnostics = []
+            , diagnostics = Dict.empty
+            , diagFresh = Set.empty
+            , lsp = Dict.empty
+            , lspPending = []
+            , popup = Nothing
+            , completion = Nothing
+            , complToken = 0
+            , choices = []
             }
     in
         ( model, List.map (\f -> openEffect (parseTarget f)) boot.files )
@@ -386,8 +501,9 @@ update : Msg -> Model -> ( Model, List Effect )
 update msg model =
     let
         ( m, effects ) = step msg model
+        ( m2, syncEffects ) = syncDocs m
     in
-        ( scrollIntoView m, effects )
+        ( scrollIntoView m2, effects ++ syncEffects )
 
 
 step : Msg -> Model -> ( Model, List Effect )
@@ -423,6 +539,70 @@ step msg m =
                         (fail
                             ("cannot list " ++ dir ++ ": " ++ Error.toString e)
                             m)
+
+        RootFound info root ->
+            onRootFound info root m
+
+        LspStarted key result ->
+            onLspStarted key result m
+
+        LspIncoming key body ->
+            onLspIncoming key body m
+
+        LspExited key how ->
+            onLspExited key how m
+
+        FileEdited path result ->
+            case result of
+
+                Ok _ ->
+                    -- Tell the servers: a file that is not open changed on disk.
+                    List.foldl
+                        (\s ( mm, es ) ->
+                            if s.status == LspReady
+                                && String.startsWith (s.root ++ "/") path then
+                                let
+                                    ( mm2, e ) =
+                                        notify
+                                            s.key
+                                            "workspace/didChangeWatchedFiles"
+                                            (Encode.object
+                                                [ ( "changes"
+                                                  , Encode.list
+                                                        identity
+                                                        [ Encode.object
+                                                              [ ( "uri"
+                                                                , Encode.string
+                                                                      (LspEdit.pathToUri
+                                                                          path)
+                                                                )
+                                                              , ( "type"
+                                                                , Encode.int 2
+                                                                )
+                                                              ]
+                                                        ]
+                                                  )
+                                                ])
+                                            mm
+                                in
+                                    ( mm2, es ++ e )
+
+                            else
+                                ( mm, es ))
+                        ( m, [] )
+                        (Dict.values m.lsp)
+
+                Err e ->
+                    plain
+                        (fail
+                            ("cannot edit " ++ path ++ ": " ++ Error.toString e)
+                            m)
+
+        CompletionTick token ->
+            onCompletionTick token m
+
+        FormatTimeout docId version ->
+            onFormatTimeout docId version m
 
 
 scrollIntoView : Model -> Model
@@ -551,11 +731,27 @@ dispatchKey k m =
             pickerKey k m
 
         Normal ->
-            if m.tree.focused && List.isEmpty m.pending && m.await == NoAwait then
-                treeKey k m
+            case m.popup of
 
-            else
-                normalKey k m
+                Just _ ->
+                    -- A popup (hover) closes on the next key; Esc only closes it.
+                    if k == "esc" then
+                        plain { m | popup = Nothing }
+
+                    else
+                        dispatchNormal k { m | popup = Nothing }
+
+                Nothing ->
+                    dispatchNormal k m
+
+
+dispatchNormal : String -> Model -> ( Model, List Effect )
+dispatchNormal k m =
+    if m.tree.focused && List.isEmpty m.pending && m.await == NoAwait then
+        treeKey k m
+
+    else
+        normalKey k m
 
 
 normalKey : String -> Model -> ( Model, List Effect )
@@ -840,7 +1036,7 @@ leaveInsert m =
     in
         setDoc
             { dropped | sel = S.single p, wantCol = p.col }
-            { m | mode = Normal }
+            { m | mode = Normal, popup = Nothing, completion = Nothing }
 
 
 selectedText : Doc -> String
@@ -1264,6 +1460,48 @@ runAction action m =
 
                 "save" ->
                     save "" False m
+
+                "goto_definition" ->
+                    lspGoto "definition" m
+
+                "goto_type_definition" ->
+                    lspGoto "type definition" m
+
+                "goto_implementation" ->
+                    lspGoto "implementation" m
+
+                "goto_references" ->
+                    lspReferences m
+
+                "hover" ->
+                    lspHover m
+
+                "rename_symbol" ->
+                    lspStartRename m
+
+                "code_action" ->
+                    lspCodeActions m
+
+                "document_symbols" ->
+                    lspSymbols m
+
+                "diagnostics_picker" ->
+                    plain (diagnosticsPicker False m)
+
+                "workspace_diagnostics" ->
+                    plain (diagnosticsPicker True m)
+
+                "next_diagnostic" ->
+                    plain (jumpDiagnostic True m)
+
+                "prev_diagnostic" ->
+                    plain (jumpDiagnostic False m)
+
+                "format" ->
+                    lspFormat Nothing m
+
+                "lsp_info" ->
+                    plain (lspInfo m)
 
                 _ ->
                     plain (fail ("unknown action: " ++ action) m)
@@ -1962,6 +2200,30 @@ findText forward needle buf from =
 -- ── Insert mode ────────────────────────────────────────────────────
 insertKey : String -> Model -> ( Model, List Effect )
 insertKey k m =
+    case m.completion of
+
+        Just c ->
+            if k == "C-n" || k == "down" then
+                plain { m | completion = Just (moveCompletion 1 c) }
+
+            else if k == "C-p" || k == "up" then
+                plain { m | completion = Just (moveCompletion (-1) c) }
+
+            else if k == "tab" || k == "ret" then
+                plain (acceptCompletion c m)
+
+            else if k == "esc" then
+                plain { m | completion = Nothing }
+
+            else
+                afterInsertKey k (insertKeyBase k m)
+
+        Nothing ->
+            afterInsertKey k (insertKeyBase k m)
+
+
+insertKeyBase : String -> Model -> ( Model, List Effect )
+insertKeyBase k m =
     case Config.lookupInsert k m.config of
 
         Just action ->
@@ -2214,6 +2476,13 @@ promptKey kind k m =
                             , [ grepEffect text ]
                             )
 
+                    RenamePrompt ->
+                        if String.trim text == "" then
+                            plain m2
+
+                        else
+                            lspRename (String.trim text) m2
+
         "bs" ->
             if m.prompt == "" then
                 plain { m | mode = Normal }
@@ -2431,6 +2700,15 @@ builtinCommand name args restText m =
         "sd" ->
             sdCommand args m
 
+        "lsp-info" ->
+            plain (lspInfo m)
+
+        "lsp-restart" ->
+            lspRestart m
+
+        "format" ->
+            lspFormat Nothing m
+
         _ ->
             case Dict.get name m.config.commands of
 
@@ -2457,7 +2735,7 @@ quit force m =
 
         d :: _ ->
             if force then
-                ( { m | quit = True }, [ Quit 0 ] )
+                lspShutdownAll { m | quit = True } [ Quit 0 ]
 
             else
                 plain
@@ -2467,7 +2745,7 @@ quit force m =
                         m)
 
         [] ->
-            ( { m | quit = True }, [ Quit 0 ] )
+            lspShutdownAll { m | quit = True } [ Quit 0 ]
 
 
 docName : Doc -> String
@@ -2479,8 +2757,25 @@ docName d =
         d.path
 
 
+{-| Write the buffer. With a ready server that formats and
+`format-on-save`, the buffer is formatted first; the write follows the answer
+(or a timeout, so a stuck server never blocks a save). -}
 save : String -> Bool -> Model -> ( Model, List Effect )
 save pathArg quitAfter m =
+    let
+        d = currentDoc m
+        samePath = pathArg == "" || normPath pathArg == d.path
+    in
+        if samePath && d.path /= "" && m.config.editor.formatOnSave
+            && serverCan (\c -> c.formatting) d m then
+            lspFormat (Just quitAfter) m
+
+        else
+            writeDoc pathArg quitAfter m
+
+
+writeDoc : String -> Bool -> Model -> ( Model, List Effect )
+writeDoc pathArg quitAfter m =
     let
         d = currentDoc m
         path =
@@ -2541,12 +2836,16 @@ onFileWritten info result m =
                         ("written " ++ info.path ++ " (" ++ String.fromInt lines
                             ++ " lines)")
                         m2
+                ( m4, saved ) = lspDidSave info.docId m3
             in
                 if info.quitAfter then
-                    quit False m3
+                    let
+                        ( m5, qe ) = quit False m4
+                    in
+                        ( m5, saved ++ qe )
 
                 else
-                    plain m3
+                    ( m4, saved )
 
         Err e ->
             plain
@@ -2706,12 +3005,14 @@ onFileRead t result m =
 
                                 Nothing ->
                                     t.path ++ " [new file]"
-                    in
-                        if m.isError then
-                            plain m3
+                        m4 =
+                            if m.isError then
+                                m3
 
-                        else
-                            plain (say note m3)
+                            else
+                                say note m3
+                    in
+                        lspAttach id m4
 
                 Err e ->
                     plain
@@ -3306,6 +3607,9 @@ pickAction action m =
         Picker.NoAction ->
             plain m
 
+        Picker.Choose i ->
+            chooseCodeAction i m
+
 
 -- ── File tree ──────────────────────────────────────────────────────
 toggleTree : Model -> ( Model, List Effect )
@@ -3416,3 +3720,2407 @@ treeOpen toggle m =
 
             Nothing ->
                 plain m
+
+
+-- ── LSP ────────────────────────────────────────────────────────────
+-- Servers are keyed by "<language>:<root>", one per language per root, shared
+-- by every buffer of that language under the root.
+absPath : Model -> String -> String
+absPath m path =
+    if String.startsWith "/" path then
+        path
+
+    else if m.cwd == "/" then
+        "/" ++ path
+
+    else
+        m.cwd ++ "/" ++ path
+
+
+{-| A path for display and for buffers: relative to the working directory
+when it is inside it. -}
+relPath : Model -> String -> String
+relPath m path =
+    if String.startsWith (m.cwd ++ "/") path then
+        String.dropLeft (String.length m.cwd + 1) path
+
+    else
+        path
+
+
+uriPath : Model -> String -> String
+uriPath m uri =
+    relPath m (Maybe.withDefault uri (LspEdit.uriToPath uri))
+
+
+docUri : Model -> Doc -> String
+docUri m d =
+    LspEdit.pathToUri (absPath m d.path)
+
+
+serverOf : Doc -> Model -> Maybe LspServer
+serverOf d m =
+    if d.lspKey == "" then
+        Nothing
+
+    else
+        Dict.get d.lspKey m.lsp
+
+
+readyServer : Doc -> Model -> Maybe LspServer
+readyServer d m =
+    case serverOf d m of
+
+        Just s ->
+            case s.status of
+
+                LspFailed _ ->
+                    Nothing
+
+                LspOff ->
+                    Nothing
+
+                _ ->
+                    Just s
+
+        Nothing ->
+            Nothing
+
+
+serverCan : (P.Caps -> Bool) -> Doc -> Model -> Bool
+serverCan f d m =
+    case serverOf d m of
+
+        Just s ->
+            s.status == LspReady && f s.caps
+
+        Nothing ->
+            False
+
+
+lspPendingCount : Model -> Int
+lspPendingCount m =
+    List.length m.lspPending
+
+
+encodingOf : Doc -> Model -> String
+encodingOf d m =
+    Maybe.withDefault
+        "utf-16"
+        (Maybe.map (\s -> s.caps.encoding) (serverOf d m))
+
+
+{-| The status-line text for the current buffer's language server. -}
+lspStatusText : Model -> String
+lspStatusText m =
+    let
+        d = currentDoc m
+    in
+        if d.lang == "" then
+            ""
+
+        else
+            case serverOf d m of
+
+                Nothing ->
+                    case Servers.languageFor d.path of
+
+                        Just l ->
+                            case Servers.resolve m.config.lsp l of
+
+                                Servers.Disabled ->
+                                    "LSP off"
+
+                                _ ->
+                                    "LSP…"
+
+                        Nothing ->
+                            ""
+
+                Just s ->
+                    case s.status of
+
+                        LspStarting ->
+                            s.command ++ "…"
+
+                        LspInitializing ->
+                            s.command ++ "…"
+
+                        LspReady ->
+                            s.command
+
+                        LspFailed _ ->
+                            if s.custom then
+                                "LSP failed"
+
+                            else
+                                "no LSP"
+
+                        LspOff ->
+                            "LSP off"
+
+
+diagnosticsFor : String -> Model -> List Diagnostic
+diagnosticsFor path m =
+    Maybe.withDefault [] (Dict.get path m.diagnostics)
+
+
+{-| True when the server sent diagnostics for the file after its last change. -}
+diagnosticsFresh : String -> Model -> Bool
+diagnosticsFresh path m =
+    Set.member path m.diagFresh
+
+
+-- ── Sending ────────────────────────────────────────────────────────
+updateServer : LspServer -> Model -> Model
+updateServer s m =
+    { m | lsp = Dict.insert s.key s m.lsp }
+
+
+{-| Send one message. Before the server answered `initialize`, messages wait
+in its queue, in order. -}
+sendBody : String -> String -> Model -> ( Model, List Effect )
+sendBody key body m =
+    case Dict.get key m.lsp of
+
+        Just s ->
+            case s.status of
+
+                LspReady ->
+                    ( m, [ LspSend { key = key, body = body } ] )
+
+                LspStarting ->
+                    ( updateServer { s | queue = s.queue ++ [ body ] } m, [] )
+
+                LspInitializing ->
+                    ( updateServer { s | queue = s.queue ++ [ body ] } m, [] )
+
+                _ ->
+                    ( m, [] )
+
+        Nothing ->
+            ( m, [] )
+
+
+notify : String -> String -> Encode.Value -> Model -> ( Model, List Effect )
+notify key method params m =
+    sendBody key (P.notification method params) m
+
+
+{-| Send a request (after bringing every changed document up to date, so the
+server answers about the text on screen). -}
+sendRequest : String -> LspReq -> String -> Encode.Value -> Model -> ( Model, List Effect )
+sendRequest key req method params m0 =
+    let
+        ( m, synced ) = syncDocs m0
+    in
+        case Dict.get key m.lsp of
+
+            Just s ->
+                let
+                    id = s.nextId
+                    m2 =
+                        updateServer
+                            { s | nextId = id + 1 }
+                            { m
+                                | lspPending =
+                                    m.lspPending
+                                        ++ [ { key = key, id = id, req = req } ]
+                            }
+                    ( m3, effects ) =
+                        sendBody key (P.request id method params) m2
+                in
+                    ( m3, synced ++ effects )
+
+            Nothing ->
+                ( m, synced )
+
+
+{-| Send didOpen / didChange / didClose for every buffer whose text changed
+since the server last saw it. Runs after every update. -}
+syncDocs : Model -> ( Model, List Effect )
+syncDocs m =
+    Dict.foldl
+        (\key s ( acc, effs ) ->
+            let
+                -- Documents of this server that were closed.
+                closed =
+                    List.filter
+                        (\( docId, _ ) ->
+                            not
+                                (List.any
+                                    (\d -> d.id == docId && d.lspKey == key)
+                                    acc.docs))
+                        (Dict.toList s.docs)
+                changed =
+                    List.filterMap
+                        (\d ->
+                            case Dict.get d.id s.docs of
+
+                                Just sync ->
+                                    if sync.stamp /= d.version then
+                                        Just ( d, sync )
+
+                                    else
+                                        Nothing
+
+                                Nothing ->
+                                    Nothing)
+                        (List.filter (\d -> d.lspKey == key) acc.docs)
+            in
+                if List.isEmpty closed && List.isEmpty changed then
+                    ( acc, effs )
+
+                else
+                    let
+                        afterClose =
+                            List.foldl
+                                (\( docId, sync ) ( mm, es ) ->
+                                    let
+                                        srv =
+                                            Maybe.withDefault
+                                                s
+                                                (Dict.get key mm.lsp)
+                                        mm2 =
+                                            updateServer
+                                                { srv
+                                                    | docs =
+                                                        Dict.remove
+                                                            docId
+                                                            srv.docs
+                                                }
+                                                { mm
+                                                    | diagnostics =
+                                                        Dict.remove
+                                                            sync.path
+                                                            mm.diagnostics
+                                                    , diagFresh =
+                                                        Set.remove
+                                                            sync.path
+                                                            mm.diagFresh
+                                                }
+                                        ( mm3, e ) =
+                                            notify
+                                                key
+                                                "textDocument/didClose"
+                                                (P.didCloseParams sync.uri)
+                                                mm2
+                                    in
+                                        ( mm3, es ++ e ))
+                                ( acc, [] )
+                                closed
+                        afterChange =
+                            List.foldl
+                                (\( d, sync ) ( mm, es ) ->
+                                    let
+                                        srv =
+                                            Maybe.withDefault
+                                                s
+                                                (Dict.get key mm.lsp)
+                                        v = sync.lspVersion + 1
+                                        mm2 =
+                                            updateServer
+                                                { srv
+                                                    | docs =
+                                                        Dict.insert
+                                                            d.id
+                                                            { sync
+                                                                | lspVersion = v
+                                                                , stamp =
+                                                                    d.version
+                                                            }
+                                                            srv.docs
+                                                }
+                                                { mm
+                                                    | diagFresh =
+                                                        Set.remove
+                                                            sync.path
+                                                            mm.diagFresh
+                                                }
+                                    in
+                                        if srv.caps.sync == 0 then
+                                            ( mm2, es )
+
+                                        else
+                                            let
+                                                ( mm3, e ) =
+                                                    notify
+                                                        key
+                                                        "textDocument/didChange"
+                                                        (P.didChangeParams
+                                                            sync.uri
+                                                            v
+                                                            (Buffer.toText
+                                                                d.finalNewline
+                                                                d.buffer))
+                                                        mm2
+                                            in
+                                                ( mm3, es ++ e ))
+                                afterClose
+                                changed
+                    in
+                        ( Tuple.first afterChange
+                        , effs ++ Tuple.second afterChange
+                        ))
+        ( m, [] )
+        m.lsp
+
+
+-- ── Start-up ───────────────────────────────────────────────────────
+{-| A buffer was opened: find its language and, unless the language is off,
+its project root (the front end walks up looking for marker files). -}
+lspAttach : Int -> Model -> ( Model, List Effect )
+lspAttach docId m =
+    case List.filter (\d -> d.id == docId) m.docs of
+
+        d :: _ ->
+            case Servers.languageFor d.path of
+
+                Just l ->
+                    let
+                        m2 = setDoc { d | lang = l.name } m
+                    in
+                        case Servers.resolve m.config.lsp l of
+
+                            Servers.Disabled ->
+                                ( m2, [] )
+
+                            _ ->
+                                ( m2
+                                , [ FindRoot
+                                        { docId = d.id
+                                        , language = l.name
+                                        , dir = dirOf (absPath m d.path)
+                                        , markers = l.markers
+                                        }
+                                  ]
+                                )
+
+                Nothing ->
+                    ( m, [] )
+
+        [] ->
+            ( m, [] )
+
+
+onRootFound : { docId : Int, language : String } -> String -> Model -> ( Model, List Effect )
+onRootFound info root m =
+    case ( List.filter (\d -> d.id == info.docId) m.docs
+         , List.head
+               (List.filter (\l -> l.name == info.language) Servers.languages)
+         ) of
+
+        ( d :: _, Just l ) ->
+            let
+                key = l.name ++ ":" ++ root
+                m2 = setDoc { d | lspKey = key } m
+            in
+                case Dict.get key m2.lsp of
+
+                    Just _ ->
+                        openOnServer key (currentDocById d.id m2) m2
+
+                    Nothing ->
+                        let
+                            ( candidates, custom ) =
+                                case Servers.resolve m.config.lsp l of
+
+                                    Servers.Custom c ->
+                                        ( [ c ], True )
+
+                                    Servers.Defaults cs ->
+                                        ( cs, False )
+
+                                    Servers.Disabled ->
+                                        ( [], False )
+                            server =
+                                { key = key
+                                , language = l.name
+                                , languageId = l.languageId
+                                , root = root
+                                , command =
+                                    Maybe.withDefault
+                                        ""
+                                        (Maybe.map
+                                            .command
+                                            (List.head candidates))
+                                , custom = custom
+                                , status = LspStarting
+                                , nextId = 1
+                                , caps = P.defaultCaps
+                                , queue = []
+                                , docs = Dict.empty
+                                }
+                            m3 = updateServer server m2
+                            ( m4, effs ) =
+                                openOnServer key (currentDocById d.id m3) m3
+                        in
+                            if List.isEmpty candidates then
+                                ( m2, [] )
+
+                            else
+                                ( m4
+                                , LspStart
+                                      { key = key
+                                      , candidates = candidates
+                                      , root = root
+                                      }
+                                      :: effs
+                                )
+
+        _ ->
+            ( m, [] )
+
+
+currentDocById : Int -> Model -> Doc
+currentDocById id m =
+    case List.filter (\d -> d.id == id) m.docs of
+
+        d :: _ ->
+            d
+
+        [] ->
+            currentDoc m
+
+
+openOnServer : String -> Doc -> Model -> ( Model, List Effect )
+openOnServer key d m =
+    case Dict.get key m.lsp of
+
+        Just s ->
+            if Dict.member d.id s.docs then
+                ( m, [] )
+
+            else
+                let
+                    uri = docUri m d
+                    m2 =
+                        updateServer
+                            { s
+                                | docs =
+                                    Dict.insert
+                                        d.id
+                                        { uri = uri
+                                        , lspVersion = 1
+                                        , stamp = d.version
+                                        , path = d.path
+                                        }
+                                        s.docs
+                            }
+                            { m | diagFresh = Set.remove d.path m.diagFresh }
+                in
+                    notify
+                        key
+                        "textDocument/didOpen"
+                        (P.didOpenParams
+                            uri
+                            s.languageId
+                            1
+                            (Buffer.toText d.finalNewline d.buffer))
+                        m2
+
+        Nothing ->
+            ( m, [] )
+
+
+languageLabel : LspServer -> String
+languageLabel s =
+    "lsp " ++ s.language
+
+
+onLspStarted : String -> Result String String -> Model -> ( Model, List Effect )
+onLspStarted key result m =
+    case Dict.get key m.lsp of
+
+        Just s ->
+            case result of
+
+                Ok command ->
+                    let
+                        id = s.nextId
+                        rootName =
+                            Maybe.withDefault
+                                s.root
+                                (List.head
+                                    (List.reverse (String.split "/" s.root)))
+                        m2 =
+                            updateServer
+                                { s
+                                    | status = LspInitializing
+                                    , command = command
+                                    , nextId = id + 1
+                                }
+                                { m
+                                    | lspPending =
+                                        m.lspPending
+                                            ++ [ { key = key
+                                                 , id = id
+                                                 , req = ReqInitialize
+                                                 }
+                                               ]
+                                }
+                    in
+                        ( m2
+                        , [ LspSend
+                                { key = key
+                                , body =
+                                    P.request
+                                        id
+                                        "initialize"
+                                        (P.initializeParams
+                                            (LspEdit.pathToUri s.root)
+                                            rootName)
+                                }
+                          ]
+                        )
+
+                Err reason ->
+                    let
+                        m2 =
+                            updateServer
+                                { s | status = LspFailed reason, queue = [] }
+                                { m
+                                    | lspPending =
+                                        List.filter
+                                            (\p -> p.key /= key)
+                                            m.lspPending
+                                }
+                    in
+                        if s.custom then
+                            plain
+                                (fail
+                                    (languageLabel s ++ ": cannot start "
+                                        ++ s.command
+                                        ++ ": "
+                                        ++ reason)
+                                    m2)
+
+                        else
+                            plain m2
+
+        Nothing ->
+            plain m
+
+
+onLspExited : String -> String -> Model -> ( Model, List Effect )
+onLspExited key how m =
+    case Dict.get key m.lsp of
+
+        Just s ->
+            let
+                m2 =
+                    { m
+                        | lspPending =
+                            List.filter (\p -> p.key /= key) m.lspPending
+                    }
+            in
+                case s.status of
+
+                    LspOff ->
+                        plain m2
+
+                    LspFailed _ ->
+                        plain m2
+
+                    _ ->
+                        plain
+                            (fail
+                                (languageLabel s ++ ": " ++ s.command
+                                    ++ " exited ("
+                                    ++ how
+                                    ++ "); :lsp-restart starts it again")
+                                (updateServer
+                                    { s
+                                        | status = LspFailed ("exited: " ++ how)
+                                        , queue = []
+                                    }
+                                    m2))
+
+        Nothing ->
+            plain m
+
+
+-- ── Receiving ──────────────────────────────────────────────────────
+onLspIncoming : String -> String -> Model -> ( Model, List Effect )
+onLspIncoming key body m =
+    case P.decodeIncoming body of
+
+        Just (P.Response id result) ->
+            case List.filter (\p -> p.key == key && p.id == id) m.lspPending of
+
+                p :: _ ->
+                    onResponse
+                        key
+                        p.req
+                        result
+                        { m
+                            | lspPending =
+                                List.filter
+                                    (\q -> not (q.key == key && q.id == id))
+                                    m.lspPending
+                        }
+
+                [] ->
+                    plain m
+
+        Just (P.ServerRequest id method params) ->
+            onServerRequest key id method params m
+
+        Just (P.Notification method params) ->
+            onNotification key method params m
+
+        Nothing ->
+            plain m
+
+
+reply : String -> String -> Model -> ( Model, List Effect )
+reply key body m =
+    ( m, [ LspSend { key = key, body = body } ] )
+
+
+onServerRequest : String -> Encode.Value -> String -> Encode.Value -> Model -> ( Model, List Effect )
+onServerRequest key id method params m =
+    case method of
+
+        "workspace/configuration" ->
+            let
+                n =
+                    List.length
+                        (Result.withDefault
+                            []
+                            (Decode.decodeValue
+                                (Decode.field "items" (Decode.list Decode.value))
+                                params))
+            in
+                reply
+                    key
+                    (P.response
+                        id
+                        (Encode.list identity (List.repeat n Encode.null)))
+                    m
+
+        "workspace/applyEdit" ->
+            case Decode.decodeValue P.applyEditParams params of
+
+                Ok ( _, edit ) ->
+                    let
+                        ( m2, effs ) = applyWorkspaceEdit edit m
+                    in
+                        ( m2
+                        , LspSend
+                              { key = key
+                              , body =
+                                  P.response
+                                      id
+                                      (Encode.object
+                                          [ ( "applied", Encode.bool True ) ])
+                              }
+                              :: effs
+                        )
+
+                Err _ ->
+                    reply
+                        key
+                        (P.response
+                            id
+                            (Encode.object [ ( "applied", Encode.bool False ) ]))
+                        m
+
+        "window/showMessageRequest" ->
+            reply
+                key
+                (P.response id Encode.null)
+                (say
+                    (Result.withDefault
+                        ""
+                        (Decode.decodeValue
+                            (Decode.field "message" Decode.string)
+                            params))
+                    m)
+
+        "window/workDoneProgress/create" ->
+            reply key (P.response id Encode.null) m
+
+        "client/registerCapability" ->
+            reply key (P.response id Encode.null) m
+
+        "client/unregisterCapability" ->
+            reply key (P.response id Encode.null) m
+
+        "workspace/workspaceFolders" ->
+            case Dict.get key m.lsp of
+
+                Just s ->
+                    reply
+                        key
+                        (P.response
+                            id
+                            (Encode.list
+                                identity
+                                [ Encode.object
+                                      [ ( "uri"
+                                        , Encode.string
+                                              (LspEdit.pathToUri s.root)
+                                        )
+                                      , ( "name", Encode.string s.root )
+                                      ]
+                                ]))
+                        m
+
+                Nothing ->
+                    plain m
+
+        _ ->
+            reply
+                key
+                (P.errorResponse id (-32601) ("kite does not handle " ++ method))
+                m
+
+
+severityName : Int -> String
+severityName n =
+    case n of
+
+        1 ->
+            "error"
+
+        2 ->
+            "warning"
+
+        3 ->
+            "info"
+
+        _ ->
+            "hint"
+
+
+onNotification : String -> String -> Encode.Value -> Model -> ( Model, List Effect )
+onNotification key method params m =
+    case method of
+
+        "textDocument/publishDiagnostics" ->
+            case Decode.decodeValue P.diagnosticsDecoder params of
+
+                Ok ( uri, ds ) ->
+                    let
+                        path = uriPath m uri
+                        enc =
+                            Maybe.withDefault
+                                "utf-16"
+                                (Maybe.map
+                                    (\s -> s.caps.encoding)
+                                    (Dict.get key m.lsp))
+                        lineText l =
+                            case List.filter (\d -> d.path == path) m.docs of
+
+                                d :: _ ->
+                                    Buffer.get l d.buffer
+
+                                [] ->
+                                    ""
+                        toCol l c =
+                            let
+                                t = lineText l
+                            in
+                                if t == "" then
+                                    c
+
+                                else
+                                    LspEdit.toCol enc t c
+                        diags =
+                            List.sortBy
+                                (\x -> ( x.line, x.col ))
+                                (List.map
+                                    (\x ->
+                                        { path = path
+                                        , line = x.range.start.line
+                                        , col =
+                                            toCol
+                                                x.range.start.line
+                                                x.range.start.character
+                                        , endLine = x.range.end.line
+                                        , endCol =
+                                            toCol
+                                                x.range.end.line
+                                                x.range.end.character
+                                        , severity = severityName x.severity
+                                        , message = x.message
+                                        , source = x.source
+                                        , raw = x.raw
+                                        })
+                                    ds)
+                    in
+                        plain
+                            { m
+                                | diagnostics =
+                                    if List.isEmpty diags then
+                                        Dict.remove path m.diagnostics
+
+                                    else
+                                        Dict.insert path diags m.diagnostics
+                                , diagFresh = Set.insert path m.diagFresh
+                            }
+
+                Err _ ->
+                    plain m
+
+        "window/showMessage" ->
+            let
+                text =
+                    Result.withDefault
+                        ""
+                        (Decode.decodeValue
+                            (Decode.field "message" Decode.string)
+                            params)
+                kind =
+                    Result.withDefault
+                        3
+                        (Decode.decodeValue
+                            (Decode.field "type" Decode.int)
+                            params)
+            in
+                if text == "" then
+                    plain m
+
+                else if kind == 1 then
+                    plain (fail (firstLine text) m)
+
+                else if kind == 2 then
+                    plain (say (firstLine text) m)
+
+                else
+                    plain m
+
+        _ ->
+            plain m
+
+
+onResponse : String -> LspReq -> Result String Encode.Value -> Model -> ( Model, List Effect )
+onResponse key req result m =
+    case req of
+
+        ReqInitialize ->
+            case Dict.get key m.lsp of
+
+                Just s ->
+                    case result of
+
+                        Ok v ->
+                            let
+                                caps =
+                                    Result.withDefault
+                                        P.defaultCaps
+                                        (Decode.decodeValue P.capsDecoder v)
+                                ready =
+                                    { s
+                                        | status = LspReady
+                                        , caps = caps
+                                        , queue = []
+                                    }
+                                m2 = updateServer ready m
+                                sends =
+                                    LspSend
+                                        { key = key
+                                        , body =
+                                            P.notification
+                                                "initialized"
+                                                (Encode.object [])
+                                        }
+                                        :: List.map
+                                               (\b ->
+                                                   LspSend
+                                                       { key = key, body = b })
+                                               s.queue
+                            in
+                                ( m2, sends )
+
+                        Err e ->
+                            plain
+                                (fail
+                                    (languageLabel s ++ ": initialize failed: "
+                                        ++ e)
+                                    (updateServer
+                                        { s | status = LspFailed e, queue = [] }
+                                        m))
+
+                Nothing ->
+                    plain m
+
+        _ ->
+            case result of
+
+                Err e ->
+                    case req of
+
+                        ReqFormat f ->
+                            case f.save of
+
+                                Just quitAfter ->
+                                    -- The server could not format: write anyway.
+                                    writeFormatted f.docId quitAfter m
+
+                                Nothing ->
+                                    plain (fail ("format: " ++ firstLine e) m)
+
+                        ReqCompletion _ ->
+                            plain m
+
+                        ReqSignature ->
+                            plain m
+
+                        ReqShutdown ->
+                            plain m
+
+                        _ ->
+                            plain (fail ("lsp: " ++ firstLine e) m)
+
+                Ok v ->
+                    onResult key req v m
+
+
+onResult : String -> LspReq -> Encode.Value -> Model -> ( Model, List Effect )
+onResult key req v m =
+    case req of
+
+        ReqGoto what ->
+            case Decode.decodeValue P.locationsDecoder v of
+
+                Ok locs ->
+                    gotoLocations what locs m
+
+                Err _ ->
+                    plain (fail ("no " ++ what ++ " found") m)
+
+        ReqReferences ->
+            case Decode.decodeValue P.locationsDecoder v of
+
+                Ok locs ->
+                    gotoLocations "references" locs m
+
+                Err _ ->
+                    plain (fail "no references found" m)
+
+        ReqHover ->
+            let
+                text =
+                    Result.withDefault "" (Decode.decodeValue P.hoverDecoder v)
+                lines = popupLines text
+            in
+                if List.isEmpty lines then
+                    plain (say "no hover information" m)
+
+                else
+                    plain { m | popup = Just { kind = "hover", lines = lines } }
+
+        ReqSignature ->
+            let
+                text =
+                    Result.withDefault
+                        ""
+                        (Decode.decodeValue P.signatureDecoder v)
+                lines = List.take 6 (popupLines text)
+            in
+                if List.isEmpty lines || m.mode /= Insert then
+                    plain m
+
+                else
+                    plain
+                        { m
+                            | popup = Just { kind = "signature", lines = lines }
+                        }
+
+        ReqCompletion c ->
+            onCompletionItems
+                c
+                (Result.withDefault [] (Decode.decodeValue P.completionDecoder v))
+                m
+
+        ReqRename ->
+            case Decode.decodeValue P.workspaceEditDecoder v of
+
+                Ok edit ->
+                    let
+                        ( m2, effs ) = applyWorkspaceEdit edit m
+                        files = List.length edit.changes
+                        edits =
+                            List.foldl
+                                (\( _, es ) n -> n + List.length es)
+                                0
+                                edit.changes
+                    in
+                        if edits == 0 then
+                            plain (fail "rename: nothing to change" m)
+
+                        else
+                            ( say
+                                  ("renamed: " ++ String.fromInt edits
+                                      ++ " edit(s) in "
+                                      ++ String.fromInt files
+                                      ++ " file(s)")
+                                  m2
+                            , effs
+                            )
+
+                Err _ ->
+                    plain
+                        (fail "rename: the server answered nothing to change" m)
+
+        ReqCodeActions ->
+            let
+                actions =
+                    Result.withDefault
+                        []
+                        (Decode.decodeValue P.codeActionsDecoder v)
+            in
+                if List.isEmpty actions then
+                    plain (say "no code actions here" m)
+
+                else
+                    plain
+                        (openPicker
+                            "code actions"
+                            (List.indexedMap
+                                (\i a ->
+                                    { label = a.title
+                                    , action = Picker.Choose i
+                                    })
+                                actions)
+                            { m | choices = actions })
+
+        ReqResolveAction ->
+            case Decode.decodeValue
+                     P.codeActionsDecoder
+                     (Encode.list identity [ v ]) of
+
+                Ok (a :: _) ->
+                    runCodeAction key False a m
+
+                _ ->
+                    plain
+                        (fail "code action: the server answered nothing to do" m)
+
+        ReqSymbols uri ->
+            let
+                syms =
+                    Result.withDefault
+                        []
+                        (Decode.decodeValue (P.symbolsDecoder uri) v)
+            in
+                if List.isEmpty syms then
+                    plain (say "no symbols" m)
+
+                else
+                    plain
+                        (openPicker
+                            "symbols"
+                            (List.map
+                                (\sym ->
+                                    let
+                                        path = uriPath m sym.uri
+                                        l = sym.range.start.line + 1
+                                    in
+                                        { label =
+                                            String.padRight
+                                                10
+                                                ' '
+                                                (symbolKind sym.kind)
+                                                ++ " "
+                                                ++ sym.name
+                                                ++ (if sym.container == "" then
+                                                       ""
+
+                                                   else
+                                                       "  (" ++ sym.container
+                                                           ++ ")")
+                                                ++ "  :"
+                                                ++ String.fromInt l
+                                        , action =
+                                            Picker.OpenTarget
+                                                (path ++ ":" ++ String.fromInt l
+                                                    ++ ":"
+                                                    ++ String.fromInt
+                                                           (sym.range.start.character
+                                                               + 1))
+                                        })
+                                syms)
+                            m)
+
+        ReqFormat f ->
+            let
+                edits =
+                    Result.withDefault
+                        []
+                        (Decode.decodeValue P.textEditsDecoder v)
+                m2 =
+                    case List.filter (\d -> d.id == f.docId) m.docs of
+
+                        d :: _ ->
+                            if d.version == f.version && not (List.isEmpty edits) then
+                                setDoc
+                                    (applyEditsToDoc
+                                        (encodingOf d m)
+                                        edits
+                                        True
+                                        d)
+                                    m
+
+                            else
+                                m
+
+                        [] ->
+                            m
+            in
+                case f.save of
+
+                    Just quitAfter ->
+                        writeFormatted f.docId quitAfter m2
+
+                    Nothing ->
+                        if List.isEmpty edits then
+                            plain (say "already formatted" m2)
+
+                        else
+                            plain (say "formatted" m2)
+
+        ReqExecute ->
+            plain m
+
+        ReqShutdown ->
+            plain m
+
+        ReqInitialize ->
+            plain m
+
+
+firstLineOr : String -> String
+firstLineOr s =
+    firstLine s
+
+
+{-| Hover and signature text as popup lines: no code fences, no blank runs. -}
+popupLines : String -> List String
+popupLines text =
+    let
+        lines =
+            List.filter
+                (\l -> not (String.startsWith "```" (String.trim l)))
+                (String.lines (String.replace "\r" "" text))
+        squeeze ls prevBlank =
+            case ls of
+
+                [] ->
+                    []
+
+                l :: rest ->
+                    let
+                        blank = String.trim l == ""
+                    in
+                        if blank && prevBlank then
+                            squeeze rest True
+
+                        else
+                            l :: squeeze rest blank
+        trimmed = squeeze lines True
+    in
+        List.take 200 (List.reverse (dropBlank (List.reverse trimmed)))
+
+
+dropBlank : List String -> List String
+dropBlank ls =
+    case ls of
+
+        l :: rest ->
+            if String.trim l == "" then
+                dropBlank rest
+
+            else
+                ls
+
+        [] ->
+            []
+
+
+symbolKind : Int -> String
+symbolKind k =
+    case k of
+
+        1 ->
+            "file"
+
+        2 ->
+            "module"
+
+        3 ->
+            "namespace"
+
+        4 ->
+            "package"
+
+        5 ->
+            "class"
+
+        6 ->
+            "method"
+
+        7 ->
+            "property"
+
+        8 ->
+            "field"
+
+        9 ->
+            "constructor"
+
+        10 ->
+            "enum"
+
+        11 ->
+            "interface"
+
+        12 ->
+            "function"
+
+        13 ->
+            "variable"
+
+        14 ->
+            "constant"
+
+        22 ->
+            "member"
+
+        23 ->
+            "struct"
+
+        26 ->
+            "type param"
+
+        _ ->
+            "symbol"
+
+
+-- ── Requests from keys ─────────────────────────────────────────────
+withServer : (LspServer -> Doc -> ( Model, List Effect )) -> Model -> ( Model, List Effect )
+withServer f m =
+    let
+        d = currentDoc m
+    in
+        case readyServer d m of
+
+            Just s ->
+                f s d
+
+            Nothing ->
+                if d.lang == "" then
+                    plain (fail "no language server for this file" m)
+
+                else
+                    plain
+                        (fail
+                            ("no language server for " ++ d.lang ++ " ("
+                                ++ lspStatusText m
+                                ++ ")")
+                            m)
+
+
+cursorPos : Doc -> LspServer -> LspPos
+cursorPos d s =
+    let
+        h = d.sel.head
+    in
+        { line = h.line
+        , character =
+            LspEdit.fromCol s.caps.encoding (Buffer.get h.line d.buffer) h.col
+        }
+
+
+methodFor : String -> String
+methodFor what =
+    case what of
+
+        "type definition" ->
+            "textDocument/typeDefinition"
+
+        "implementation" ->
+            "textDocument/implementation"
+
+        _ ->
+            "textDocument/definition"
+
+
+lspGoto : String -> Model -> ( Model, List Effect )
+lspGoto what m =
+    withServer
+        (\s d ->
+            sendRequest
+                s.key
+                (ReqGoto what)
+                (methodFor what)
+                (P.positionParams (docUri m d) (cursorPos d s))
+                (say (what ++ "…") m))
+        m
+
+
+lspReferences : Model -> ( Model, List Effect )
+lspReferences m =
+    withServer
+        (\s d ->
+            sendRequest
+                s.key
+                ReqReferences
+                "textDocument/references"
+                (P.referencesParams (docUri m d) (cursorPos d s))
+                (say "references…" m))
+        m
+
+
+lspHover : Model -> ( Model, List Effect )
+lspHover m =
+    withServer
+        (\s d ->
+            sendRequest
+                s.key
+                ReqHover
+                "textDocument/hover"
+                (P.positionParams (docUri m d) (cursorPos d s))
+                m)
+        m
+
+
+lspStartRename : Model -> ( Model, List Effect )
+lspStartRename m =
+    withServer
+        (\_ d ->
+            plain
+                { m
+                    | mode = Prompt RenamePrompt
+                    , prompt = Motion.wordUnder d.buffer d.sel.head
+                })
+        m
+
+
+lspRename : String -> Model -> ( Model, List Effect )
+lspRename newName m =
+    withServer
+        (\s d ->
+            sendRequest
+                s.key
+                ReqRename
+                "textDocument/rename"
+                (P.renameParams (docUri m d) (cursorPos d s) newName)
+                (say ("rename to " ++ newName ++ "…") m))
+        m
+
+
+lspCodeActions : Model -> ( Model, List Effect )
+lspCodeActions m =
+    withServer
+        (\s d ->
+            let
+                from = S.selFrom d.sel
+                to = S.selTo d.sel
+                enc = s.caps.encoding
+                toChar p =
+                    LspEdit.fromCol enc (Buffer.get p.line d.buffer) p.col
+                range =
+                    { start = { line = from.line, character = toChar from }
+                    , end = { line = to.line, character = toChar to + 1 }
+                    }
+                diags =
+                    List.map
+                        .raw
+                        (List.filter
+                            (\x -> x.line <= to.line && x.endLine >= from.line)
+                            (diagnosticsFor d.path m))
+            in
+                sendRequest
+                    s.key
+                    ReqCodeActions
+                    "textDocument/codeAction"
+                    (P.codeActionParams (docUri m d) range diags)
+                    m)
+        m
+
+
+chooseCodeAction : Int -> Model -> ( Model, List Effect )
+chooseCodeAction i m =
+    case List.head (List.drop i m.choices) of
+
+        Just a ->
+            withServer
+                (\s _ -> runCodeAction s.key True a { m | choices = [] })
+                m
+
+        Nothing ->
+            plain m
+
+
+runCodeAction : String -> Bool -> P.CodeAction -> Model -> ( Model, List Effect )
+runCodeAction key mayResolve a m =
+    let
+        ( m2, editEffects ) =
+            case a.edit of
+
+                Just e ->
+                    applyWorkspaceEdit e m
+
+                Nothing ->
+                    ( m, [] )
+        resolvable =
+            case Dict.get key m.lsp of
+
+                Just s ->
+                    s.caps.codeActionResolve
+
+                Nothing ->
+                    False
+    in
+        case a.command of
+
+            Just c ->
+                let
+                    ( m3, effs ) =
+                        sendRequest
+                            key
+                            ReqExecute
+                            "workspace/executeCommand"
+                            (P.executeCommandParams c)
+                            (say a.title m2)
+                in
+                    ( m3, editEffects ++ effs )
+
+            Nothing ->
+                if a.edit == Nothing && mayResolve && resolvable then
+                    sendRequest
+                        key
+                        ReqResolveAction
+                        "codeAction/resolve"
+                        a.raw
+                        m2
+
+                else if a.edit == Nothing then
+                    plain (fail (a.title ++ ": nothing to apply") m2)
+
+                else
+                    ( say a.title m2, editEffects )
+
+
+lspSymbols : Model -> ( Model, List Effect )
+lspSymbols m =
+    withServer
+        (\s d ->
+            let
+                uri = docUri m d
+            in
+                sendRequest
+                    s.key
+                    (ReqSymbols uri)
+                    "textDocument/documentSymbol"
+                    (P.docParams uri)
+                    m)
+        m
+
+
+{-| Format the buffer. `Just quitAfter`: this is a save, which writes the
+file after the answer (or after `FormatTimeout`). -}
+lspFormat : Maybe Bool -> Model -> ( Model, List Effect )
+lspFormat saving m =
+    withServer
+        (\s d ->
+            if not s.caps.formatting then
+                case saving of
+
+                    Just quitAfter ->
+                        writeDoc "" quitAfter m
+
+                    Nothing ->
+                        plain (fail (s.command ++ " does not format") m)
+
+            else
+                let
+                    ( m2, effs ) =
+                        sendRequest
+                            s.key
+                            (ReqFormat
+                                { docId = d.id
+                                , version = d.version
+                                , save = saving
+                                })
+                            "textDocument/formatting"
+                            (P.formattingParams
+                                (docUri m d)
+                                m.config.editor.tabWidth)
+                            m
+                in
+                    case saving of
+
+                        Just _ ->
+                            ( say "formatting…" m2
+                            , effs
+                                  ++ [ Later
+                                           { ms = 3000
+                                           , msg = FormatTimeout d.id d.version
+                                           }
+                                     ]
+                            )
+
+                        Nothing ->
+                            ( m2, effs ))
+        m
+
+
+isSaveFormat : Int -> Pending -> Bool
+isSaveFormat docId p =
+    case p.req of
+
+        ReqFormat f ->
+            f.docId == docId && f.save /= Nothing
+
+        _ ->
+            False
+
+
+onFormatTimeout : Int -> Int -> Model -> ( Model, List Effect )
+onFormatTimeout docId _ m =
+    case List.filter (isSaveFormat docId) m.lspPending of
+
+        p :: _ ->
+            let
+                quitAfter =
+                    case p.req of
+
+                        ReqFormat f ->
+                            Maybe.withDefault False f.save
+
+                        _ ->
+                            False
+                m2 =
+                    { m
+                        | lspPending =
+                            List.filter
+                                (\q -> not (isSaveFormat docId q))
+                                m.lspPending
+                    }
+            in
+                writeFormatted
+                    docId
+                    quitAfter
+                    (say "format timed out; writing as is" m2)
+
+        [] ->
+            plain m
+
+
+writeFormatted : Int -> Bool -> Model -> ( Model, List Effect )
+writeFormatted docId quitAfter m =
+    if List.any (\d -> d.id == docId) m.docs then
+        let
+            back = m.current
+            ( m2, effs ) = writeDoc "" quitAfter { m | current = docId }
+        in
+            ( { m2 | current = back }, effs )
+
+    else
+        plain m
+
+
+lspDidSave : Int -> Model -> ( Model, List Effect )
+lspDidSave docId m =
+    case List.filter (\d -> d.id == docId) m.docs of
+
+        d :: _ ->
+            case serverOf d m of
+
+                Just s ->
+                    case Dict.get d.id s.docs of
+
+                        Just sync ->
+                            notify
+                                s.key
+                                "textDocument/didSave"
+                                (P.didSaveParams sync.uri)
+                                m
+
+                        Nothing ->
+                            ( m, [] )
+
+                Nothing ->
+                    ( m, [] )
+
+        [] ->
+            ( m, [] )
+
+
+{-| On quit: a polite shutdown and exit for every running server. -}
+lspShutdownAll : Model -> List Effect -> ( Model, List Effect )
+lspShutdownAll m after =
+    let
+        ( m2, effs ) = stopServers (Dict.keys m.lsp) m
+    in
+        ( m2, effs ++ after )
+
+
+stopServers : List String -> Model -> ( Model, List Effect )
+stopServers keys m =
+    List.foldl
+        (\key ( mm, es ) ->
+            case Dict.get key mm.lsp of
+
+                Just s ->
+                    case s.status of
+
+                        LspReady ->
+                            let
+                                id = s.nextId
+                            in
+                                ( updateServer
+                                      { s | status = LspOff, nextId = id + 1 }
+                                      mm
+                                , es
+                                      ++ [ LspSend
+                                               { key = key
+                                               , body =
+                                                   P.request
+                                                       id
+                                                       "shutdown"
+                                                       Encode.null
+                                               }
+                                         , LspSend
+                                               { key = key
+                                               , body =
+                                                   P.notification
+                                                       "exit"
+                                                       Encode.null
+                                               }
+                                         , LspStop key
+                                         ]
+                                )
+
+                        LspFailed _ ->
+                            ( updateServer { s | status = LspOff } mm
+                            , es ++ [ LspStop key ]
+                            )
+
+                        LspOff ->
+                            ( mm, es )
+
+                        _ ->
+                            ( updateServer { s | status = LspOff } mm
+                            , es ++ [ LspStop key ]
+                            )
+
+                Nothing ->
+                    ( mm, es ))
+        ( m, [] )
+        keys
+
+
+lspInfo : Model -> Model
+lspInfo m =
+    let
+        d = currentDoc m
+        statusName s =
+            case s.status of
+
+                LspStarting ->
+                    "starting"
+
+                LspInitializing ->
+                    "initializing"
+
+                LspReady ->
+                    "ready"
+
+                LspFailed r ->
+                    "failed: " ++ r
+
+                LspOff ->
+                    "stopped"
+        rows =
+            List.map
+                (\s ->
+                    { label =
+                        String.padRight 10 ' ' s.language ++ " "
+                            ++ String.padRight 26 ' ' s.command
+                            ++ " "
+                            ++ String.padRight 12 ' ' (statusName s)
+                            ++ " "
+                            ++ s.root
+                    , action = Picker.NoAction
+                    })
+                (Dict.values m.lsp)
+        current =
+            if d.lang == "" then
+                []
+
+            else if d.lspKey == "" then
+                [ { label = "this buffer: " ++ d.lang ++ ", " ++ lspStatusText m
+                  , action = Picker.NoAction
+                  }
+                ]
+
+            else
+                []
+    in
+        if List.isEmpty rows && List.isEmpty current then
+            say
+                "no language servers (none for the open files, or none on PATH)"
+                m
+
+        else
+            openPicker "language servers" (current ++ rows) m
+
+
+{-| Stop the current buffer's server (or every server) and start again for
+every buffer that used it. -}
+lspRestart : Model -> ( Model, List Effect )
+lspRestart m =
+    let
+        d = currentDoc m
+        keys =
+            if d.lspKey /= "" then
+                [ d.lspKey ]
+
+            else
+                Dict.keys m.lsp
+        ( m2, stops ) = stopServers keys m
+        affected =
+            List.filter
+                (\x ->
+                    List.member x.lspKey keys
+                        || (x.lang /= "" && x.lspKey == ""))
+                m2.docs
+        m3 =
+            { m2
+                | lsp = List.foldl Dict.remove m2.lsp keys
+                , lspPending =
+                    List.filter
+                        (\p -> not (List.member p.key keys))
+                        m2.lspPending
+                , docs =
+                    List.map
+                        (\x ->
+                            if List.member x.lspKey keys then
+                                { x | lspKey = "" }
+
+                            else
+                                x)
+                        m2.docs
+                , diagnostics =
+                    List.foldl
+                        (\x acc -> Dict.remove x.path acc)
+                        m2.diagnostics
+                        affected
+            }
+        ( m4, starts ) =
+            List.foldl
+                (\x ( mm, es ) ->
+                    let
+                        ( mm2, e ) = lspAttach x.id mm
+                    in
+                        ( mm2, es ++ e ))
+                ( m3, [] )
+                affected
+    in
+        if List.isEmpty affected && List.isEmpty keys then
+            plain (say "no language servers to restart" m)
+
+        else
+            ( say "restarting language servers…" m4, stops ++ starts )
+
+
+-- ── Locations, diagnostics ─────────────────────────────────────────
+locationTarget : Model -> P.Location -> String
+locationTarget m loc =
+    let
+        path = uriPath m loc.uri
+        l = loc.range.start.line
+        col =
+            case List.filter (\d -> d.path == path) m.docs of
+
+                d :: _ ->
+                    LspEdit.toCol
+                        (encodingOf d m)
+                        (Buffer.get l d.buffer)
+                        loc.range.start.character
+
+                [] ->
+                    loc.range.start.character
+    in
+        path ++ ":" ++ String.fromInt (l + 1) ++ ":" ++ String.fromInt (col + 1)
+
+
+gotoLocations : String -> List P.Location -> Model -> ( Model, List Effect )
+gotoLocations what locs m =
+    case locs of
+
+        [] ->
+            plain (fail ("no " ++ what ++ " found") m)
+
+        [ one ] ->
+            openTarget (locationTarget m one) m
+
+        _ ->
+            plain
+                (openPicker
+                    what
+                    (List.map
+                        (\loc ->
+                            let
+                                t = locationTarget m loc
+                            in
+                                { label =
+                                    t ++ "  " ++ String.trim (lineOf m loc)
+                                , action = Picker.OpenTarget t
+                                })
+                        locs)
+                    m)
+
+
+lineOf : Model -> P.Location -> String
+lineOf m loc =
+    let
+        path = uriPath m loc.uri
+    in
+        case List.filter (\d -> d.path == path) m.docs of
+
+            d :: _ ->
+                String.left 80 (Buffer.get loc.range.start.line d.buffer)
+
+            [] ->
+                ""
+
+
+diagLabel : Bool -> Diagnostic -> String
+diagLabel withPath x =
+    (if withPath then
+        x.path ++ ":"
+
+    else
+        "")
+        ++ String.fromInt (x.line + 1)
+        ++ ":"
+        ++ String.fromInt (x.col + 1)
+        ++ " "
+        ++ String.padRight 7 ' ' x.severity
+        ++ " "
+        ++ firstLine x.message
+
+
+diagnosticsPicker : Bool -> Model -> Model
+diagnosticsPicker workspace m =
+    let
+        d = currentDoc m
+        list =
+            if workspace then
+                List.concatMap identity (Dict.values m.diagnostics)
+
+            else
+                diagnosticsFor d.path m
+        items =
+            List.map
+                (\x ->
+                    { label = diagLabel workspace x
+                    , action =
+                        Picker.OpenTarget
+                            (x.path ++ ":" ++ String.fromInt (x.line + 1) ++ ":"
+                                ++ String.fromInt (x.col + 1))
+                    })
+                list
+    in
+        if List.isEmpty items then
+            say
+                (if workspace then
+                    "no diagnostics"
+
+                else
+                    "no diagnostics in this file")
+                m
+
+        else
+            openPicker
+                (if workspace then
+                    "workspace diagnostics"
+
+                else
+                    "diagnostics")
+                items
+                m
+
+
+jumpDiagnostic : Bool -> Model -> Model
+jumpDiagnostic forward m =
+    let
+        d = currentDoc m
+        h = d.sel.head
+        list = diagnosticsFor d.path m
+        after x = x.line > h.line || (x.line == h.line && x.col > h.col)
+        beforeIt x = x.line < h.line || (x.line == h.line && x.col < h.col)
+        pick =
+            if forward then
+                case List.filter after list of
+
+                    x :: _ ->
+                        Just ( x, False )
+
+                    [] ->
+                        Maybe.map (\x -> ( x, True )) (List.head list)
+
+            else
+                case List.reverse (List.filter beforeIt list) of
+
+                    x :: _ ->
+                        Just ( x, False )
+
+                    [] ->
+                        Maybe.map
+                            (\x -> ( x, True ))
+                            (List.head (List.reverse list))
+    in
+        case pick of
+
+            Just ( x, wrapped ) ->
+                let
+                    m2 = goToLine (x.line + 1) (x.col + 1) (pushJump m)
+                in
+                    say
+                        ((if wrapped then
+                            "(wrapped) "
+
+                        else
+                            "")
+                            ++ x.severity
+                            ++ ": "
+                            ++ firstLine x.message)
+                        m2
+
+            Nothing ->
+                say "no diagnostics in this file" m
+
+
+-- ── Edits ──────────────────────────────────────────────────────────
+{-| The buffer as the server sees the document: a final newline is a last
+empty line. -}
+lspBuffer : Doc -> Buffer
+lspBuffer d =
+    if d.finalNewline then
+        Buffer.replaceLines
+            (Buffer.lineCount d.buffer)
+            (Buffer.lineCount d.buffer)
+            [ "" ]
+            d.buffer
+
+    else
+        d.buffer
+
+
+fromLspBuffer : Buffer -> ( Buffer, Bool )
+fromLspBuffer b =
+    let
+        n = Buffer.lineCount b
+    in
+        if n > 1 && Buffer.get (n - 1) b == "" then
+            ( Buffer.replaceLines (n - 1) n [] b, True )
+
+        else
+            ( b, False )
+
+
+{-| Apply text edits to a document. `undoStep`: one undo step (else part of an
+Insert session). The cursor keeps its line and column, clamped. -}
+applyEditsToDoc : String -> List TextEdit -> Bool -> Doc -> Doc
+applyEditsToDoc enc edits undoStep d =
+    let
+        ( buf, finalNl ) =
+            fromLspBuffer (LspEdit.applyEdits enc edits (lspBuffer d))
+        sel = S.single (S.clampNormal buf d.sel.head)
+        d2 = { d | finalNewline = finalNl }
+    in
+        if undoStep then
+            change buf sel d2
+
+        else
+            modify buf sel d2
+
+
+{-| A workspace edit: open buffers get the edits (left unsaved, so `u` undoes
+them); files that are not open are changed on disk. -}
+applyWorkspaceEdit : P.WorkspaceEdit -> Model -> ( Model, List Effect )
+applyWorkspaceEdit edit m =
+    List.foldl
+        (\( uri, edits ) ( mm, es ) ->
+            let
+                abs = Maybe.withDefault uri (LspEdit.uriToPath uri)
+                path = relPath mm abs
+            in
+                case List.filter
+                         (\d -> d.path == path || absPath mm d.path == abs)
+                         mm.docs of
+
+                    d :: _ ->
+                        ( setDoc
+                              (applyEditsToDoc (encodingOf d mm) edits True d)
+                              mm
+                        , es
+                        )
+
+                    [] ->
+                        ( mm
+                        , es
+                              ++ [ EditFile
+                                       { path = abs
+                                       , edits = edits
+                                       , encoding = encodingOfCurrent mm
+                                       }
+                                 ]
+                        ))
+        ( m, [] )
+        edit.changes
+
+
+encodingOfCurrent : Model -> String
+encodingOfCurrent m =
+    encodingOf (currentDoc m) m
+
+
+-- ── Completion and signature help ──────────────────────────────────
+isIdentChar : String -> Bool
+isIdentChar t =
+    case String.uncons t of
+
+        Just ( c, "" ) ->
+            Char.isAlpha c || Char.isDigit c || c == '_'
+
+        _ ->
+            False
+
+
+{-| The start of the identifier that ends at the cursor. -}
+wordStart : Doc -> Int
+wordStart d =
+    let
+        h = d.sel.head
+        before =
+            List.reverse
+                (String.toList (String.left h.col (Buffer.get h.line d.buffer)))
+        n =
+            List.length
+                (takeWhileList
+                    (\c -> Char.isAlpha c || Char.isDigit c || c == '_')
+                    before)
+    in
+        h.col - n
+
+
+completionPrefix : Completion -> Doc -> String
+completionPrefix c d =
+    let
+        h = d.sel.head
+    in
+        String.slice c.startCol h.col (Buffer.get h.line d.buffer)
+
+
+itemKey : P.CompletionItem -> String
+itemKey i =
+    if i.filterText /= "" then
+        i.filterText
+
+    else
+        i.label
+
+
+refilter : Completion -> Model -> Model
+refilter c m =
+    let
+        d = currentDoc m
+        h = d.sel.head
+    in
+        if d.id /= c.docId || h.line /= c.line || h.col < c.startCol then
+            { m | completion = Nothing }
+
+        else
+            let
+                shown =
+                    LspEdit.filterBy itemKey (completionPrefix c d) c.items
+            in
+                if List.isEmpty shown then
+                    { m | completion = Nothing }
+
+                else
+                    { m | completion = Just { c | shown = shown, index = 0 } }
+
+
+moveCompletion : Int -> Completion -> Completion
+moveCompletion delta c =
+    let
+        n = List.length c.shown
+    in
+        if n == 0 then
+            c
+
+        else
+            { c | index = modBy n (c.index + delta) }
+
+
+acceptCompletion : Completion -> Model -> Model
+acceptCompletion c m =
+    case List.head (List.drop c.index c.shown) of
+
+        Just item ->
+            let
+                d = currentDoc m
+                h = d.sel.head
+                line = Buffer.get h.line d.buffer
+                enc = encodingOf d m
+                ( startCol, text ) =
+                    case item.edit of
+
+                        Just e ->
+                            if e.range.start.line == h.line then
+                                ( min
+                                      h.col
+                                      (LspEdit.toCol
+                                          enc
+                                          line
+                                          e.range.start.character)
+                                , e.newText
+                                )
+
+                            else
+                                ( c.startCol, e.newText )
+
+                        Nothing ->
+                            ( c.startCol
+                            , if item.insertText /= "" then
+                                  item.insertText
+
+                              else
+                                  item.label
+                            )
+                prefix = String.left startCol line
+                suffix = String.dropLeft h.col line
+                pieces = String.split "\n" text
+                lastPiece =
+                    Maybe.withDefault "" (List.head (List.reverse pieces))
+                newLines = String.split "\n" (prefix ++ text ++ suffix)
+                cursorLine = h.line + List.length pieces - 1
+                cursorCol =
+                    if List.length pieces == 1 then
+                        startCol + String.length text
+
+                    else
+                        String.length lastPiece
+                b1 =
+                    Buffer.replaceLines h.line (h.line + 1) newLines d.buffer
+                d1 = modify b1 (S.single (pos cursorLine cursorCol)) d
+                -- Extra edits (an import) sit on other lines, above the cursor.
+                d2 =
+                    if List.isEmpty item.additional then
+                        d1
+
+                    else
+                        let
+                            before = Buffer.lineCount d1.buffer
+                            moved =
+                                applyEditsToDoc enc item.additional False d1
+                            delta = Buffer.lineCount moved.buffer - before
+                            shift =
+                                if List.all
+                                    (\e -> e.range.start.line < h.line)
+                                    item.additional then
+                                    delta
+
+                                else
+                                    0
+                        in
+                            { moved
+                                | sel =
+                                    S.single
+                                        (S.clampPos
+                                            moved.buffer
+                                            (pos (cursorLine + shift) cursorCol))
+                            }
+            in
+                setDoc d2 { m | completion = Nothing }
+
+        Nothing ->
+            { m | completion = Nothing }
+
+
+{-| After a key in Insert mode: keep the completion list in step with the
+text, ask for completion after an identifier character (after a short pause,
+so fast typing sends one request), and ask for signature help after `(` and
+`,`. -}
+afterInsertKey : String -> ( Model, List Effect ) -> ( Model, List Effect )
+afterInsertKey k ( m, effs ) =
+    if m.mode /= Insert then
+        ( { m | popup = Nothing, completion = Nothing }, effs )
+
+    else
+        let
+            d = currentDoc m
+            typed =
+                if k == "space" then
+                    Just " "
+
+                else
+                    Keymap.keyChar k
+            server = readyServer d m
+            ready =
+                case server of
+
+                    Just s ->
+                        s.status == LspReady
+
+                    Nothing ->
+                        False
+            caps = Maybe.withDefault P.defaultCaps (Maybe.map .caps server)
+            sigTriggers =
+                if List.isEmpty caps.signatureTriggers then
+                    [ "(", "," ]
+
+                else
+                    caps.signatureTriggers
+            m1 =
+                case m.completion of
+
+                    Just c ->
+                        if k == "bs" then
+                            refilter c m
+
+                        else
+                            case typed of
+
+                                Just t ->
+                                    if isIdentChar t then
+                                        refilter c m
+
+                                    else
+                                        { m | completion = Nothing }
+
+                                Nothing ->
+                                    { m | completion = Nothing }
+
+                    Nothing ->
+                        m
+            m2 =
+                case ( typed, m1.popup ) of
+
+                    ( Just ")", Just p ) ->
+                        if p.kind == "signature" then
+                            { m1 | popup = Nothing }
+
+                        else
+                            m1
+
+                    _ ->
+                        m1
+        in
+            case ( typed, server ) of
+
+                ( Just t, Just s ) ->
+                    if not ready then
+                        ( m2, effs )
+
+                    else if List.member t sigTriggers then
+                        let
+                            ( m3, e1 ) =
+                                sendRequest
+                                    s.key
+                                    ReqSignature
+                                    "textDocument/signatureHelp"
+                                    (P.positionParams
+                                        (docUri m2 d)
+                                        (cursorPos d s))
+                                    m2
+                        in
+                            ( m3, effs ++ e1 )
+
+                    else if List.member t caps.completionTriggers && caps.completion then
+                        let
+                            ( m3, e1 ) = requestCompletion (Just t) m2
+                        in
+                            ( m3, effs ++ e1 )
+
+                    else if isIdentChar t && caps.completion && m2.completion == Nothing then
+                        let
+                            token = m2.complToken + 1
+                        in
+                            ( { m2 | complToken = token }
+                            , effs
+                                  ++ [ Later
+                                           { ms = 80
+                                           , msg = CompletionTick token
+                                           }
+                                     ]
+                            )
+
+                    else
+                        ( m2, effs )
+
+                _ ->
+                    ( m2, effs )
+
+
+onCompletionTick : Int -> Model -> ( Model, List Effect )
+onCompletionTick token m =
+    if token /= m.complToken || m.mode /= Insert || m.completion /= Nothing then
+        plain m
+
+    else
+        requestCompletion Nothing m
+
+
+requestCompletion : Maybe String -> Model -> ( Model, List Effect )
+requestCompletion trigger m =
+    let
+        d = currentDoc m
+    in
+        case readyServer d m of
+
+            Just s ->
+                sendRequest
+                    s.key
+                    (ReqCompletion
+                        { docId = d.id
+                        , line = d.sel.head.line
+                        , col = d.sel.head.col
+                        })
+                    "textDocument/completion"
+                    (P.completionParams (docUri m d) (cursorPos d s) trigger)
+                    m
+
+            Nothing ->
+                plain m
+
+
+onCompletionItems : { docId : Int, line : Int, col : Int } -> List P.CompletionItem -> Model -> ( Model, List Effect )
+onCompletionItems req items m =
+    let
+        d = currentDoc m
+        h = d.sel.head
+        typedSince = String.slice req.col h.col (Buffer.get h.line d.buffer)
+        stale =
+            not
+                (List.all
+                    (\c -> Char.isAlpha c || Char.isDigit c || c == '_')
+                    (String.toList typedSince))
+    in
+        if m.mode /= Insert || d.id /= req.docId || h.line /= req.line
+            || h.col < req.col
+            || stale
+            || List.isEmpty items then
+            plain m
+
+        else
+            let
+                c =
+                    { docId = d.id
+                    , line = h.line
+                    , startCol = min (wordStart d) req.col
+                    , items = List.take 500 items
+                    , shown = []
+                    , index = 0
+                    }
+            in
+                plain (refilter c m)

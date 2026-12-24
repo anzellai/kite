@@ -1,0 +1,98 @@
+module Kite.Lsp.Frame exposing (Feed, encode, feed)
+
+{-| LSP base protocol framing: `Content-Length: N\r\n\r\n` then N bytes of
+JSON. N counts bytes, not characters, so every length here is a byte count
+(`Bytes.length`, `Bytes.slice`). -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Bytes as Bytes
+import Sky.Core.List as List
+import Sky.Core.String as String
+
+type alias Feed =
+    { messages : List String
+    , rest : String
+    , errors : List String
+    }
+
+
+{-| One message with its header. -}
+encode : String -> String
+encode body =
+    "Content-Length: " ++ String.fromInt (Bytes.length body) ++ "\r\n\r\n"
+        ++ body
+
+
+{-| Add the bytes that arrived to what was left over, and take out every
+complete message. `rest` is the start of a message still to come. A header
+without a Content-Length is skipped (and reported) so a bad message never
+blocks the stream. -}
+feed : String -> String -> Feed
+feed pending data =
+    takeAll (pending ++ data) [] []
+
+
+takeAll : String -> List String -> List String -> Feed
+takeAll buf acc errs =
+    let
+        -- The header is ASCII and short: look for its end in the first bytes
+        -- only, so a long body is not scanned again for every chunk.
+        head = Bytes.slice 0 1024 buf
+    in
+        case String.indexes "\r\n\r\n" head of
+
+            [] ->
+                { messages = List.reverse acc
+                , rest = buf
+                , errors = List.reverse errs
+                }
+
+            h :: _ ->
+                let
+                    header = String.left h head
+                    bodyStart = h + 4
+                in
+                    case contentLength header of
+
+                        Just n ->
+                            if Bytes.length buf >= bodyStart + n then
+                                takeAll
+                                    (Bytes.slice
+                                        (bodyStart + n)
+                                        (Bytes.length buf)
+                                        buf)
+                                    (Bytes.slice bodyStart (bodyStart + n) buf
+                                        :: acc)
+                                    errs
+
+                            else
+                                { messages = List.reverse acc
+                                , rest = buf
+                                , errors = List.reverse errs
+                                }
+
+                        Nothing ->
+                            takeAll
+                                (Bytes.slice bodyStart (Bytes.length buf) buf)
+                                acc
+                                (("header without Content-Length: " ++ header)
+                                    :: errs)
+
+
+contentLength : String -> Maybe Int
+contentLength header =
+    List.head
+        (List.filterMap
+            (\line ->
+                case String.split ":" line of
+
+                    name :: value :: _ ->
+                        if String.toLower (String.trim name) == "content-length" then
+                            String.toInt (String.trim value)
+
+                        else
+                            Nothing
+
+                    _ ->
+                        Nothing)
+            (String.split "\r\n" header))

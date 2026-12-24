@@ -1,0 +1,76 @@
+module Kite.Lsp.Host exposing (exitText, spawn)
+
+{-| Starting a language server process; used by both front ends. -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Error as Error
+import Sky.Core.List as List
+import Sky.Core.Process as Process exposing (Process)
+import Sky.Core.String as String
+import Sky.Core.Task as Task
+import Kite.Lsp.Servers exposing (Candidate)
+
+
+{-| Try the candidates in order; the first that starts wins. A candidate that
+is not on PATH is skipped. Gives the process and the command that runs, or
+why none started. -}
+spawn : List Candidate -> String -> Task Error (Result String ( Process, String ))
+spawn candidates root =
+    trySpawn candidates root []
+
+
+trySpawn : List Candidate -> String -> List String -> Task Error (Result String ( Process, String ))
+trySpawn candidates root missing =
+    case candidates of
+
+        [] ->
+            Task.succeed
+                (Err
+                    (if List.isEmpty missing then
+                        "no server configured"
+
+                    else
+                        "not on PATH: "
+                            ++ String.join ", " (List.reverse missing)))
+
+        c :: rest ->
+            let
+                started <-
+                    Process.command c.command |> Process.withArgs c.args
+                        |> Process.withCwd root
+                        |> Process.withBufferSize 8388608
+                        |> Process.spawn
+                        |> Task.toResult
+            in
+                case started of
+
+                    Ok p ->
+                        Task.succeed (Ok ( p, c.command ))
+
+                    Err e ->
+                        if List.isEmpty rest then
+                            if List.isEmpty missing then
+                                Task.succeed (Err (Error.toString e))
+
+                            else
+                                Task.succeed
+                                    (Err
+                                        ("not on PATH: "
+                                            ++ String.join
+                                                   ", "
+                                                   (List.reverse
+                                                       (c.command :: missing))))
+
+                        else
+                            trySpawn rest root (c.command :: missing)
+
+
+exitText : Process.ExitStatus -> String
+exitText st =
+    case st of
+
+        Process.ExitCode n ->
+            "exit code " ++ String.fromInt n
+
+        Process.Signalled n ->
+            "signal " ++ String.fromInt n

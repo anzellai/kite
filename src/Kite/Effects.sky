@@ -11,7 +11,9 @@ import Sky.Core.List as List
 import Sky.Core.Process as Process
 import Sky.Core.String as String
 import Sky.Core.Task as Task
+import Kite.Buffer as Buffer
 import Kite.Editor as E exposing (Effect(..), Msg(..))
+import Kite.Lsp.Edit as LspEdit
 import Kite.Tree as Tree
 
 
@@ -44,6 +46,30 @@ perform effect =
 
         ListDir dir ->
             Just (listDir dir |> Task.toResult |> Task.map (DirListed dir))
+
+        FindRoot r ->
+            Just
+                (findRoot r.dir r.markers
+                    |> Task.map
+                           (RootFound { docId = r.docId, language = r.language }))
+
+        EditFile e ->
+            Just
+                (editFile e.path e.encoding e.edits |> Task.toResult
+                    |> Task.map (FileEdited e.path))
+
+        -- The front end owns server processes and timers.
+        LspStart _ ->
+            Nothing
+
+        LspSend _ ->
+            Nothing
+
+        LspStop _ ->
+            Nothing
+
+        Later _ ->
+            Nothing
 
         Quit _ ->
             Nothing
@@ -164,3 +190,64 @@ readDirEntries dir =
                     (List.filter (\n -> n /= ".git") names))
     in
         Task.succeed entries
+
+
+exists : String -> Task Error Bool
+exists p =
+    File.exists p |> Task.onError (\_ -> Task.succeed False)
+
+
+{-| The project root of a file in `dir`: the nearest directory, going up,
+that holds one of the language's marker files; else the nearest with `.git`;
+else `dir` itself. -}
+findRoot : String -> List String -> Task Error String
+findRoot dir markers =
+    let
+        found <- walkUp dir markers
+    in
+        case found of
+
+            Just root ->
+                Task.succeed root
+
+            Nothing ->
+                let
+                    git <- walkUp dir [ ".git" ]
+                in
+                    Task.succeed (Maybe.withDefault dir git)
+
+
+walkUp : String -> List String -> Task Error (Maybe String)
+walkUp dir markers =
+    if List.isEmpty markers then
+        Task.succeed Nothing
+
+    else
+        let
+            hits <-
+                Task.sequence
+                    (List.map (\mk -> exists (joinPath dir mk)) markers)
+        in
+            if List.any identity hits then
+                Task.succeed (Just dir)
+
+            else
+                let
+                    parent = Tree.parentOf dir
+                in
+                    if parent == "" || parent == dir || dir == "/" then
+                        Task.succeed Nothing
+
+                    else
+                        walkUp parent markers
+
+
+{-| Apply LSP text edits to a file that is not open. -}
+editFile : String -> String -> List LspEdit.TextEdit -> Task Error ()
+editFile path enc edits =
+    let
+        text <- File.readFile path
+        lines = String.split "\n" text
+        edited = LspEdit.applyEdits enc edits (Buffer.fromLines lines)
+    in
+        File.writeFile path (String.join "\n" (Buffer.toLines edited))

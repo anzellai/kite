@@ -39,6 +39,14 @@ type Style
     | STreeFile
     | STreeSel
     | STreeBorder
+    | SSignError
+    | SSignWarn
+    | SSignInfo
+    | SUnderError
+    | SUnderWarn
+    | SUnderInfo
+    | SPopup
+    | SPopupSel
 
 type alias Span =
     { style : Style
@@ -187,15 +195,18 @@ frame m =
         from = S.selFrom d.sel
         to = S.selTo d.sel
         treeRows = treePanel m body tw
+        diags = E.diagnosticsFor d.path m
         bufferRow i =
             let
                 l = top + i
+                lineDiags =
+                    List.filter (\x -> x.line <= l && x.endLine >= l) diags
             in
                 if l >= Buffer.lineCount d.buffer then
                     fit (gw + textW) SText []
 
-                else
-                    gutter m gw l h.line
+                else if List.isEmpty lineDiags then
+                    gutter m gw l h.line Nothing
                         ++ lineSpans
                                tabW
                                textW
@@ -203,6 +214,18 @@ frame m =
                                from
                                to
                                l
+                               (Buffer.get l d.buffer)
+
+                else
+                    gutter m gw l h.line (worstOn l lineDiags)
+                        ++ lineSpansDiag
+                               tabW
+                               textW
+                               left
+                               from
+                               to
+                               l
+                               lineDiags
                                (Buffer.get l d.buffer)
         bodyRows =
             List.map2
@@ -216,7 +239,11 @@ frame m =
                     overlayPicker m p bodyRows
 
                 _ ->
-                    bodyRows
+                    overlayPopups
+                        m
+                        (h.line - top)
+                        (max 0 (min (m.cols - 1) cursorX))
+                        bodyRows
         cursorX =
             tw + gw
                 + (E.displayCol tabW (Buffer.get h.line d.buffer) h.col - left)
@@ -257,8 +284,78 @@ frame m =
         }
 
 
-gutter : Model -> Int -> Int -> Int -> List Span
-gutter m gw l current =
+severityRank : String -> Int
+severityRank sev =
+    case sev of
+
+        "error" ->
+            0
+
+        "warning" ->
+            1
+
+        "info" ->
+            2
+
+        _ ->
+            3
+
+
+{-| The worst severity of the diagnostics that start on line `l`. -}
+worstOn : Int -> List E.Diagnostic -> Maybe String
+worstOn l ds =
+    List.head
+        (List.map
+            .severity
+            (List.sortBy
+                (\x -> severityRank x.severity)
+                (List.filter (\x -> x.line == l) ds)))
+
+
+signStyle : String -> Style
+signStyle sev =
+    case sev of
+
+        "error" ->
+            SSignError
+
+        "warning" ->
+            SSignWarn
+
+        _ ->
+            SSignInfo
+
+
+underStyle : String -> Style
+underStyle sev =
+    case sev of
+
+        "error" ->
+            SUnderError
+
+        "warning" ->
+            SUnderWarn
+
+        _ ->
+            SUnderInfo
+
+
+signChar : String -> String
+signChar sev =
+    case sev of
+
+        "error" ->
+            "●"
+
+        "warning" ->
+            "▲"
+
+        _ ->
+            "•"
+
+
+gutter : Model -> Int -> Int -> Int -> Maybe String -> List Span
+gutter m gw l current sign =
     if gw == 0 then
         []
 
@@ -283,7 +380,18 @@ gutter m gw l current =
                 else
                     SLineNr
         in
-            [ text st (String.padLeft (gw - 1) ' ' (String.fromInt n) ++ " ") ]
+            case sign of
+
+                Just sev ->
+                    [ text st (String.padLeft (gw - 1) ' ' (String.fromInt n))
+                    , text (signStyle sev) (signChar sev)
+                    ]
+
+                Nothing ->
+                    [ text
+                          st
+                          (String.padLeft (gw - 1) ' ' (String.fromInt n) ++ " ")
+                    ]
 
 
 {-| Control characters (tab aside), shown as `·`. -}
@@ -388,6 +496,211 @@ lineSpansSlow tabW width left from to l line =
         spans = group (List.reverse cellsRev ++ newlineCell)
     in
         fit width SText (cutSpans left (left + width) spans)
+
+
+{-| A line with diagnostics: each character in a diagnostic's range is
+underlined in the colour of its severity (the selection still wins). A range
+with no width marks the character it starts at. -}
+lineSpansDiag : Int -> Int -> Int -> Pos -> Pos -> Int -> List E.Diagnostic -> String -> List Span
+lineSpansDiag tabW width left from to l ds line =
+    let
+        chars = String.toList line
+        len = List.length chars
+        inSel col =
+            (l > from.line || (l == from.line && col >= from.col))
+                && (l < to.line || (l == to.line && col <= to.col))
+        covers col x =
+            let
+                startC =
+                    if x.line < l then
+                        0
+
+                    else
+                        x.col
+                endC =
+                    if x.endLine > l then
+                        len + 1
+
+                    else if x.endLine == x.line && x.endCol <= x.col then
+                        x.col + 1
+
+                    else
+                        x.endCol
+            in
+                col >= startC && col < endC
+        diagAt col =
+            List.head
+                (List.map
+                    .severity
+                    (List.sortBy
+                        (\x -> severityRank x.severity)
+                        (List.filter (covers col) ds)))
+        styleAt col =
+            if inSel col then
+                SSelection
+
+            else
+                case diagAt col of
+
+                    Just sev ->
+                        underStyle sev
+
+                    Nothing ->
+                        SText
+        step c ( col, x, acc ) =
+            let
+                cell =
+                    if c == '\t' then
+                        String.repeat (tabW - modBy tabW x) " "
+
+                    else
+                        safeChar c
+            in
+                ( col + 1
+                , x + String.length cell
+                , ( styleAt col, cell ) :: acc
+                )
+        ( _, _, cellsRev ) = List.foldl step ( 0, 0, [] ) chars
+        endCell =
+            if inSel len then
+                [ ( SSelection, " " ) ]
+
+            else
+                case diagAt len of
+
+                    Just sev ->
+                        [ ( underStyle sev, " " ) ]
+
+                    Nothing ->
+                        []
+        spans = group (List.reverse cellsRev ++ endCell)
+    in
+        fit width SText (cutSpans left (left + width) spans)
+
+
+-- ── Popups ─────────────────────────────────────────────────────────
+{-| Hover and signature help (a box) and the completion list, drawn over the
+text near the cursor. -}
+overlayPopups : Model -> Int -> Int -> List (List Span) -> List (List Span)
+overlayPopups m cy cx base =
+    let
+        body = E.bodyRows m
+        withPopup =
+            case m.popup of
+
+                Just p ->
+                    let
+                        maxW = max 10 (m.cols - 4)
+                        lines =
+                            List.take
+                                (max 1 (min 12 (body - 3)))
+                                (List.map
+                                    (\l -> String.left (maxW - 4) (cleanText l))
+                                    p.lines)
+                        w =
+                            min
+                                maxW
+                                (4
+                                    + List.foldl
+                                          (\l n -> max n (String.length l))
+                                          10
+                                          lines)
+                        h = List.length lines + 2
+                        below = cy + 1 + h <= body
+                        y =
+                            if p.kind == "signature" && cy - h >= 0 then
+                                cy - h
+
+                            else if below then
+                                cy + 1
+
+                            else
+                                max 0 (cy - h)
+                        x = max 0 (min (m.cols - w) (cx - 1))
+                        border l r =
+                            [ text SBorder (l ++ String.repeat (w - 2) "─" ++ r)
+                            ]
+                        row l =
+                            [ text SBorder "│" ]
+                                ++ fit (w - 2) SPopup [ text SPopup (" " ++ l) ]
+                                ++ [ text SBorder "│" ]
+                        box =
+                            border "┌" "┐" :: List.map row lines
+                                ++ [ border "└" "┘" ]
+                    in
+                        placeBox m y x w box base
+
+                Nothing ->
+                    base
+    in
+        case m.completion of
+
+            Just c ->
+                let
+                    n = List.length c.shown
+                    listH = min 10 n
+                    start = max 0 (c.index - listH + 1)
+                    items = List.take listH (List.drop start c.shown)
+                    label i =
+                        cleanText i.label
+                            ++ (if i.detail == "" then
+                                   ""
+
+                               else
+                                   "  " ++ cleanText i.detail)
+                    w =
+                        min
+                            (m.cols - 2)
+                            (max
+                                16
+                                (2
+                                    + List.foldl
+                                          (\i acc ->
+                                              max acc (String.length (label i)))
+                                          0
+                                          items))
+                    y =
+                        if cy + 1 + listH <= body then
+                            cy + 1
+
+                        else
+                            max 0 (cy - listH)
+                    x = max 0 (min (m.cols - w) (cx - 1))
+                    rowFor i item =
+                        let
+                            st =
+                                if start + i == c.index then
+                                    SPopupSel
+
+                                else
+                                    SPopup
+                        in
+                            fit w st [ text st (" " ++ label item) ]
+                    box = List.indexedMap rowFor items
+                in
+                    placeBox m y x w box withPopup
+
+            Nothing ->
+                withPopup
+
+
+placeBox : Model -> Int -> Int -> Int -> List (List Span) -> List (List Span) -> List (List Span)
+placeBox m y x w box base =
+    List.indexedMap
+        (\i baseRow ->
+            case List.head (List.drop (i - y) box) of
+
+                Just boxRow ->
+                    if i >= y then
+                        cutSpans 0 x baseRow ++ cutSpans 0 w boxRow
+                            ++ cutSpans (x + w) m.cols baseRow
+
+                    else
+                        baseRow
+
+                Nothing ->
+                    baseRow)
+        base
 
 
 treeTop : Model -> Int -> Int
@@ -571,8 +884,40 @@ statusLine m =
                 ""
         h = d.sel.head
         pending = String.join " " m.pending ++ awaitLabel m
+        diags = E.diagnosticsFor d.path m
+        countOf sev =
+            List.length (List.filter (\x -> x.severity == sev) diags)
+        nErr = countOf "error"
+        nWarn = countOf "warning"
+        nOther = List.length diags - nErr - nWarn
+        diagText =
+            (if nErr > 0 then
+                "  E" ++ String.fromInt nErr
+
+            else
+                "")
+                ++ (if nWarn > 0 then
+                       "  W" ++ String.fromInt nWarn
+
+                   else
+                       "")
+                ++ (if nOther > 0 then
+                       "  I" ++ String.fromInt nOther
+
+                   else
+                       "")
+        lspText =
+            case E.lspStatusText m of
+
+                "" ->
+                    ""
+
+                t ->
+                    "  " ++ t
         right =
-            pending ++ "  " ++ String.fromInt (h.line + 1) ++ ":"
+            pending ++ diagText ++ lspText ++ "  "
+                ++ String.fromInt (h.line + 1)
+                ++ ":"
                 ++ String.fromInt (h.col + 1)
                 ++ bufInfo
                 ++ " "
@@ -639,6 +984,9 @@ promptLine m =
 
         Prompt GrepPrompt ->
             "grep: " ++ m.prompt
+
+        Prompt RenamePrompt ->
+            "rename to: " ++ m.prompt
 
         _ ->
             ""
@@ -735,6 +1083,14 @@ type alias Codes =
     , cSTreeFile : String
     , cSTreeSel : String
     , cSTreeBorder : String
+    , cSSignError : String
+    , cSSignWarn : String
+    , cSSignInfo : String
+    , cSUnderError : String
+    , cSUnderWarn : String
+    , cSUnderInfo : String
+    , cSPopup : String
+    , cSPopupSel : String
     }
 
 
@@ -758,7 +1114,21 @@ codesFor t =
     , cSTreeFile = sgr t.treeFile t.background False
     , cSTreeSel = sgr t.text t.selection True
     , cSTreeBorder = sgr t.border t.background False
+    , cSSignError = sgr t.error t.background True
+    , cSSignWarn = sgr t.warning t.background True
+    , cSSignInfo = sgr t.info t.background False
+    , cSUnderError = sgrUnder t.error t.background
+    , cSUnderWarn = sgrUnder t.warning t.background
+    , cSUnderInfo = sgrUnder t.info t.background
+    , cSPopup = sgr t.text t.popup False
+    , cSPopupSel = sgr t.text t.pickerSelected True
     }
+
+
+{-| Coloured text, underlined. -}
+sgrUnder : String -> String -> String
+sgrUnder fg bg =
+    "\u{001B}[0;4;38;2;" ++ rgb fg ++ ";48;2;" ++ rgb bg ++ "m"
 
 
 styleCode : Codes -> Style -> String
@@ -815,6 +1185,30 @@ styleCode c st =
 
         STreeBorder ->
             c.cSTreeBorder
+
+        SSignError ->
+            c.cSSignError
+
+        SSignWarn ->
+            c.cSSignWarn
+
+        SSignInfo ->
+            c.cSSignInfo
+
+        SUnderError ->
+            c.cSUnderError
+
+        SUnderWarn ->
+            c.cSUnderWarn
+
+        SUnderInfo ->
+            c.cSUnderInfo
+
+        SPopup ->
+            c.cSPopup
+
+        SPopupSel ->
+            c.cSPopupSel
 
 
 {-| The frame for a terminal. It ends with the cursor placed and shown:

@@ -1,0 +1,257 @@
+module Kite.Lsp.Servers exposing
+    ( Candidate
+    , Language
+    , Override
+    , Resolution(..)
+    , languageFor
+    , languageNames
+    , languages
+    , resolve
+    )
+
+{-| The built-in table of languages and their usual language servers, Helix
+style: nothing to configure. A server is used only when its command is on
+`PATH` (the front end tries the candidates in order and takes the first that
+starts). `[lsp.<language>]` in kite.toml replaces the candidates
+(`command`, `args`) or turns the language off (`enabled = false`). -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Dict as Dict exposing (Dict)
+import Sky.Core.List as List
+import Sky.Core.String as String
+
+type alias Candidate =
+    { command : String
+    , args : List String
+    }
+
+type alias Language =
+    { name : String
+    , languageId : String
+    , extensions : List String
+    , fileNames : List String
+    , servers : List Candidate
+    , markers : List String
+    }
+
+type alias Override =
+    { command : Maybe String
+    , args : Maybe (List String)
+    , enabled : Bool
+    }
+
+{-| What to start for a language. `Defaults` come from the table: when none is
+on PATH the editor says "no LSP" and nothing else. `Custom` comes from
+kite.toml: when it fails to start the editor shows why. -}
+type Resolution
+    = Disabled
+    | Defaults (List Candidate)
+    | Custom Candidate
+
+
+cand : String -> List String -> Candidate
+cand command args =
+    { command = command, args = args }
+
+
+lang : String -> String -> List String -> List Candidate -> List String -> Language
+lang name languageId extensions servers markers =
+    { name = name
+    , languageId = languageId
+    , extensions = extensions
+    , fileNames = []
+    , servers = servers
+    , markers = markers
+    }
+
+
+languages : List Language
+languages =
+    [ lang "go" "go" [ "go" ] [ cand "gopls" [] ] [ "go.work", "go.mod" ]
+    , lang
+          "rust"
+          "rust"
+          [ "rs" ]
+          [ cand "rust-analyzer" [] ]
+          [ "Cargo.toml", "Cargo.lock" ]
+    , lang
+          "python"
+          "python"
+          [ "py", "pyi" ]
+          [ cand "pyright-langserver" [ "--stdio" ], cand "pylsp" [] ]
+          [ "pyproject.toml"
+          , "setup.py"
+          , "setup.cfg"
+          , "requirements.txt"
+          , "pyrightconfig.json"
+          ]
+    , lang
+          "typescript"
+          "typescript"
+          [ "ts", "mts", "cts" ]
+          [ cand "typescript-language-server" [ "--stdio" ] ]
+          [ "tsconfig.json", "package.json" ]
+    , lang
+          "tsx"
+          "typescriptreact"
+          [ "tsx" ]
+          [ cand "typescript-language-server" [ "--stdio" ] ]
+          [ "tsconfig.json", "package.json" ]
+    , lang
+          "javascript"
+          "javascript"
+          [ "js", "mjs", "cjs" ]
+          [ cand "typescript-language-server" [ "--stdio" ] ]
+          [ "jsconfig.json", "package.json" ]
+    , lang
+          "jsx"
+          "javascriptreact"
+          [ "jsx" ]
+          [ cand "typescript-language-server" [ "--stdio" ] ]
+          [ "jsconfig.json", "package.json" ]
+    , lang "sky" "sky" [ "sky", "skyi" ] [ cand "sky" [ "lsp" ] ] [ "sky.toml" ]
+    , lang
+          "c"
+          "c"
+          [ "c", "h" ]
+          [ cand "clangd" [] ]
+          [ "compile_commands.json", ".clangd", "Makefile", "CMakeLists.txt" ]
+    , lang
+          "cpp"
+          "cpp"
+          [ "cc", "cpp", "cxx", "hpp", "hh", "hxx" ]
+          [ cand "clangd" [] ]
+          [ "compile_commands.json", ".clangd", "CMakeLists.txt" ]
+    , lang
+          "lua"
+          "lua"
+          [ "lua" ]
+          [ cand "lua-language-server" [] ]
+          [ ".luarc.json", ".luarc.jsonc" ]
+    , { name = "bash"
+      , languageId = "shellscript"
+      , extensions = [ "sh", "bash" ]
+      , fileNames = [ ".bashrc", ".bash_profile", ".profile" ]
+      , servers = [ cand "bash-language-server" [ "start" ] ]
+      , markers = []
+      }
+    , lang
+          "yaml"
+          "yaml"
+          [ "yaml", "yml" ]
+          [ cand "yaml-language-server" [ "--stdio" ] ]
+          []
+    , lang
+          "json"
+          "json"
+          [ "json", "jsonc" ]
+          [ cand "vscode-json-language-server" [ "--stdio" ] ]
+          []
+    , lang
+          "html"
+          "html"
+          [ "html", "htm" ]
+          [ cand "vscode-html-language-server" [ "--stdio" ] ]
+          [ "package.json" ]
+    , lang
+          "css"
+          "css"
+          [ "css", "scss", "less" ]
+          [ cand "vscode-css-language-server" [ "--stdio" ] ]
+          [ "package.json" ]
+    , lang
+          "markdown"
+          "markdown"
+          [ "md", "markdown" ]
+          [ cand "marksman" [ "server" ] ]
+          [ ".marksman.toml" ]
+    , lang "nix" "nix" [ "nix" ] [ cand "nil" [] ] [ "flake.nix" ]
+    , lang "toml" "toml" [ "toml" ] [ cand "taplo" [ "lsp", "stdio" ] ] []
+    , lang
+          "elm"
+          "elm"
+          [ "elm" ]
+          [ cand "elm-language-server" [] ]
+          [ "elm.json" ]
+    , lang
+          "zig"
+          "zig"
+          [ "zig" ]
+          [ cand "zls" [] ]
+          [ "build.zig", "build.zig.zon" ]
+    ]
+
+
+languageNames : List String
+languageNames =
+    List.map .name languages
+
+
+baseName : String -> String
+baseName path =
+    Maybe.withDefault path (List.head (List.reverse (String.split "/" path)))
+
+
+extensionOf : String -> String
+extensionOf path =
+    let
+        b = baseName path
+    in
+        case List.reverse (String.split "." b) of
+
+            ext :: _ :: _ ->
+                String.toLower ext
+
+            _ ->
+                ""
+
+
+{-| The language of a file, from its name. -}
+languageFor : String -> Maybe Language
+languageFor path =
+    let
+        b = baseName path
+        ext = extensionOf path
+    in
+        List.head
+            (List.filter
+                (\l ->
+                    List.member b l.fileNames
+                        || (ext /= "" && List.member ext l.extensions))
+                languages)
+
+
+{-| The servers to try for a language, after kite.toml. -}
+resolve : Dict String Override -> Language -> Resolution
+resolve overrides l =
+    case Dict.get l.name overrides of
+
+        Just o ->
+            if not o.enabled then
+                Disabled
+
+            else
+                case o.command of
+
+                    Just c ->
+                        Custom
+                            { command = c, args = Maybe.withDefault [] o.args }
+
+                    Nothing ->
+                        case o.args of
+
+                            Just a ->
+                                -- Only new arguments: keep the default command.
+                                case l.servers of
+
+                                    first :: _ ->
+                                        Custom { first | args = a }
+
+                                    [] ->
+                                        Disabled
+
+                            Nothing ->
+                                Defaults l.servers
+
+        Nothing ->
+            Defaults l.servers

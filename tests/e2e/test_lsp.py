@@ -1,0 +1,427 @@
+"""End-to-end LSP tests through `kite mcp` with real servers (gopls, sky lsp).
+
+Usage: python3 -I tests/e2e/test_lsp.py <kite-binary> [test names...]
+Run inside the pinned dev shell, so gopls and sky are on PATH. Waits are
+deterministic: every tool call settles until no request to a server is in
+flight, and `diagnostics` with `wait` waits for a publishDiagnostics after the
+last change (both bounded).
+"""
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+import traceback
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from kite_mcp import Kite  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FIXTURES = os.path.join(HERE, "lsp-fixtures")
+BINARY = None
+TESTS = []
+WAIT = 20000  # ms; a cold gopls or sky lsp start is a few seconds
+
+
+def test(fn):
+    TESTS.append(fn)
+    return fn
+
+
+class Project:
+    """A fresh copy of one fixture project and a `kite mcp` in it. No
+    kite.toml unless `config` is given: the defaults must work."""
+
+    def __init__(self, name, files, config=None, env=None):
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="kite-lsp-"))
+        shutil.copytree(os.path.join(FIXTURES, name), self.dir, dirs_exist_ok=True)
+        cfg = None
+        if config is not None:
+            cfg = os.path.join(self.dir, "kite.toml")
+            with open(cfg, "w") as f:
+                f.write(config)
+        self.k = Kite(BINARY, self.dir, files=files, config=cfg, env=env, size="30x100")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.k.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def read(self, name):
+        with open(os.path.join(self.dir, name)) as f:
+            return f.read()
+
+    def write(self, name, text):
+        with open(os.path.join(self.dir, name), "w") as f:
+            f.write(text)
+
+
+def eq(got, want, what=""):
+    if got != want:
+        raise AssertionError(f"{what}: want {want!r}, got {got!r}")
+
+
+def ok(cond, what):
+    if not cond:
+        raise AssertionError(what)
+
+
+def cur(s):
+    return (s["cursor"]["line"], s["cursor"]["col"])
+
+
+def ready(p):
+    """Wait for the first diagnostics of the current file (the server is up
+    and has looked at it)."""
+    d = p.k.call("diagnostics", wait=WAIT)
+    ok(d["fresh"], f"no diagnostics published: {d}")
+    return d
+
+
+# ── gopls ─────────────────────────────────────────────────────────────
+@test
+def go_starts_with_no_config():
+    with Project("go", ["main.go"]) as p:
+        s = p.k.state()
+        eq(s["language"], "go", "language")
+        eq(s["lsp"]["status"], "gopls", "status")
+        eq([sv["status"] for sv in s["lsp"]["servers"]], ["ready"], "one server, ready")
+        eq(s["lsp"]["servers"][0]["root"], p.dir, "root is the go.mod directory")
+        d = ready(p)
+        eq(d["count"], 0, "clean file")
+        ok("gopls" in p.k.screen()["lines"][-2], "status line names the server")
+
+
+@test
+def go_diagnostic_unused_variable():
+    with Project("go", ["main.go"]) as p:
+        ready(p)
+        p.k.keys(":11<ret>o")
+        p.k.call("type", text="unused := 3")
+        p.k.keys("<esc>")
+        d = p.k.call("diagnostics", wait=WAIT, min=1)
+        eq(d["count"], 1, "one diagnostic")
+        x = d["diagnostics"][0]
+        eq((x["line"], x["col"], x["severity"]), (12, 2, "error"), "where")
+        ok("unused" in x["message"] and "not used" in x["message"], x["message"])
+        s = p.k.state()
+        eq(len(s["diagnostics"]), 1, "state carries the diagnostics")
+        scr = p.k.screen()
+        status = scr["lines"][-2]
+        ok("E1" in status, f"status counts the error: {status!r}")
+        row = [l for l in scr["lines"] if "unused := 3" in l][0]
+        ok("●" in row, f"gutter sign: {row!r}")
+        # ]d from the top goes to it, [d wraps round to it.
+        s = p.k.keys("gg]d")
+        eq(cur(s), (12, 2), "]d")
+        ok("not used" in s["message"], s["message"])
+        s = p.k.keys("gg[d")
+        eq(cur(s), (12, 2), "[d wraps")
+        # SPC d picks it, SPC D too.
+        s = p.k.keys("gg<space>d")
+        eq(s["picker"]["title"], "diagnostics", "SPC d")
+        eq(s["picker"]["count"], 1, "one item")
+        s = p.k.keys("<ret>")
+        eq(cur(s), (12, 2), "picked")
+        s = p.k.keys("<space>D")
+        eq(s["picker"]["title"], "workspace diagnostics", "SPC D")
+        ok(s["picker"]["items"][0].startswith("main.go:12:2"), s["picker"]["items"])
+        p.k.keys("<esc>")
+        # Fixing it clears it.
+        p.k.keys(":12<ret>xd")
+        d = p.k.call("diagnostics", wait=WAIT)
+        eq(d["count"], 0, "fixed")
+        eq(p.k.state()["diagnostics"], [], "state cleared")
+
+
+@test
+def go_definition_references_hover():
+    with Project("go", ["main.go"]) as p:
+        ready(p)
+        p.k.keys(":12<ret>fD;")
+        s = p.k.keys("gd")
+        eq(s["file"], "util.go", "gd opens the other file")
+        eq(cur(s), (6, 6), "at func Describe")
+        s = p.k.keys("<C-o>")
+        eq((s["file"], cur(s)), ("main.go", (12, 14)), "C-o comes back")
+        s = p.k.keys("gr")
+        eq(s["picker"]["title"], "references", "gr")
+        eq(s["picker"]["count"], 2, "declaration and call")
+        ok(any(i.startswith("util.go:6:6") for i in s["picker"]["items"]), s["picker"]["items"])
+        ok(any(i.startswith("main.go:12:14") for i in s["picker"]["items"]), s["picker"]["items"])
+        p.k.keys("<esc>")
+        s = p.k.keys("K")
+        ok(s["popup"] is not None and s["popup"]["kind"] == "hover", f"popup {s['popup']}")
+        ok("func Describe(p Point) string" in s["popup"]["text"], s["popup"]["text"])
+        ok("returns the point as text" in s["popup"]["text"], "doc comment")
+        scr = p.k.screen()["text"]
+        ok("func Describe(p Point) string" in scr, "the box is on the screen")
+        s = p.k.keys("<esc>")
+        eq(s["popup"], None, "Esc closes")
+        eq(cur(s), (12, 14), "and does not move")
+        # gy on p goes to the Point type.
+        s = p.k.keys(":11<ret>^gy")
+        eq(cur(s), (5, 6), "gy: type Point")
+        # gi on a type with no interface: says so, no crash.
+        s = p.k.keys("gi")
+        ok(s["mode"] == "normal", "gi answered")
+
+
+@test
+def go_rename_across_files():
+    with Project("go", ["main.go"]) as p:
+        ready(p)
+        s = p.k.keys(":12<ret>fD;<space>r")
+        eq(s["mode"], "rename", "prompt")
+        eq(s["prompt"], "Describe", "prefilled with the word")
+        s = p.k.keys("<C-u>Show<ret>")
+        ok("2 file" in s["message"] or "file(s)" in s["message"], s["message"])
+        eq(p.k.line(12), "\tfmt.Println(Show(p))", "open buffer edited")
+        eq(p.k.state()["dirty"], True, "left unsaved")
+        ok("func Show(p Point) string" in p.read("util.go"), "file not open: changed on disk")
+        ok("Describe" not in p.read("util.go"), "no old name left in util.go")
+        # The server was told about the change on disk: main.go has no error.
+        d = p.k.call("diagnostics", path="main.go", wait=WAIT)
+        eq(d["count"], 0, f"no undefined name after the rename: {d['diagnostics']}")
+        s = p.k.keys("u")
+        eq(p.k.line(12), "\tfmt.Println(Describe(p))", "u undoes the rename in the buffer")
+
+
+@test
+def go_completion_struct_field():
+    with Project("go", ["main.go"]) as p:
+        ready(p)
+        p.k.keys(":12<ret>o")
+        s = p.k.call("type", text="fmt.Println(p.")
+        eq(s["mode"], "insert", "still inserting")
+        ok(s["completion"] is not None, "completion open")
+        items = s["completion"]["items"]
+        ok("X" in items and "Y" in items, f"fields offered: {items}")
+        ok(s["popup"] is not None and s["popup"]["kind"] == "signature", "signature help after (")
+        ok("Println" in s["popup"]["text"], s["popup"]["text"])
+        s = p.k.call("type", text="Y")
+        eq(s["completion"]["items"], ["Y"], "typing narrows")
+        s = p.k.keys("<tab>")
+        eq(s["completion"], None, "accepted")
+        eq(p.k.line(13), "\tfmt.Println(p.Y", "Tab accepts")
+        s = p.k.call("type", text=")")
+        eq(s["popup"], None, ") closes the signature")
+        s = p.k.keys("<esc>")
+        eq(s["mode"], "normal", "Esc leaves Insert")
+        # Auto completion after a pause on identifier characters, then C-n and Enter.
+        p.k.keys("o")
+        s = p.k.call("type", text="Descr")
+        ok(s["completion"] is not None and "Describe" in s["completion"]["items"], f"auto completion: {s['completion']}")
+        s = p.k.keys("<ret>")
+        eq(p.k.line(14), "\tDescribe", "Enter accepts")
+        s = p.k.keys("<esc>")
+        # Esc on the list only closes the list.
+        p.k.keys("o")
+        s = p.k.call("type", text="fmt.Pri")
+        ok(s["completion"] is not None, "list open")
+        s = p.k.keys("<C-n>")
+        eq(s["completion"]["index"], 1, "C-n moves")
+        s = p.k.keys("<esc>")
+        eq((s["mode"], s["completion"]), ("insert", None), "Esc closes the list only")
+        p.k.keys("<esc>")
+
+
+@test
+def go_format_on_save_and_format():
+    d = os.path.realpath(tempfile.mkdtemp(prefix="kite-lsp-"))
+    try:
+        shutil.copytree(os.path.join(FIXTURES, "go"), d, dirs_exist_ok=True)
+        with open(os.path.join(d, "bad.go"), "w") as f:
+            f.write("package main\n\nfunc   helper( )  int {\nreturn 1\n}\n")
+        k = Kite(BINARY, d, files=["bad.go"], size="30x100")
+        try:
+            k.call("diagnostics", wait=WAIT)
+            s = k.keys(":w<ret>")
+            ok(s["message"].startswith("written"), s["message"])
+            eq(open(os.path.join(d, "bad.go")).read(), "package main\n\nfunc helper() int {\n\treturn 1\n}\n", "formatted on save")
+            eq(s["dirty"], False, "clean after the write")
+            # SPC = on a messy buffer formats it without writing.
+            k.keys("ggo")
+            k.call("type", text="var   x =   1")
+            k.keys("<esc>")
+            s = k.keys("<space>=")
+            ok("\nvar x = 1\n" in k.text(), f"SPC = formats: {k.text()!r}")
+            eq(s["dirty"], True, "not written")
+        finally:
+            k.close()
+        # format-on-save = false keeps the text as typed.
+        with open(os.path.join(d, "bad.go"), "w") as f:
+            f.write("package main\n\nfunc   helper( )  int {\nreturn 1\n}\n")
+        cfg = os.path.join(d, "kite.toml")
+        with open(cfg, "w") as f:
+            f.write("[editor]\nformat-on-save = false\n")
+        k = Kite(BINARY, d, files=["bad.go"], config=cfg, size="30x100")
+        try:
+            k.call("diagnostics", wait=WAIT)
+            k.keys("Gx~u:w<ret>")
+            eq(open(os.path.join(d, "bad.go")).read(), "package main\n\nfunc   helper( )  int {\nreturn 1\n}\n", "not formatted")
+        finally:
+            k.close()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+@test
+def go_symbols_and_code_actions():
+    with Project("go", ["main.go"]) as p:
+        ready(p)
+        s = p.k.keys("<space>s")
+        eq(s["picker"]["title"], "symbols", "SPC s")
+        labels = s["picker"]["items"]
+        ok(any("Point" in l for l in labels) and any("main" in l for l in labels), labels)
+        ok(any("X" in l and "Point" in l for l in labels), f"fields under the struct: {labels}")
+        s = p.k.keys("Point<ret>")
+        eq(cur(s), (5, 6), "picked the type")
+        # An unused import: the code action removes it.
+        p.k.keys(":3<ret>o")
+        p.k.call("type", text='import "os"')
+        p.k.keys("<esc>")
+        d = p.k.call("diagnostics", wait=WAIT, min=1)
+        ok(any('"os" imported and not used' in x["message"] for x in d["diagnostics"]), d)
+        s = p.k.keys(":4<ret><space>a")
+        eq(s["picker"]["title"], "code actions", f"SPC a: {s['message']}")
+        items = s["picker"]["items"]
+        fix = [i for i, t in enumerate(items) if "import" in t.lower() or "remove" in t.lower()]
+        ok(fix, f"an import fix is offered: {items}")
+        s = p.k.keys("<C-n>" * fix[0] + "<ret>")
+        ok('import "os"' not in p.k.text(), f"import removed: {s['message']}\n{p.k.text()}")
+
+
+@test
+def go_lsp_info_restart_quit():
+    with Project("go", ["main.go"]) as p:
+        ready(p)
+        s = p.k.call("command", command="lsp-info")
+        eq(s["picker"]["title"], "language servers", "lsp-info")
+        row = s["picker"]["items"][0]
+        ok("go" in row and "gopls" in row and "ready" in row and p.dir in row, row)
+        p.k.keys("<esc>")
+        s = p.k.call("command", command="lsp-restart")
+        eq([sv["status"] for sv in s["lsp"]["servers"]], ["ready"], "restarted")
+        d = p.k.call("diagnostics", wait=WAIT)
+        ok(d["fresh"], "the new server publishes")
+        s = p.k.keys("gg<space>s")
+        eq(s["picker"]["title"], "symbols", "requests work after the restart")
+        p.k.keys("<esc>")
+        s = p.k.call("command", command="q")
+        eq(s["quit"], True, "quit")
+        eq([sv["status"] for sv in s["lsp"]["servers"]], ["stopped"], "shut down on quit")
+
+
+@test
+def go_two_buffers_share_one_server():
+    with Project("go", ["main.go", "util.go"]) as p:
+        s = p.k.state()
+        eq(len(s["lsp"]["servers"]), 1, "one server for both files")
+        p.k.call("diagnostics", path="util.go", wait=WAIT)
+        p.k.call("diagnostics", path="main.go", wait=WAIT)
+        # An edit in util.go is seen from main.go: rename the function in
+        # util.go, and main.go gets an undefined-name error.
+        p.k.keys(":6<ret>wmiwcDesc<esc>")
+        eq(p.k.state()["file"], "util.go", "editing util.go")
+        d = p.k.call("diagnostics", path="main.go", wait=WAIT, min=1)
+        ok(any("Describe" in x["message"] for x in d["diagnostics"]), d)
+
+
+# ── sky lsp ───────────────────────────────────────────────────────────
+@test
+def sky_diagnostic_definition_hover():
+    with Project("sky", ["src/Main.sky"]) as p:
+        s = p.k.state()
+        eq(s["language"], "sky", "language")
+        eq(s["lsp"]["servers"][0]["command"], "sky", "sky lsp")
+        eq(s["lsp"]["servers"][0]["root"], p.dir, "root is the sky.toml directory")
+        d = p.k.call("diagnostics", wait=WAIT, min=1)
+        ok(d["count"] >= 1, f"a type error: {d}")
+        x = d["diagnostics"][0]
+        eq((x["line"], x["severity"]), (13, "error"), f"on the call: {x}")
+        p.k.keys(":13<ret>fg;")
+        s = p.k.keys("K")
+        ok(s["popup"] is not None and "String" in s["popup"]["text"], f"hover: {s['popup']} {s['message']}")
+        s = p.k.keys("<esc>gd")
+        eq(s["file"], "src/Main.sky", "same file")
+        ok(cur(s)[0] in (7, 8), f"gd to greet: {cur(s)}")
+
+
+# ── missing and broken servers ────────────────────────────────────────
+@test
+def missing_server_is_silent():
+    # A PATH with no language server at all.
+    env = {"PATH": "/usr/bin:/bin"}
+    with Project("go", ["main.go"], env=env) as p:
+        s = p.k.state()
+        eq(s["lsp"]["status"], "no LSP", "status")
+        eq((s["message"], s["error"]), ("main.go (13 lines)", False), "no error message")
+        ok("no LSP" in p.k.screen()["lines"][-2], "status line")
+        s = p.k.keys("gd")
+        ok("no language server" in s["message"], s["message"])
+        s = p.k.keys("K<space>d")
+        eq(s["mode"], "normal", "nothing breaks")
+        s = p.k.call("diagnostics", wait=200)
+        eq(s["count"], 0, "no diagnostics")
+        # A file with no known language shows nothing at all.
+        s = p.k.call("open", path="go.mod.txt")
+        eq(s["lsp"]["status"], "", "no language, no LSP text")
+
+
+@test
+def broken_override_shows_a_message():
+    with Project("go", ["main.go"], config='[lsp.go]\ncommand = "no-such-lsp-xyz"\nargs = ["--stdio"]\n') as p:
+        s = p.k.state()
+        ok(s["error"] and "cannot start no-such-lsp-xyz" in s["message"], s["message"])
+        eq(s["lsp"]["status"], "LSP failed", "status")
+        s = p.k.keys("xd")
+        eq(s["lineCount"], 12, "editing works")
+    # A server that starts and exits at once.
+    with Project("go", ["main.go"], config='[lsp.go]\ncommand = "sh"\nargs = ["-c", "exit 3"]\n') as p:
+        s = p.k.state()
+        if "exited" not in s["message"]:
+            # The exit can arrive with the next read.
+            s = p.k.call("diagnostics", wait=2000)
+            s = p.k.state()
+        ok(s["error"] and "exited" in s["message"], s["message"])
+        s = p.k.keys("ggxd")
+        eq(s["lineCount"], 12, "editing works")
+    # enabled = false: no server, and the status says so.
+    with Project("go", ["main.go"], config="[lsp.go]\nenabled = false\n") as p:
+        s = p.k.state()
+        eq((s["lsp"]["status"], s["lsp"]["servers"]), ("LSP off", []), "off")
+
+
+def main():
+    global BINARY
+    BINARY = os.path.abspath(sys.argv[1])
+    only = sys.argv[2:] if len(sys.argv) > 2 else None
+    for tool in ("gopls", "sky"):
+        if shutil.which(tool) is None:
+            print(f"FAIL: {tool} is not on PATH; run inside the dev shell (nix develop)")
+            sys.exit(1)
+    passed = failed = 0
+    t0 = time.time()
+    for fn in TESTS:
+        if only and fn.__name__ not in only:
+            continue
+        t1 = time.time()
+        try:
+            fn()
+            passed += 1
+            print(f"  ok    {fn.__name__} ({time.time() - t1:.1f} s)", flush=True)
+        except Exception as e:  # noqa: BLE001
+            failed += 1
+            print(f"  FAIL  {fn.__name__}: {e}", flush=True)
+            if os.environ.get("KITE_E2E_TRACE"):
+                traceback.print_exc()
+    print(f"{passed} passed, {failed} failed ({passed + failed} total) in {time.time() - t0:.1f} s")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

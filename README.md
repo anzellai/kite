@@ -13,8 +13,21 @@ for now.
 - An MCP driver (`kite mcp`) runs the same editor core headless, so an agent or
   a script can drive it and see exactly what the terminal shows.
 
-LSP support is the next round. The core already has a seam for it (a
-diagnostics list in the model and effect requests to the front end).
+- Language servers just work, as in Helix: Kite starts the usual server for
+  the file's language when it is on `PATH` (gopls, rust-analyzer, pyright,
+  `sky lsp`, clangd and more). Diagnostics, go to definition, references,
+  hover, rename, code actions, symbols, completion, signature help and format
+  on save. Details: [docs/lsp.md](docs/lsp.md).
+
+## Try it
+
+```sh
+nix run . -- README.md                  # first run builds into ~/.cache/kite
+nix develop -c ./scripts/run.sh src/Main.sky
+nix develop -c ./scripts/install.sh     # then: kite file.go (~/.local/bin/kite)
+```
+
+`SPC ?` lists every key. `:q` quits, Ctrl-C always quits.
 
 ## Build and run
 
@@ -28,7 +41,12 @@ nix develop -c make test                          # every test
 ```
 
 There is no `nix build` package yet: the Sky build fetches Go modules, which a
-Nix sandbox does not allow. Build inside `nix develop` as above.
+Nix sandbox does not allow. Build inside `nix develop` as above. `nix run .`
+works round this: on its first run it copies the source to
+`~/.cache/kite/<source hash>/`, builds there with the pinned tools, and runs
+that binary with the pinned tools (fd, rg, sd, gopls) first on `PATH`.
+`scripts/install.sh` builds and copies the binary to `~/.local/bin/kite`
+(`$KITE_INSTALL_DIR` changes the directory).
 
 `kite --help` prints the usage. Ctrl-C always quits (and drops changes).
 
@@ -46,6 +64,10 @@ background = "#1e1e2e"
 tab-width = 4
 line-numbers = "relative"   # relative, absolute or off
 scrolloff = 3
+format-on-save = true
+
+[lsp.python]                # only to change the built-in servers
+command = "pylsp"
 
 [keys.normal]
 "C-s" = ":w"
@@ -82,6 +104,13 @@ message per line on stdin/stdout, protocol version `2025-06-18`). Tools:
 | `screen` | optional `rows`, `cols` (the size stays set) | the rendered rows, cursor row/col/shape |
 | `command` | `command`, e.g. `"sd foo bar"` | state |
 | `close` | optional `force` | state (closes the current buffer) |
+| `diagnostics` | optional `path`, `wait` (ms), `min`, `all` | the file's LSP diagnostics; `wait` waits for fresh ones |
+
+The state also has `language`, `lsp` (status, requests in flight, servers),
+the current file's `diagnostics`, `popup` (hover or signature help) and
+`completion`. Every call waits until no request to a language server is in
+flight (at most `$KITE_LSP_WAIT_MS`, default 10000 ms), so `gd`, `K` or a
+completion show their result in the same answer.
 
 Key notation for `keys`: each character is a key; `<esc> <ret> <tab> <bs>
 <del> <space> <left> <right> <up> <down> <home> <end> <pageup> <pagedown>`,
@@ -107,12 +136,18 @@ That deletes the first line of `notes.txt` and writes the file.
 1. Sky unit tests: `tests/BufferTest.sky` (chunked buffer, split and merge,
    undo sharing), `tests/ConfigTest.sky` (TOML subset, key parser, config),
    `tests/MotionTest.sky` (motions, text objects), `tests/EditorTest.sky`
-   (the pure core).
+   (the pure core), `tests/LspTest.sky` (message framing, the server table
+   and overrides, text and workspace edits, the completion filter).
 2. `tests/e2e/test_kite.py`: end-to-end through `kite mcp`, every key in
    docs/keys.md, the pickers, grep, the tree, `:sd`, user commands, save and
    reopen, the screen.
-3. `tests/tui/smoke.py`: the real terminal UI in a pty (start, type, save,
-   cursor shapes, resize, quit).
+3. `tests/e2e/test_lsp.py`: the LSP client with real servers from the dev
+   shell: gopls on a small Go module (diagnostics, `gd` `gy` `gr` `K`, rename
+   across two files, completion, signature help, format on save, symbols,
+   code actions, restart) and `sky lsp` on a small Sky project (a type error,
+   `gd`, `K`); a missing server, a broken override.
+4. `tests/tui/smoke.py`: the real terminal UI in a pty (start, type, save,
+   cursor shapes, resize, a gopls diagnostic and `gd`, quit).
 
 `make bench FILE=big.txt` measures key latency and memory in a pty
 (`python3 -I tests/bench/bench.py --make big.txt 200000` makes a 10 MB file).
@@ -127,10 +162,11 @@ That deletes the first line of `notes.txt` and writes the file.
 | `src/Kite/Render.sky` | the screen as a pure function of the model |
 | `src/Kite/Config.sky`, `Toml.sky`, `Keymap.sky` | config, TOML subset, keys |
 | `src/Kite/Picker.sky`, `Tree.sky` | picker and file tree |
-| `src/Kite/Effects.sky` | performs effects (files, shell, directory lists) |
+| `src/Kite/Effects.sky` | performs effects (files, shell, directory lists, project roots) |
+| `src/Kite/Lsp/*.sky` | LSP: framing, the server table, messages, edits, spawning |
 | `src/Kite/Mcp.sky`, `src/Main.sky` | the MCP front end and the terminal front end |
 
-## Known limits (round 1)
+## Known limits
 
 - One selection (no multiple cursors).
 - Wide (CJK) characters count as one cell.
@@ -138,3 +174,6 @@ That deletes the first line of `notes.txt` and writes the file.
   runtime tells Esc from Alt sequences that way).
 - The size is read with `stty size` once a second, so a resize can take up to
   a second to redraw at the new size.
+- LSP: whole documents are sent on every change (no incremental sync); no
+  semantic highlighting, inlay hints or workspace symbol search yet; snippet
+  completions are inserted as plain text.

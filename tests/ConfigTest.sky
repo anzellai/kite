@@ -117,7 +117,7 @@ tests =
                             Toml.parse "[t]\na = [1, 2]\nb = 'ok'\nc = \"open"
                     in
                         Test.equal
-                            ( [ "line 2: arrays and inline tables are not supported (key \"a\")"
+                            ( [ "line 2: an array must be strings on one line, like [\"a\", \"b\"] (key \"a\")"
                               , "line 4: unclosed string"
                               ]
                             , Just "ok"

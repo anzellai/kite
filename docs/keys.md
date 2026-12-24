@@ -96,6 +96,30 @@ In Insert mode: text, Backspace, Delete, Enter (keeps the indent), Tab
 | `SPC y` / `SPC p` | copy the selection to / paste from the system clipboard |
 | `SPC ?` | every key and command in a picker; Enter runs the entry |
 | `SPC w` | write the buffer |
+| `SPC d` / `SPC D` | pick a diagnostic of this file / of every file (LSP) |
+| `SPC r` | rename the symbol under the cursor in every file (LSP) |
+| `SPC a` | pick a code action for the selection or the cursor line (LSP) |
+| `SPC s` | pick a symbol of this file (LSP) |
+| `SPC =` | format the buffer (LSP) |
+
+### Language server
+
+These need a language server (see [lsp.md](lsp.md)); without one they say so.
+
+| Key | Action |
+|---|---|
+| `gd` | go to the definition (several: a picker) |
+| `gy` | go to the type definition |
+| `gi` | go to the implementation |
+| `gr` | references in a picker |
+| `K` | hover: type and docs in a box; the next key closes it (Esc only closes) |
+| `]d` / `[d` | next / previous diagnostic in the file (wraps round); the message shows it |
+
+In Insert mode, completion opens by itself after you type part of a name
+(after a short pause) or a trigger such as `.`. `C-n` / Down and `C-p` / Up
+move, Tab or Enter accepts, Esc closes the list (and stays in Insert mode),
+and typing more narrows the list. After `(` or `,` a box shows the signature
+of the call; `)` or Esc closes it.
 
 ## Pickers
 
@@ -122,6 +146,9 @@ Tab gives the focus back to the editor, `q` or Esc closes the tree. `SPC` and
 | `:bn` / `:bp` | next / previous buffer |
 | `:bc` / `:bc!` | close the buffer (`:bd` works too) |
 | `:buffers`, `:help` | the buffer picker, the key list |
+| `:lsp-info` | the language servers: language, command, state, root |
+| `:lsp-restart` | stop the current buffer's server (or all) and start it again |
+| `:format` | format the buffer (LSP), as `SPC =` |
 | `:sd find replace` | run `sd` on the selection, or on the whole buffer with no selection; quote words with spaces; flags such as `-F` pass through |
 | `:<number>` | go to a line |
 | `:<name> [args]` | run a `[commands]` entry from `kite.toml` (see `commands.md`) |

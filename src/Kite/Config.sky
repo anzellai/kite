@@ -20,6 +20,7 @@ import Sky.Core.List as List
 import Sky.Core.Set as Set exposing (Set)
 import Sky.Core.String as String
 import Kite.Keymap as Keymap
+import Kite.Lsp.Servers as Servers
 import Kite.Toml as Toml
 
 type LineNumbers
@@ -31,6 +32,7 @@ type alias EditorOptions =
     { tabWidth : Int
     , lineNumbers : LineNumbers
     , scrolloff : Int
+    , formatOnSave : Bool
     }
 
 {-| Colours are `#rrggbb` strings. -}
@@ -52,6 +54,10 @@ type alias Theme =
     , treeDir : String
     , treeFile : String
     , border : String
+    , warning : String
+    , info : String
+    , hint : String
+    , popup : String
     }
 
 type alias Config =
@@ -61,6 +67,7 @@ type alias Config =
     , normalPrefixes : Set String
     , insert : Dict String String
     , commands : Dict String String
+    , lsp : Dict String Servers.Override
     , warnings : List String
     }
 
@@ -84,12 +91,16 @@ defaultTheme =
     , treeDir = "#89b4fa"
     , treeFile = "#cdd6f4"
     , border = "#585b70"
+    , warning = "#f9e2af"
+    , info = "#89dceb"
+    , hint = "#94e2d5"
+    , popup = "#313244"
     }
 
 
 defaultEditor : EditorOptions
 defaultEditor =
-    { tabWidth = 4, lineNumbers = Relative, scrolloff = 3 }
+    { tabWidth = 4, lineNumbers = Relative, scrolloff = 3, formatOnSave = True }
 
 
 defaultConfig : Config
@@ -114,10 +125,15 @@ fromText text =
         insert = Dict.union insertUser (Dict.fromList Keymap.defaultInsert)
         known =
             [ "", "theme", "editor", "keys.normal", "keys.insert", "commands" ]
+        lspTables =
+            List.filter
+                (\n -> String.startsWith "lsp." n)
+                (Dict.keys parsed.tables)
+        ( lsp, lspWarn ) = buildLsp lspTables parsed
         tableWarn =
             List.filterMap
                 (\name ->
-                    if List.member name known then
+                    if List.member name known || String.startsWith "lsp." name then
                         Nothing
 
                     else
@@ -134,10 +150,12 @@ fromText text =
         , normalPrefixes = prefixesOf normal
         , insert = insert
         , commands = Toml.table "commands" parsed
+        , lsp = lsp
         , warnings =
             parsed.errors ++ tableWarn ++ topWarn ++ themeWarn ++ editorWarn
                 ++ normalWarn
                 ++ insertWarn
+                ++ lspWarn
         }
 
 
@@ -248,6 +266,10 @@ buildTheme raw =
             , "tree-dir"
             , "tree-file"
             , "border"
+            , "warning"
+            , "info"
+            , "hint"
+            , "popup"
             ]
         unknown =
             List.filterMap
@@ -277,6 +299,10 @@ buildTheme raw =
         ( treeDir, w16 ) = pick "tree-dir" d.treeDir w15
         ( treeFile, w17 ) = pick "tree-file" d.treeFile w16
         ( border, w18 ) = pick "border" d.border w17
+        ( warning, w19 ) = pick "warning" d.warning w18
+        ( info, w20 ) = pick "info" d.info w19
+        ( hint, w21 ) = pick "hint" d.hint w20
+        ( popup, w22 ) = pick "popup" d.popup w21
     in
         ( { background = background
           , text = text
@@ -295,8 +321,12 @@ buildTheme raw =
           , treeDir = treeDir
           , treeFile = treeFile
           , border = border
+          , warning = warning
+          , info = info
+          , hint = hint
+          , popup = popup
           }
-        , List.reverse w18
+        , List.reverse w22
         )
 
 
@@ -355,10 +385,35 @@ buildEditor raw =
 
                 Nothing ->
                     ( d.lineNumbers, w2 )
+        ( formatOnSave, w4 ) =
+            case Dict.get "format-on-save" raw of
+
+                Just "true" ->
+                    ( True, w3 )
+
+                Just "false" ->
+                    ( False, w3 )
+
+                Just other ->
+                    ( d.formatOnSave
+                    , ("[editor] format-on-save must be true or false, not \""
+                          ++ other
+                          ++ "\"")
+                          :: w3
+                    )
+
+                Nothing ->
+                    ( d.formatOnSave, w3 )
         unknown =
             List.filterMap
                 (\k ->
-                    if List.member k [ "tab-width", "scrolloff", "line-numbers" ] then
+                    if List.member
+                        k
+                        [ "tab-width"
+                        , "scrolloff"
+                        , "line-numbers"
+                        , "format-on-save"
+                        ] then
                         Nothing
 
                     else
@@ -368,6 +423,107 @@ buildEditor raw =
         ( { tabWidth = tabWidth
           , lineNumbers = lineNumbers
           , scrolloff = scrolloff
+          , formatOnSave = formatOnSave
           }
-        , List.reverse w3 ++ unknown
+        , List.reverse w4 ++ unknown
         )
+
+
+{-| `[lsp.<language>]` tables: `command`, `args` (an array of strings) and
+`enabled`. -}
+buildLsp : List String -> Toml.Parsed -> ( Dict String Servers.Override, List String )
+buildLsp names parsed =
+    List.foldl
+        (\table ( acc, warns ) ->
+            let
+                lang = String.dropLeft 4 table
+                raw = Toml.table table parsed
+                where_ = "[" ++ table ++ "] "
+                command =
+                    Maybe.andThen
+                        (\c ->
+                            if String.trim c == "" || Toml.isArray c then
+                                Nothing
+
+                            else
+                                Just c)
+                        (Dict.get "command" raw)
+                ( args, aw ) =
+                    case Dict.get "args" raw of
+
+                        Just v ->
+                            case Toml.array v of
+
+                                Just a ->
+                                    ( Just a, [] )
+
+                                Nothing ->
+                                    ( Nothing
+                                    , [ where_
+                                            ++ "args must be an array of strings, like [\"--stdio\"]"
+                                      ]
+                                    )
+
+                        Nothing ->
+                            ( Nothing, [] )
+                ( enabled, ew ) =
+                    case Dict.get "enabled" raw of
+
+                        Just "false" ->
+                            ( False, [] )
+
+                        Just "true" ->
+                            ( True, [] )
+
+                        Just other ->
+                            ( True
+                            , [ where_
+                                    ++ "enabled must be true or false, not \""
+                                    ++ other
+                                    ++ "\""
+                              ]
+                            )
+
+                        Nothing ->
+                            ( True, [] )
+                cw =
+                    case Dict.get "command" raw of
+
+                        Just c ->
+                            if command == Nothing then
+                                [ where_ ++ "command must be a non-empty string"
+                                ]
+
+                            else
+                                []
+
+                        Nothing ->
+                            []
+                langW =
+                    if List.member lang Servers.languageNames then
+                        []
+
+                    else
+                        [ where_ ++ "unknown language \"" ++ lang
+                              ++ "\" (known: "
+                              ++ String.join ", " Servers.languageNames
+                              ++ ")"
+                        ]
+                keyW =
+                    List.filterMap
+                        (\k ->
+                            if List.member k [ "command", "args", "enabled" ] then
+                                Nothing
+
+                            else
+                                Just (where_ ++ "unknown key \"" ++ k ++ "\""))
+                        (Dict.keys raw)
+            in
+                ( Dict.insert
+                      lang
+                      { command = command, args = args, enabled = enabled }
+                      acc
+                , warns ++ langW ++ cw ++ aw ++ ew ++ keyW
+                ))
+        ( Dict.empty, [] )
+        names

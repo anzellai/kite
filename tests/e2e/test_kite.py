@@ -74,7 +74,7 @@ def protocol_initialize_and_tools():
         eq(r["protocolVersion"], "2025-06-18", "protocol")
         eq(r["serverInfo"]["name"], "kite", "server")
         names = [t["name"] for t in k.request("tools/list")["result"]["tools"]]
-        eq(sorted(names), sorted(["open", "keys", "type", "state", "buffer", "screen", "command", "close"]), "tools")
+        eq(sorted(names), sorted(["open", "keys", "type", "state", "buffer", "screen", "command", "close", "diagnostics"]), "tools")
         eq(k.request("ping")["result"], {}, "ping")
         eq(k.request("no/such")["error"]["code"], -32601, "unknown method")
 
