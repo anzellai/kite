@@ -20,3 +20,4 @@ result-*
 .direnv/
 kite-out/
 __pycache__/
+*.pyc

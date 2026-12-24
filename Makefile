@@ -9,4 +9,4 @@ test:
 
 # make bench FILE=path/to/big.txt
 bench: build
-	python3 -I tests/bench/bench.py kite-out/kite $(FILE)
+	python3 -B -I tests/bench/bench.py kite-out/kite $(FILE)
