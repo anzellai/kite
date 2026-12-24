@@ -484,17 +484,17 @@ quotePair q buf p =
                 Nothing
 
 
-{-| The delimiters of a surround pair for `ch` around the selection. -}
+{-| The delimiters of a surround pair for `ch` around the head. -}
 surroundPair : String -> Buffer -> Sel -> Maybe ( Pos, Pos )
 surroundPair ch buf sel =
     let
         ( o, cl ) = pairOf ch
     in
         if o == cl then
-            quotePair o buf (S.selFrom sel)
+            quotePair o buf sel.head
 
         else
-            enclosing (toChar o) (toChar cl) buf (S.selFrom sel)
+            enclosing (toChar o) (toChar cl) buf sel.head
 
 
 -- ── Text objects ───────────────────────────────────────────────────

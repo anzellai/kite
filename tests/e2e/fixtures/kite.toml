@@ -1,0 +1,11 @@
+# Config used by the end-to-end tests.
+[keys.normal]
+"space x" = ":wc"
+
+[commands]
+upper = 'echo replace; tr a-z A-Z'
+wc = 'echo "message $(wc -l < "$KITE_FILE" | tr -d " ") lines"'
+jump = 'echo open long.txt:5'
+choose = 'printf "pick\nlong.txt:3\nt.txt:2\n"'
+env = 'echo "message $KITE_FILE $KITE_LINE $KITE_COL $KITE_ARGS $KITE_WORD"'
+fails = 'echo boom >&2; exit 3'

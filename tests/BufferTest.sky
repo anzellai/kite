@@ -125,8 +125,14 @@ tests =
             Test.equal [ "herld" ] (Buffer.toLines (Sel.deleteRange (pos 0 2) (pos 1 1) (Buffer.fromText "hello\nworld"))))
         , Test.test "deleteRange of a whole line" (\_ ->
             Test.equal [ "world" ] (Buffer.toLines (Sel.deleteRange (pos 0 0) (pos 0 5) (Buffer.fromText "hello\nworld"))))
-        , Test.test "deleteRange of the last line keeps one line" (\_ ->
-            Test.equal [ "hello", "" ] (Buffer.toLines (Sel.deleteRange (pos 1 0) (pos 1 5) (Buffer.fromText "hello\nworld"))))
+        , Test.test "deleteRange of the whole last line removes it" (\_ ->
+            Test.equal [ "hello" ] (Buffer.toLines (Sel.deleteRange (pos 1 0) (pos 1 5) (Buffer.fromText "hello\nworld"))))
+        , Test.test "deleteRange of part of the last line" (\_ ->
+            Test.equal [ "hello", "w" ] (Buffer.toLines (Sel.deleteRange (pos 1 1) (pos 1 5) (Buffer.fromText "hello\nworld"))))
+        , Test.test "getRange of the whole last line is a line" (\_ ->
+            Test.equal "world\n" (Sel.getRange (pos 1 0) (pos 1 5) (Buffer.fromText "hello\nworld")))
+        , Test.test "getRange of part of the last line" (\_ ->
+            Test.equal "orld" (Sel.getRange (pos 1 1) (pos 1 5) (Buffer.fromText "hello\nworld")))
         , Test.test "insertAt with newlines" (\_ ->
             let
                 ( b, p ) = Sel.insertAt (pos 0 2) "XX\nYY\nZ" (Buffer.fromText "hello")

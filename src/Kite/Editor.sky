@@ -147,6 +147,8 @@ type alias Model =
     , recording : List String
     , recordFrom : ( Int, Int )
     , noRecord : Bool
+    , lastAction : String
+    , selectKeys : List String
     , replaying : Bool
     , insertBase : Int
     , quit : Bool
@@ -231,6 +233,8 @@ init boot =
             , recording = []
             , recordFrom = ( 0, 0 )
             , noRecord = False
+            , lastAction = ""
+            , selectKeys = []
             , replaying = False
             , insertBase = 0
             , quit = False
@@ -454,9 +458,26 @@ handleKey k model =
                 m1
         ( m3, effects ) = dispatchKey k m2
         settled = m3.mode == Normal && List.isEmpty m3.pending && m3.await == NoAwait
+        changed = docStamp m3 /= m3.recordFrom && Tuple.first (docStamp m3) == Tuple.first m3.recordFrom
         m4 =
-            if not model.replaying && settled && not m3.noRecord && docStamp m3 /= m3.recordFrom && Tuple.first (docStamp m3) == Tuple.first m3.recordFrom then
-                { m3 | lastChange = m3.recording }
+            if model.replaying || not settled || m3.noRecord then
+                m3
+
+            else if changed then
+                -- A change that acts on the selection repeats with the
+                -- selection keys before it, so `wd` then `.` deletes the next
+                -- word and `xd` then `.` deletes the next line.
+                if List.member m3.lastAction selectionConsumers && not (List.isEmpty m3.selectKeys) then
+                    { m3 | lastChange = m3.selectKeys ++ m3.recording, selectKeys = [] }
+
+                else
+                    { m3 | lastChange = m3.recording, selectKeys = [] }
+
+            else if List.member m3.lastAction selectingActions then
+                { m3 | selectKeys = m3.selectKeys ++ m3.recording }
+
+            else if m3.mode == Normal && starting then
+                { m3 | selectKeys = [] }
 
             else
                 m3
@@ -500,7 +521,7 @@ normalKey k m =
                             let
                                 ( m2, effects ) = runAction action { m | pending = [] }
                             in
-                                ( { m2 | lastWasFind = isFindAction action }, effects )
+                                ( { m2 | lastWasFind = isFindAction action, lastAction = action }, effects )
 
                         Nothing ->
                             if Config.isPrefix seq m.config then
@@ -527,6 +548,16 @@ normalKey k m =
 
                             else
                                 plain (fail ("expected a character, got " ++ k) m0)
+
+
+selectingActions : List String
+selectingActions =
+    [ "word_next", "word_prev", "word_end", "long_word_next", "long_word_prev", "long_word_end", "find_next_char", "till_next_char", "find_prev_char", "till_prev_char", "select_line", "extend_line_up", "select_all", "select_inside", "select_around" ]
+
+
+selectionConsumers : List String
+selectionConsumers =
+    [ "delete", "change", "replace_char", "toggle_case", "indent", "unindent", "join_lines", "surround_add" ]
 
 
 isFindAction : String -> Bool
@@ -1503,7 +1534,7 @@ searchNext forward m =
         let
             d = currentDoc m
         in
-            case findText forward m.search d.buffer d.sel.head of
+            case findText forward m.search d.buffer (if forward then S.selTo d.sel else S.selFrom d.sel) of
                 Just ( p, wrapped ) ->
                     let
                         m2 = pushJump m
@@ -2173,7 +2204,11 @@ onFileRead t result m =
                                 Nothing ->
                                     t.path ++ " [new file]"
                     in
-                        plain (say note m3)
+                        if m.isError then
+                            plain m3
+
+                        else
+                            plain (say note m3)
 
                 Err e ->
                     plain (fail ("cannot open " ++ t.path ++ ": " ++ Error.toString e) m)

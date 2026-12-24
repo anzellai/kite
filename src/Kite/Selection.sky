@@ -142,8 +142,10 @@ getRange a0 b0 buf =
         a = minPos a0 b0
         b = maxPos a0 b0
         last = Buffer.lineCount buf - 1
+        -- The last line's virtual newline counts as text when the range
+        -- starts at a line start, so a yanked last line pastes as a line.
         nl l =
-            if l < last then
+            if l < last || a.col == 0 then
                 "\n"
 
             else
@@ -183,6 +185,10 @@ deleteRange a0 b0 buf =
         if b.col >= String.length lastText then
             if b.line + 1 < count then
                 Buffer.replaceLines a.line (b.line + 2) [ prefix ++ Buffer.get (b.line + 1) buf ] buf
+
+            else if a.col == 0 && a.line > 0 then
+                -- Whole last lines: remove them with the line break before.
+                Buffer.replaceLines a.line (b.line + 1) [] buf
 
             else
                 Buffer.replaceLines a.line (b.line + 1) [ prefix ] buf
