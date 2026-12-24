@@ -319,7 +319,14 @@ coreTests =
                   d = E.currentDoc m0
                   ( _, effs ) =
                       feed
-                          [ FileWritten { docId = d.id, path = "x.go", version = 0, quitAfter = False } (Ok ()) ]
+                          [ FileWritten
+                                { docId = d.id
+                                , path = "x.go"
+                                , version = 0
+                                , quitAfter = False
+                                }
+                                (Ok ())
+                          ]
                           m0
               in
                   Test.equal
