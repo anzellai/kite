@@ -325,6 +325,17 @@ countTests =
 commentTests : List Test
 commentTests =
     [ Test.test
+          "C-c cancels the command line"
+          (\_ ->
+              Test.equal
+                  ( Normal, False )
+                  ( (run ":q<C-c>" (start sample)).mode
+                  , isQuit (Tuple.second (press ":q<C-c><ret>" (start sample)))
+                  ))
+    , Test.test
+          "C-c cancels a pending f"
+          (\_ -> Test.equal ( 0, 1 ) (headOf (run "f<C-c>l" (start sample))))
+    , Test.test
           "C-c comments a Go line"
           (\_ ->
               Test.equal

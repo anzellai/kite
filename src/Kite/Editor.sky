@@ -743,10 +743,24 @@ dispatchKey k m =
             insertKey k m
 
         Prompt kind ->
-            promptKey kind k m
+            -- C-c cancels the command line or the search, like Esc (Vim).
+            promptKey
+                kind
+                (if k == "C-c" then
+                    "esc"
+
+                else
+                    k)
+                m
 
         Picking ->
-            pickerKey k m
+            pickerKey
+                (if k == "C-c" then
+                    "esc"
+
+                else
+                    k)
+                m
 
         Normal ->
             case m.popup of
@@ -825,7 +839,7 @@ normalKey k m =
             let
                 m0 = { m | await = NoAwait, count = 0 }
             in
-                if k == "esc" then
+                if k == "esc" || k == "C-c" then
                     plain m0
 
                 else

@@ -30,7 +30,8 @@ inside a count (`10j`); alone it is "line start".
 | `3u` `3U` | undo / redo 3 steps |
 | `3.` | repeat the last change 3 times |
 
-Every other key ignores a count. `d`, `c`, `y` act on the selection, so the
+A digit in Normal mode is always a count (a binding on a digit has no
+effect). Every other key ignores a count. `d`, `c`, `y` act on the selection, so the
 count goes on the motion that makes it: `3xd`, `2wd`, `2wc`. `o`, `O`, `i`,
 `a` take no count.
 
@@ -204,7 +205,8 @@ kite.toml changes the token for a language name or a bare extension
 
 ## Ctrl-C and quitting
 
-Ctrl-C never quits. Quit with `:q` (refuses unsaved changes), `:q!`, `:qa`,
+Ctrl-C never quits. In the command line, a search, a picker or after `f`
+`t` `r` `m`, it cancels like Esc. Quit with `:q` (refuses unsaved changes), `:q!`, `:qa`,
 `:qa!`, `:wq` or `:x`. Kite asks the terminal for the kitty keyboard protocol,
 so Ctrl-C is a key in terminals that have it (kitty, Ghostty, WezTerm, foot,
 iTerm2, recent Alacritty). In a terminal without it the Sky runtime ends the
