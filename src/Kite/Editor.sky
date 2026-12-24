@@ -56,6 +56,7 @@ import Sky.Core.Set as Set exposing (Set)
 import Sky.Core.String as String
 import Sky.Core.Tuple as Tuple
 import Kite.Buffer as Buffer exposing (Buffer)
+import Kite.Comment as Comment
 import Kite.Config as Config exposing (Config)
 import Kite.Keymap as Keymap
 import Kite.Lsp.Edit as LspEdit exposing (LspPos, TextEdit)
@@ -65,6 +66,7 @@ import Kite.Motion as Motion exposing (FindKind(..))
 import Kite.Picker as Picker exposing (Picker)
 import Kite.Selection as S exposing (Pos, Sel, pos)
 import Kite.Tree as Tree exposing (Tree)
+import Kite.Width as Width
 
 -- ── Types ──────────────────────────────────────────────────────────
 type Mode
@@ -88,6 +90,7 @@ type Await
     | AwaitSurroundDelete
     | AwaitSurroundFrom
     | AwaitSurroundTo String
+    | AwaitComment
 
 type alias Snap =
     { buffer : Buffer
@@ -113,6 +116,7 @@ type alias Doc =
     , isNew : Bool
     , lang : String
     , lspKey : String
+    , binary : Bool
     }
 
 type alias Jump =
@@ -235,6 +239,7 @@ type Effect
 type Msg
     = KeyPress String
     | Pasted String
+    | OpenPath String
     | Resized Int Int
     | FileRead { path : String, line : Int, col : Int } (Result Error (Maybe String))
     | FileWritten { docId : Int, path : String, version : Int, quitAfter : Bool } (Result Error ())
@@ -255,6 +260,7 @@ type alias Model =
     , mode : Mode
     , extend : Bool
     , pending : List String
+    , count : Int
     , await : Await
     , prompt : String
     , message : String
@@ -326,6 +332,7 @@ newDoc id path buffer finalNewline isNew =
     , isNew = isNew
     , lang = ""
     , lspKey = ""
+    , binary = False
     }
 
 
@@ -343,7 +350,7 @@ init boot =
 
                            else
                                " (+" ++ String.fromInt (List.length rest)
-                                   ++ " more)")
+                                   ++ " more: :messages)")
 
                 [] ->
                     ""
@@ -354,6 +361,7 @@ init boot =
             , mode = Normal
             , extend = False
             , pending = []
+            , count = 0
             , await = NoAwait
             , prompt = ""
             , message = warn
@@ -482,18 +490,23 @@ textWidth m d =
     max 1 (m.cols - treeWidth m - gutterWidth m d)
 
 
-{-| The screen column of a code point column, with tabs expanded. -}
+{-| The screen column of a code point column, with tabs expanded and wide
+characters (CJK, emoji) two cells. -}
 displayCol : Int -> String -> Int -> Int
 displayCol tabWidth line col =
-    List.foldl
-        (\c w ->
-            if c == '\t' then
-                w + tabWidth - modBy tabWidth w
+    if not (String.contains "\t" line) && not (Width.hasWide line) then
+        min col (String.length line)
 
-            else
-                w + 1)
-        0
-        (List.take col (String.toList line))
+    else
+        List.foldl
+            (\c w ->
+                if c == '\t' then
+                    w + tabWidth - modBy tabWidth w
+
+                else
+                    w + Width.charWidth c)
+            0
+            (List.take col (String.toList line))
 
 
 -- ── Update ─────────────────────────────────────────────────────────
@@ -515,6 +528,9 @@ step msg m =
 
         Pasted text ->
             onPaste text m
+
+        OpenPath path ->
+            openTarget path m
 
         Resized rows cols ->
             plain { m | rows = max 3 rows, cols = max 10 cols }
@@ -660,6 +676,7 @@ handleKey k model =
     let
         starting =
             model.mode == Normal && List.isEmpty model.pending
+                && model.count == 0
                 && model.await == NoAwait
                 && not model.tree.focused
         m1 =
@@ -683,7 +700,8 @@ handleKey k model =
                 m1
         ( m3, effects ) = dispatchKey k m2
         settled =
-            m3.mode == Normal && List.isEmpty m3.pending && m3.await == NoAwait
+            m3.mode == Normal && List.isEmpty m3.pending && m3.count == 0
+                && m3.await == NoAwait
         changed =
             docStamp m3 /= m3.recordFrom
                 && Tuple.first (docStamp m3) == Tuple.first m3.recordFrom
@@ -762,8 +780,18 @@ normalKey k m =
             let
                 seq = Keymap.seqString (m.pending ++ [ k ])
             in
-                if k == "esc" && not (List.isEmpty m.pending) then
-                    plain { m | pending = [] }
+                if k == "esc" && (not (List.isEmpty m.pending) || m.count > 0) then
+                    plain { m | pending = [], count = 0 }
+
+                else if List.isEmpty m.pending && isCountDigit k m then
+                    plain
+                        { m
+                            | count =
+                                min
+                                    99999
+                                    (m.count * 10
+                                        + Maybe.withDefault 0 (String.toInt k))
+                        }
 
                 else
                     case Config.lookupNormal seq m.config of
@@ -771,7 +799,10 @@ normalKey k m =
                         Just action ->
                             let
                                 ( m2, effects ) =
-                                    runAction action { m | pending = [] }
+                                    runCounted
+                                        m.count
+                                        action
+                                        { m | pending = [], count = 0 }
                             in
                                 ( { m2
                                       | lastWasFind = isFindAction action
@@ -788,11 +819,11 @@ normalKey k m =
                                 plain
                                     (fail
                                         ("unbound key: " ++ seq)
-                                        { m | pending = [] })
+                                        { m | pending = [], count = 0 })
 
         aw ->
             let
-                m0 = { m | await = NoAwait }
+                m0 = { m | await = NoAwait, count = 0 }
             in
                 if k == "esc" then
                     plain m0
@@ -801,11 +832,11 @@ normalKey k m =
                     case Keymap.keyChar k of
 
                         Just ch ->
-                            awaitKey aw ch m0
+                            awaitKey aw ch m.count m0
 
                         Nothing ->
                             if k == "ret" && (aw == AwaitReplace) then
-                                awaitKey aw "\n" m0
+                                awaitKey aw "\n" 0 m0
 
                             else
                                 plain
@@ -832,9 +863,44 @@ selectingActions =
     ]
 
 
+{-| Actions that change the text: a binary buffer refuses them. -}
+editingActions : List String
+editingActions =
+    [ "delete"
+    , "change"
+    , "paste_after"
+    , "paste_before"
+    , "replace_char"
+    , "delete_to_line_end"
+    , "change_to_line_end"
+    , "join_lines"
+    , "toggle_case"
+    , "indent"
+    , "unindent"
+    , "repeat_change"
+    , "surround_add"
+    , "surround_delete"
+    , "surround_replace"
+    , "insert"
+    , "append"
+    , "insert_line_start"
+    , "append_line_end"
+    , "open_below"
+    , "open_above"
+    , "clipboard_paste"
+    , "toggle_comment"
+    , "comment"
+    , "rename_symbol"
+    , "code_action"
+    , "format"
+    ]
+
+
 selectionConsumers : List String
 selectionConsumers =
-    [ "delete"
+    [ "toggle_comment"
+    , "comment"
+    , "delete"
     , "change"
     , "replace_char"
     , "toggle_case"
@@ -856,6 +922,185 @@ isFindAction a =
         , "repeat_find_or_collapse"
         , "repeat_find_reverse"
         ]
+
+
+-- ── Counts ─────────────────────────────────────────────────────────
+{-| A digit starts or grows a count. `0` with no count is the `0` key. -}
+isCountDigit : String -> Model -> Bool
+isCountDigit k m =
+    case String.toInt k of
+
+        Just n ->
+            String.length k == 1 && (n > 0 || m.count > 0)
+
+        Nothing ->
+            False
+
+
+{-| Actions a count repeats. -}
+repeatedActions : List String
+repeatedActions =
+    [ "move_left"
+    , "move_right"
+    , "paragraph_next"
+    , "paragraph_prev"
+    , "half_page_down"
+    , "half_page_up"
+    , "page_down"
+    , "page_up"
+    , "search_next"
+    , "search_prev"
+    , "next_diagnostic"
+    , "prev_diagnostic"
+    , "buffer_next"
+    , "buffer_prev"
+    , "jump_back"
+    , "jump_forward"
+    , "select_line"
+    , "extend_line_up"
+    , "indent"
+    , "unindent"
+    , "undo"
+    , "redo"
+    , "repeat_change"
+    ]
+
+
+{-| Word motions: a count moves the head that many times and keeps the first
+anchor, so `2w` selects two words. -}
+wordMotions : List String
+wordMotions =
+    [ "word_next"
+    , "word_prev"
+    , "word_end"
+    , "long_word_next"
+    , "long_word_prev"
+    , "long_word_end"
+    , "repeat_find_or_collapse"
+    , "repeat_find_reverse"
+    ]
+
+
+{-| Actions that wait for a character and use the count on it. -}
+countedAwaits : List String
+countedAwaits =
+    [ "find_next_char", "till_next_char", "find_prev_char", "till_prev_char" ]
+
+
+{-| Run an action with a count (0 = no count). The actions that take a count
+are listed in docs/keys.md; any other action ignores it. -}
+runCounted : Int -> String -> Model -> ( Model, List Effect )
+runCounted n action m =
+    if n <= 0 then
+        runAction action m
+
+    else if action == "move_down" then
+        plain (moveVertical n m)
+
+    else if action == "move_up" then
+        plain (moveVertical (0 - n) m)
+
+    else if action == "goto_top" || action == "goto_bottom" then
+        plain (goToLine n 1 (pushJump m))
+
+    else if action == "join_lines" then
+        let
+            d = currentDoc m
+            a = (S.selFrom d.sel).line
+            b =
+                max
+                    (S.selTo d.sel).line
+                    (min (Buffer.lineCount d.buffer - 1) (a + max 1 (n - 1)))
+        in
+            runAction
+                action
+                (setDoc { d | sel = { anchor = pos a 0, head = pos b 0 } } m)
+
+    else if action == "paste_after" || action == "paste_before" then
+        runAction action { m | register = String.repeat n m.register }
+            |> Tuple.mapFirst (\m2 -> { m2 | register = m.register })
+
+    else if List.member action countedAwaits then
+        let
+            ( m2, effects ) = runAction action m
+        in
+            ( { m2 | count = n }, effects )
+
+    else if List.member action wordMotions then
+        let
+            ( m1, e1 ) = runAction action m
+            anchor = (currentDoc m1).sel.anchor
+            ( m2, e2 ) = repeatAction (n - 1) action m1
+            d2 = currentDoc m2
+        in
+            ( setDoc { d2 | sel = { anchor = anchor, head = d2.sel.head } } m2
+            , e1 ++ e2
+            )
+
+    else if List.member action repeatedActions then
+        repeatAction n action m
+
+    else
+        runAction action m
+
+
+repeatAction : Int -> String -> Model -> ( Model, List Effect )
+repeatAction n action m =
+    List.foldl
+        (\_ ( mm, es ) ->
+            let
+                ( mm2, e ) = runAction action mm
+            in
+                ( mm2, es ++ e ))
+        ( m, [] )
+        (List.range 1 n)
+
+
+{-| `3fx`: the third `x`; `2tx` stops before the second. -}
+findCounted : Int -> FindKind -> String -> Model -> Model
+findCounted n kind ch m =
+    let
+        d = currentDoc m
+        h0 = d.sel.head
+        hop =
+            case kind of
+
+                TillNext ->
+                    FindNext
+
+                TillPrev ->
+                    FindPrev
+
+                other ->
+                    other
+        go i p =
+            if i >= n then
+                Just p
+
+            else
+                let
+                    k =
+                        if i == n - 1 then
+                            kind
+
+                        else
+                            hop
+                in
+                    case Motion.findChar k ch d.buffer p of
+
+                        Just q ->
+                            go (i + 1) q
+
+                        Nothing ->
+                            Nothing
+    in
+        case go 0 h0 of
+
+            Just p ->
+                selectMotion { anchor = h0, head = p } m
+
+            Nothing ->
+                fail ("\"" ++ ch ++ "\" not found on the line") m
 
 
 -- ── Selection movement ─────────────────────────────────────────────
@@ -1054,6 +1299,9 @@ runAction : String -> Model -> ( Model, List Effect )
 runAction action m =
     if String.startsWith ":" action then
         execCommand (String.dropLeft 1 action) m
+
+    else if (currentDoc m).binary && List.member action editingActions then
+        plain (fail "binary file: read-only (:w still writes it unchanged)" m)
 
     else
         let
@@ -1324,6 +1572,16 @@ runAction action m =
                 "surround_add" ->
                     plain { m | await = AwaitSurroundAdd }
 
+                "toggle_comment" ->
+                    plain (toggleComment m)
+
+                "comment" ->
+                    if S.isCollapsed d.sel then
+                        plain { m | await = AwaitComment }
+
+                    else
+                        plain (toggleComment m)
+
                 "surround_delete" ->
                     plain { m | await = AwaitSurroundDelete }
 
@@ -1548,8 +1806,8 @@ doFind kind ch m =
                 fail ("\"" ++ ch ++ "\" not found on the line") m
 
 
-awaitKey : Await -> String -> Model -> ( Model, List Effect )
-awaitKey aw ch m =
+awaitKey : Await -> String -> Int -> Model -> ( Model, List Effect )
+awaitKey aw ch n m =
     let
         d = currentDoc m
     in
@@ -1557,9 +1815,24 @@ awaitKey aw ch m =
 
             AwaitFind kind ->
                 let
-                    m2 = doFind kind ch { m | lastFind = Just ( kind, ch ) }
+                    m2 =
+                        findCounted
+                            (max 1 n)
+                            kind
+                            ch
+                            { m | lastFind = Just ( kind, ch ) }
                 in
                     plain { m2 | lastWasFind = True }
+
+            AwaitComment ->
+                if ch == "c" then
+                    plain (toggleComment m)
+
+                else
+                    plain
+                        (fail
+                            "gc: press c for the line (gcc), or select first then gc"
+                            m)
 
             AwaitReplace ->
                 plain (replaceChars ch m)
@@ -1856,6 +2129,51 @@ joinLines m =
                         (S.single (pos a col))
                         d)
                     m
+
+
+{-| Toggle the line comment of every line the selection touches (the
+cursor line when it is collapsed). The token comes from the file name and
+`[languages.<name>] comment` in kite.toml. -}
+toggleComment : Model -> Model
+toggleComment m =
+    let
+        d = currentDoc m
+        buf = d.buffer
+        from = S.selFrom d.sel
+        to = S.selTo d.sel
+        a = from.line
+        b = to.line
+        token = Comment.tokenFor m.config.comments d.path
+        old = Buffer.slice a (b + 1) buf
+        new = Comment.toggle token old
+        b2 = Buffer.replaceLines a (b + 1) new buf
+        lineAt xs p =
+            Maybe.withDefault "" (List.head (List.drop (p.line - a) xs))
+        moved p =
+            if p.col == 0 then
+                pos p.line 0
+
+            else
+                pos
+                    p.line
+                    (max
+                        0
+                        (p.col + String.length (lineAt new p)
+                            - String.length (lineAt old p)))
+        sel =
+            if S.isCollapsed d.sel then
+                S.single (S.clampNormal b2 (moved d.sel.head))
+
+            else
+                { anchor = S.clampPos b2 (moved d.sel.anchor)
+                , head = S.clampPos b2 (moved d.sel.head)
+                }
+    in
+        if old == new then
+            m
+
+        else
+            setDoc (change b2 sel d) m
 
 
 toggleCase : Model -> Model
@@ -2409,6 +2727,13 @@ onPaste : String -> Model -> ( Model, List Effect )
 onPaste text m =
     case m.mode of
 
+        Normal ->
+            if (currentDoc m).binary then
+                plain (fail "binary file: read-only" m)
+
+            else
+                plain (pasteText True text m)
+
         Insert ->
             let
                 d = currentDoc m
@@ -2434,9 +2759,6 @@ onPaste text m =
 
                 Nothing ->
                     plain m
-
-        Normal ->
-            plain (pasteText True text m)
 
 
 -- ── Prompt (: / ? and grep) ────────────────────────────────────────
@@ -2601,6 +2923,109 @@ splitArgs text =
         go (String.toList text) Nothing Nothing []
 
 
+{-| The one path of `:e` `:w` `:wq` `:o`. A path with spaces is quoted
+(`"my file.txt"` or `'my file.txt'`) or has each space escaped
+(`my\ file.txt`). More than one word is refused, as Vim does, so an unquoted
+`:w new name.txt` never writes `new`. -}
+splitPath : String -> Result String String
+splitPath text =
+    let
+        go cs cur inQuote acc =
+            case cs of
+
+                [] ->
+                    case inQuote of
+
+                        Just q ->
+                            Err
+                                ("unclosed " ++ String.fromChar q
+                                    ++ " in the path")
+
+                        Nothing ->
+                            Ok (List.reverse (flush cur acc))
+
+                c :: rest ->
+                    case inQuote of
+
+                        Just q ->
+                            if c == q then
+                                go
+                                    rest
+                                    (Just (Maybe.withDefault "" cur))
+                                    Nothing
+                                    acc
+
+                            else if c == '\\' && q == '"' then
+                                case rest of
+
+                                    n :: more ->
+                                        go more (add cur n) inQuote acc
+
+                                    [] ->
+                                        go rest (add cur c) inQuote acc
+
+                            else
+                                go rest (add cur c) inQuote acc
+
+                        Nothing ->
+                            if c == ' ' || c == '\t' then
+                                go rest Nothing Nothing (flush cur acc)
+
+                            else if c == '\\' then
+                                case rest of
+
+                                    n :: more ->
+                                        go more (add cur n) Nothing acc
+
+                                    [] ->
+                                        go rest (add cur c) Nothing acc
+
+                            else if c == '"' || c == '\'' then
+                                go
+                                    rest
+                                    (Just (Maybe.withDefault "" cur))
+                                    (Just c)
+                                    acc
+
+                            else
+                                go rest (add cur c) Nothing acc
+        add cur c = Just (Maybe.withDefault "" cur ++ String.fromChar c)
+        flush cur acc =
+            case cur of
+
+                Just w ->
+                    w :: acc
+
+                Nothing ->
+                    acc
+    in
+        case go (String.toList text) Nothing Nothing [] of
+
+            Ok [] ->
+                Ok ""
+
+            Ok [ one ] ->
+                Ok one
+
+            Ok _ ->
+                Err
+                    "too many file names: quote a path with spaces (\"my file.txt\") or escape each space (my\\ file.txt)"
+
+            Err e ->
+                Err e
+
+
+withPath : String -> (String -> ( Model, List Effect )) -> Model -> ( Model, List Effect )
+withPath text f m =
+    case splitPath text of
+
+        Ok p ->
+            f p
+
+        Err e ->
+            plain (fail e m)
+
+
 execCommand : String -> Model -> ( Model, List Effect )
 execCommand input m =
     let
@@ -2631,13 +3056,31 @@ builtinCommand name args restText m =
     case name of
 
         "w" ->
-            save (Maybe.withDefault "" (List.head args)) False m
+            withPath restText (\p -> save p False m) m
 
         "write" ->
-            save (Maybe.withDefault "" (List.head args)) False m
+            withPath restText (\p -> save p False m) m
 
         "wq" ->
-            save (Maybe.withDefault "" (List.head args)) True m
+            withPath restText (\p -> save p True m) m
+
+        "qa" ->
+            quit False m
+
+        "qall" ->
+            quit False m
+
+        "qa!" ->
+            quit True m
+
+        "qall!" ->
+            quit True m
+
+        "messages" ->
+            plain (messagesPicker m)
+
+        "config-warnings" ->
+            plain (messagesPicker m)
 
         "x" ->
             if isDirty (currentDoc m) then
@@ -2659,13 +3102,13 @@ builtinCommand name args restText m =
             quit True m
 
         "e" ->
-            openCommand args m
+            withPath restText (\p -> openCommand p m) m
 
         "edit" ->
-            openCommand args m
+            withPath restText (\p -> openCommand p m) m
 
         "o" ->
-            openCommand args m
+            withPath restText (\p -> openCommand p m) m
 
         "bn" ->
             plain (cycleBuffer 1 m)
@@ -2918,15 +3361,13 @@ openEffect t =
     ReadFile t
 
 
-openCommand : List String -> Model -> ( Model, List Effect )
-openCommand args m =
-    case args of
+openCommand : String -> Model -> ( Model, List Effect )
+openCommand target m =
+    if target == "" then
+        plain (fail ":e <path>[:line]" m)
 
-        target :: _ ->
-            openTarget target m
-
-        [] ->
-            plain (fail ":e <path>[:line]" m)
+    else
+        openTarget target m
 
 
 openTarget : String -> Model -> ( Model, List Effect )
@@ -2973,12 +3414,17 @@ onFileRead t result m =
                             case contents of
 
                                 Just text ->
-                                    newDoc
-                                        id
-                                        t.path
-                                        (Buffer.fromText text)
-                                        (text == "" || String.endsWith "\n" text)
-                                        False
+                                    let
+                                        fresh =
+                                            newDoc
+                                                id
+                                                t.path
+                                                (Buffer.fromText text)
+                                                (text == ""
+                                                    || String.endsWith "\n" text)
+                                                False
+                                    in
+                                        { fresh | binary = isBinary text }
 
                                 Nothing ->
                                     newDoc
@@ -3011,7 +3457,13 @@ onFileRead t result m =
                             case contents of
 
                                 Just _ ->
-                                    t.path ++ " ("
+                                    (if doc.binary then
+                                        "binary file, read-only: "
+
+                                    else
+                                        "")
+                                        ++ t.path
+                                        ++ " ("
                                         ++ String.fromInt
                                                (Buffer.lineCount doc.buffer)
                                         ++ " lines)"
@@ -3019,7 +3471,10 @@ onFileRead t result m =
                                 Nothing ->
                                     t.path ++ " [new file]"
                         m4 =
-                            if m.isError then
+                            if doc.binary then
+                                fail note m3
+
+                            else if m.isError then
                                 m3
 
                             else
@@ -3032,6 +3487,12 @@ onFileRead t result m =
                         (fail
                             ("cannot open " ++ t.path ++ ": " ++ Error.toString e)
                             m)
+
+
+{-| A file with a NUL byte in its first 8 KB is binary (as git decides). -}
+isBinary : String -> Bool
+isBinary text =
+    String.contains "\u{0000}" (String.left 8192 text)
 
 
 cycleBuffer : Int -> Model -> Model
@@ -3363,7 +3824,10 @@ replaceTarget name target text m =
     case List.filter (\d -> d.id == target.docId) m.docs of
 
         d :: _ ->
-            if d.version /= target.version then
+            if d.binary then
+                fail (name ++ ": binary file: read-only") m
+
+            else if d.version /= target.version then
                 fail
                     (name ++ ": the buffer changed while it ran; result dropped")
                     m
@@ -3530,9 +3994,9 @@ helpPicker m =
                     })
                 [ ( "w [path]", "write" )
                 , ( "wq / :x", "write and quit" )
-                , ( "q / :q!"
-                  , "quit (refuses with unsaved changes) / quit anyway"
-                  )
+                , ( "q / :qa", "quit (refuses with unsaved changes)" )
+                , ( "q! / :qa!", "quit, dropping changes" )
+                , ( "messages", "every kite.toml warning" )
                 , ( "e path[:l]", "open a file" )
                 , ( "bn / :bp", "next / previous buffer" )
                 , ( "bc / :bc!", "close the buffer" )
@@ -3555,6 +4019,21 @@ helpPicker m =
                 (Dict.toList m.config.commands)
     in
         openPicker "keys and commands" (keys ++ builtins ++ user) m
+
+
+{-| Every kite.toml warning (start-up shows only the first). -}
+messagesPicker : Model -> Model
+messagesPicker m =
+    case m.config.warnings of
+
+        [] ->
+            say "no kite.toml warnings" m
+
+        ws ->
+            openPicker
+                ("kite.toml warnings (" ++ String.fromInt (List.length ws) ++ ")")
+                (List.map (\w -> { label = w, action = Picker.NoAction }) ws)
+                m
 
 
 pickerKey : String -> Model -> ( Model, List Effect )
@@ -4691,7 +5170,17 @@ onResponse key req result m =
                             plain (fail ("lsp: " ++ firstLine e) m)
 
                 Ok v ->
-                    onResult key req v m
+                    onResult key req v (clearProgress m)
+
+
+{-| A reply ends the "definition…" style message its request showed. -}
+clearProgress : Model -> Model
+clearProgress m =
+    if String.endsWith "…" m.message && not m.isError then
+        { m | message = "" }
+
+    else
+        m
 
 
 onResult : String -> LspReq -> Encode.Value -> Model -> ( Model, List Effect )

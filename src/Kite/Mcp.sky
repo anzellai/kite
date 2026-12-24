@@ -529,22 +529,21 @@ handleRequest id req model =
                         (Decode.decodeValue
                             (Decode.field "arguments" Decode.value)
                             params)
-                result <- Task.toResult (callTool name args model)
             in
-                case result of
+                if not (List.member name toolNames) then
+                    Task.succeed
+                        ( Just
+                              (errorResponse
+                                  id
+                                  (-32602)
+                                  ("unknown tool: " ++ name ++ " (tools: "
+                                      ++ String.join ", " toolNames
+                                      ++ ")"))
+                        , model
+                        )
 
-                    Ok ( outcome, next ) ->
-                        Task.succeed
-                            ( Just (response id (toolResult outcome)), next )
-
-                    Err e ->
-                        Task.succeed
-                            ( Just
-                                  (response
-                                      id
-                                      (toolResult (ToolError (Error.toString e))))
-                            , model
-                            )
+                else
+                    callToolAnswer id name args model
 
         other ->
             Task.succeed
@@ -552,6 +551,26 @@ handleRequest id req model =
                       (errorResponse id (-32601) ("method not found: " ++ other))
                 , model
                 )
+
+
+callToolAnswer : Encode.Value -> String -> Encode.Value -> Session -> Task Error ( Maybe String, Session )
+callToolAnswer id name args model =
+    let
+        result <- Task.toResult (callTool name args model)
+    in
+        case result of
+
+            Ok ( outcome, next ) ->
+                Task.succeed ( Just (response id (toolResult outcome)), next )
+
+            Err e ->
+                Task.succeed
+                    ( Just
+                          (response
+                              id
+                              (toolResult (ToolError (Error.toString e))))
+                    , model
+                    )
 
 type Outcome
     = ToolOk Encode.Value
@@ -624,6 +643,20 @@ tool name description input =
         ]
 
 
+toolNames : List String
+toolNames =
+    [ "open"
+    , "keys"
+    , "type"
+    , "state"
+    , "buffer"
+    , "screen"
+    , "command"
+    , "close"
+    , "diagnostics"
+    ]
+
+
 tools : List Encode.Value
 tools =
     [ tool
@@ -645,7 +678,7 @@ tools =
               [ "keys" ])
     , tool
           "type"
-          "Type text as in Insert mode (a newline is Enter). From Normal mode it inserts before the cursor and goes back to Normal mode. Returns the state."
+          "Insert text exactly as given: a newline is a line break with no auto-indent, a tab is a tab. From Normal mode it inserts before the selection and goes back to Normal mode. Returns the state."
           (schema [ ( "text", "string", "text to insert" ) ] [ "text" ])
     , tool
           "state"
@@ -755,8 +788,20 @@ callTool name args s0 =
                 case argString "path" args of
 
                     Just p ->
+                        -- The path goes to the core as given, never through
+                        -- the : command line, so spaces and quotes are safe.
                         let
-                            opened <- runCommand ("e " ++ p) s
+                            ready <-
+                                applyMsgs
+                                    (List.map
+                                        E.KeyPress
+                                        (if s.model.mode == Normal then
+                                            []
+
+                                        else
+                                            [ "esc" ]))
+                                    s
+                            opened <- applyMsgs [ E.OpenPath p ] ready
                             settled <- settle opened
                         in
                             withState settled
@@ -784,21 +829,23 @@ callTool name args s0 =
                 case argString "text" args of
 
                     Just t ->
+                        -- The text goes in exactly as given: a newline and a
+                        -- tab are inserted as they are (no auto-indent, no
+                        -- spaces for the tab); other characters are typed, so
+                        -- completion and signature help still open.
                         let
-                            keys = List.map typedKey (String.toList t)
-                            wrapped =
+                            typed = List.map typedMsg (String.toList t)
+                            msgs =
                                 if m.mode == Insert then
-                                    keys
+                                    typed
 
                                 else
-                                    [ "i" ] ++ keys ++ [ "esc" ]
+                                    [ E.KeyPress "i" ] ++ typed
+                                        ++ [ E.KeyPress "esc" ]
                         in
                             if m.mode == Insert || m.mode == Normal then
                                 let
-                                    next <-
-                                        applyMsgs
-                                            (List.map E.KeyPress wrapped)
-                                            s
+                                    next <- applyMsgs msgs s
                                     settled <- settle next
                                 in
                                     withState settled
@@ -819,41 +866,21 @@ callTool name args s0 =
             "diagnostics" ->
                 let
                     d = E.currentDoc m
-                    path = Maybe.withDefault d.path (argString "path" args)
-                    wait = Maybe.withDefault 0 (argInt "wait" args)
-                    min = Maybe.withDefault 0 (argInt "min" args)
-                    now <- Time.now ()
-                    s2 <-
-                        if wait > 0 then
-                            waitDiagnostics path min (now + wait) s
-
-                        else
-                            Task.succeed s
-                    list =
-                        if argBool "all" args then
-                            List.concatMap
-                                identity
-                                (Dict.values s2.model.diagnostics)
-
-                        else
-                            E.diagnosticsFor path s2.model
+                    asked = argString "path" args
+                    path =
+                        Maybe.withDefault d.path (Maybe.map stripDot asked)
+                    isOpen = List.any (\x -> x.path == path) m.docs
                 in
-                    Task.succeed
-                        ( ToolOk
-                              (Encode.object
-                                  [ ( "file", Encode.string path )
-                                  , ( "fresh"
-                                    , Encode.bool
-                                          (E.diagnosticsFresh path s2.model)
-                                    )
-                                  , ( "count", Encode.int (List.length list) )
-                                  , ( "diagnostics", Encode.list diagJson list )
-                                  , ( "lsp"
-                                    , Encode.string (E.lspStatusText s2.model)
-                                    )
-                                  ])
-                        , s2
-                        )
+                    if asked /= Nothing && not isOpen && not (argBool "all" args) then
+                        Task.succeed
+                            ( ToolError
+                                  (path
+                                      ++ " is not open: call open with it first, then diagnostics")
+                            , s
+                            )
+
+                    else
+                        diagnosticsTool path args s
 
             "buffer" ->
                 let
@@ -963,6 +990,66 @@ callTool name args s0 =
 
             other ->
                 Task.succeed ( ToolError ("unknown tool: " ++ other), s )
+
+
+diagnosticsTool : String -> Encode.Value -> Session -> Task Error ( Outcome, Session )
+diagnosticsTool path args s =
+    let
+        wait = Maybe.withDefault 0 (argInt "wait" args)
+        min = Maybe.withDefault 0 (argInt "min" args)
+        now <- Time.now ()
+        s2 <-
+            if wait > 0 then
+                waitDiagnostics path min (now + wait) s
+
+            else
+                Task.succeed s
+        list =
+            if argBool "all" args then
+                List.concatMap identity (Dict.values s2.model.diagnostics)
+
+            else
+                E.diagnosticsFor path s2.model
+    in
+        Task.succeed
+            ( ToolOk
+                  (Encode.object
+                      [ ( "file", Encode.string path )
+                      , ( "fresh"
+                        , Encode.bool (E.diagnosticsFresh path s2.model)
+                        )
+                      , ( "count", Encode.int (List.length list) )
+                      , ( "diagnostics", Encode.list diagJson list )
+                      , ( "lsp", Encode.string (E.lspStatusText s2.model) )
+                      ])
+            , s2
+            )
+
+
+stripDot : String -> String
+stripDot p =
+    if String.startsWith "./" p then
+        stripDot (String.dropLeft 2 p)
+
+    else
+        p
+
+
+typedMsg : Char -> E.Msg
+typedMsg c =
+    case c of
+
+        '\n' ->
+            E.Pasted "\n"
+
+        '\t' ->
+            E.Pasted "\t"
+
+        '\r' ->
+            E.Pasted "\r"
+
+        _ ->
+            E.KeyPress (typedKey c)
 
 
 typedKey : Char -> String
@@ -1109,6 +1196,8 @@ stateJson m =
               )
             , ( "extend", Encode.bool m.extend )
             , ( "pending", Encode.string (String.join " " m.pending) )
+            , ( "count", Encode.int m.count )
+            , ( "warnings", Encode.list Encode.string m.config.warnings )
             , ( "message", Encode.string m.message )
             , ( "error", Encode.bool m.isError )
             , ( "prompt", Encode.string m.prompt )

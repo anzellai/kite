@@ -18,6 +18,7 @@ import Kite.Buffer as Buffer
 import Kite.Config as Config exposing (Theme)
 import Kite.Editor as E exposing (Mode(..), Model, PromptKind(..))
 import Kite.Picker as Picker
+import Kite.Width as Width
 import Kite.Selection as S exposing (Pos, pos)
 import Kite.Tree as Tree
 
@@ -118,7 +119,32 @@ group cells =
 
 spanWidth : List Span -> Int
 spanWidth spans =
-    List.foldl (\s n -> n + String.length s.text) 0 spans
+    List.foldl (\s n -> n + Width.strWidth s.text) 0 spans
+
+
+{-| The cells `lo` up to (not including) `hi` of a text with wide characters.
+A wide character cut in two shows as spaces, so a row never grows. -}
+cellSlice : Int -> Int -> String -> String
+cellSlice lo hi t =
+    let
+        step c ( x, acc ) =
+            let
+                w = Width.charWidth c
+                end = x + w
+                piece =
+                    if x >= lo && end <= hi then
+                        String.fromChar c
+
+                    else if end > lo && x < hi then
+                        String.repeat (min end hi - max x lo) " "
+
+                    else
+                        ""
+            in
+                ( end, piece :: acc )
+        ( _, parts ) = List.foldl step ( 0, [] ) (String.toList t)
+    in
+        String.concat (List.reverse parts)
 
 
 {-| Make a row exactly `w` cells: cut, or pad with `pad`. -}
@@ -147,7 +173,13 @@ cutSpans a b spans =
 
                 s :: rest ->
                     let
-                        len = String.length s.text
+                        wide = Width.hasWide s.text
+                        len =
+                            if wide then
+                                Width.strWidth s.text
+
+                            else
+                                String.length s.text
                         end = start + len
                         lo = max a start
                         hi = min b end
@@ -161,10 +193,17 @@ cutSpans a b spans =
                                 end
                                 ({ s
                                     | text =
-                                        String.slice
-                                            (lo - start)
-                                            (hi - start)
-                                            s.text
+                                        if wide then
+                                            cellSlice
+                                                (lo - start)
+                                                (hi - start)
+                                                s.text
+
+                                        else
+                                            String.slice
+                                                (lo - start)
+                                                (hi - start)
+                                                s.text
                                 }
                                     :: acc)
 
@@ -252,7 +291,7 @@ frame m =
             case m.mode of
 
                 Prompt _ ->
-                    ( m.rows - 1, min (m.cols - 1) (String.length promptText) )
+                    ( m.rows - 1, min (m.cols - 1) (Width.strWidth promptText) )
 
                 Picking ->
                     case m.picker of
@@ -261,7 +300,7 @@ frame m =
                             ( 1
                             , min
                                   (m.cols - 1)
-                                  (pickerX m + 3 + String.length p.filter)
+                                  (pickerX m + 3 + Width.strWidth p.filter)
                             )
 
                         Nothing ->
@@ -406,7 +445,7 @@ controlChars =
 per character. -}
 lineSpans : Int -> Int -> Int -> Pos -> Pos -> Int -> String -> List Span
 lineSpans tabW width left from to l line =
-    if String.contains "\t" line then
+    if String.contains "\t" line || Width.hasWide line then
         lineSpansSlow tabW width left from to l line
 
     else
@@ -485,7 +524,7 @@ lineSpansSlow tabW width left from to l line =
                     else
                         safeChar c
             in
-                ( col + 1, x + String.length cell, ( st, cell ) :: acc )
+                ( col + 1, x + Width.strWidth cell, ( st, cell ) :: acc )
         ( _, _, cellsRev ) = List.foldl step ( 0, 0, [] ) chars
         newlineCell =
             if inSel len then
@@ -557,7 +596,7 @@ lineSpansDiag tabW width left from to l ds line =
                         safeChar c
             in
                 ( col + 1
-                , x + String.length cell
+                , x + Width.strWidth cell
                 , ( styleAt col, cell ) :: acc
                 )
         ( _, _, cellsRev ) = List.foldl step ( 0, 0, [] ) chars
@@ -883,7 +922,19 @@ statusLine m =
             else
                 ""
         h = d.sel.head
-        pending = String.join " " m.pending ++ awaitLabel m
+        pending =
+            (if m.count > 0 then
+                String.fromInt m.count
+                    ++ (if List.isEmpty m.pending then
+                           ""
+
+                       else
+                           " ")
+
+            else
+                "")
+                ++ String.join " " m.pending
+                ++ awaitLabel m
         diags = E.diagnosticsFor d.path m
         countOf sev =
             List.length (List.filter (\x -> x.severity == sev) diags)
@@ -923,7 +974,7 @@ statusLine m =
                 ++ " "
         leftText = " " ++ name ++ dirty ++ newMark
         gap =
-            m.cols - String.length label - String.length leftText
+            m.cols - String.length label - Width.strWidth leftText
                 - String.length right
     in
         fit
@@ -967,6 +1018,9 @@ awaitLabel m =
 
         E.AwaitSurroundTo f ->
             " mr " ++ f ++ " (to)"
+
+        E.AwaitComment ->
+            " gc (c for the line)"
 
 
 promptLine : Model -> String

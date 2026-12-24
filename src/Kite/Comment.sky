@@ -1,0 +1,283 @@
+module Kite.Comment exposing (Token(..), languageOf, parseToken, toggle, tokenFor)
+
+{-| Line comments: the token of each language and the toggle.
+
+The token comes from the file name: a table of languages by extension (and a
+few file names). `[languages.<name>] comment = "..."` in kite.toml overrides
+it, where `<name>` is a language name from the table or a bare extension
+(`[languages.ini]`). One word is a line token (`"#"`); two words are a pair
+written round each line (`"<!-- -->"`). -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Dict as Dict exposing (Dict)
+import Sky.Core.List as List
+import Sky.Core.String as String
+
+type Token
+    = Line String
+    | Pair String String
+
+
+{-| A token from its kite.toml text: one word or two. -}
+parseToken : String -> Maybe Token
+parseToken text =
+    case String.words (String.trim text) of
+
+        [ a ] ->
+            Just (Line a)
+
+        [ a, b ] ->
+            Just (Pair a b)
+
+        _ ->
+            Nothing
+
+type alias Entry =
+    { name : String
+    , extensions : List String
+    , fileNames : List String
+    , token : Token
+    }
+
+
+entry : String -> List String -> Token -> Entry
+entry name extensions token =
+    { name = name, extensions = extensions, fileNames = [], token = token }
+
+
+table : List Entry
+table =
+    [ entry "go" [ "go" ] (Line "//")
+    , entry "rust" [ "rs" ] (Line "//")
+    , entry "c" [ "c", "h" ] (Line "//")
+    , entry "cpp" [ "cc", "cpp", "cxx", "hpp", "hh", "hxx" ] (Line "//")
+    , entry "typescript" [ "ts", "mts", "cts" ] (Line "//")
+    , entry "tsx" [ "tsx" ] (Line "//")
+    , entry "javascript" [ "js", "mjs", "cjs" ] (Line "//")
+    , entry "jsx" [ "jsx" ] (Line "//")
+    , entry "java" [ "java" ] (Line "//")
+    , entry "kotlin" [ "kt", "kts" ] (Line "//")
+    , entry "swift" [ "swift" ] (Line "//")
+    , entry "zig" [ "zig" ] (Line "//")
+    , entry "dart" [ "dart" ] (Line "//")
+    , entry "scala" [ "scala" ] (Line "//")
+    , entry "csharp" [ "cs" ] (Line "//")
+    , entry "proto" [ "proto" ] (Line "//")
+    , entry "jsonc" [ "jsonc" ] (Line "//")
+    , entry "python" [ "py", "pyi" ] (Line "#")
+    , { name = "bash"
+      , extensions = [ "sh", "bash", "zsh" ]
+      , fileNames = [ ".bashrc", ".bash_profile", ".profile", ".zshrc" ]
+      , token = Line "#"
+      }
+    , entry "ruby" [ "rb" ] (Line "#")
+    , entry "perl" [ "pl", "pm" ] (Line "#")
+    , entry "yaml" [ "yaml", "yml" ] (Line "#")
+    , entry "toml" [ "toml" ] (Line "#")
+    , entry "nix" [ "nix" ] (Line "#")
+    , entry "r" [ "r" ] (Line "#")
+    , entry "elixir" [ "ex", "exs" ] (Line "#")
+    , entry "conf" [ "conf", "cfg", "ini" ] (Line "#")
+    , { name = "make"
+      , extensions = [ "mk" ]
+      , fileNames = [ "Makefile", "makefile", "GNUmakefile" ]
+      , token = Line "#"
+      }
+    , { name = "docker"
+      , extensions = [ "dockerfile" ]
+      , fileNames = [ "Dockerfile" ]
+      , token = Line "#"
+      }
+    , { name = "gitignore"
+      , extensions = [ "gitignore" ]
+      , fileNames = [ ".gitignore", ".gitattributes" ]
+      , token = Line "#"
+      }
+    , entry "sky" [ "sky", "skyi" ] (Line "--")
+    , entry "elm" [ "elm" ] (Line "--")
+    , entry "haskell" [ "hs" ] (Line "--")
+    , entry "lua" [ "lua" ] (Line "--")
+    , entry "sql" [ "sql" ] (Line "--")
+    , entry "ada" [ "adb", "ads" ] (Line "--")
+    , entry "lisp" [ "lisp", "el", "scm", "rkt" ] (Line ";")
+    , entry "clojure" [ "clj", "cljs", "cljc", "edn" ] (Line ";;")
+    , entry "asm" [ "asm", "s" ] (Line ";")
+    , entry "tex" [ "tex", "sty", "cls" ] (Line "%")
+    , entry "erlang" [ "erl", "hrl" ] (Line "%")
+    , entry "matlab" [ "m" ] (Line "%")
+    , entry "vim" [ "vim" ] (Line "\"")
+    , entry "html" [ "html", "htm", "xml", "svg", "vue" ] (Pair "<!--" "-->")
+    , entry "markdown" [ "md", "markdown" ] (Pair "<!--" "-->")
+    , entry "css" [ "css", "scss", "less" ] (Pair "/*" "*/")
+    ]
+
+
+baseName : String -> String
+baseName path =
+    Maybe.withDefault path (List.head (List.reverse (String.split "/" path)))
+
+
+extensionOf : String -> String
+extensionOf path =
+    case List.reverse (String.split "." (baseName path)) of
+
+        ext :: _ :: _ ->
+            String.toLower ext
+
+        _ ->
+            ""
+
+
+findEntry : String -> Maybe Entry
+findEntry path =
+    let
+        b = baseName path
+        ext = extensionOf path
+    in
+        List.head
+            (List.filter
+                (\e ->
+                    List.member b e.fileNames
+                        || (ext /= "" && List.member ext e.extensions))
+                table)
+
+
+{-| The table's language name of a file, or "" when it has none. -}
+languageOf : String -> String
+languageOf path =
+    Maybe.withDefault "" (Maybe.map .name (findEntry path))
+
+
+{-| The comment token of a file: the kite.toml override (by language name,
+then by extension), else the table, else `#`. -}
+tokenFor : Dict String String -> String -> Token
+tokenFor overrides path =
+    let
+        found = findEntry path
+        byName =
+            Maybe.andThen
+                (\e -> Maybe.andThen parseToken (Dict.get e.name overrides))
+                found
+        byExt =
+            Maybe.andThen parseToken (Dict.get (extensionOf path) overrides)
+    in
+        case byName of
+
+            Just t ->
+                t
+
+            Nothing ->
+                case byExt of
+
+                    Just t ->
+                        t
+
+                    Nothing ->
+                        Maybe.withDefault (Line "#") (Maybe.map .token found)
+
+
+indentOf : String -> String
+indentOf s =
+    String.left (String.length s - String.length (String.trimStart s)) s
+
+
+isCommented : Token -> String -> Bool
+isCommented token line =
+    let
+        body = String.trimStart line
+    in
+        case token of
+
+            Line t ->
+                String.startsWith t body
+
+            Pair a b ->
+                String.startsWith a body
+                    && String.endsWith b (String.trimEnd body)
+
+
+uncomment : Token -> String -> String
+uncomment token line =
+    let
+        indent = indentOf line
+        body = String.trimStart line
+        dropOneSpace s =
+            if String.startsWith " " s then
+                String.dropLeft 1 s
+
+            else
+                s
+    in
+        case token of
+
+            Line t ->
+                indent ++ dropOneSpace (String.dropLeft (String.length t) body)
+
+            Pair a b ->
+                let
+                    inner0 =
+                        String.dropLeft (String.length a) (String.trimEnd body)
+                    inner1 = String.dropRight (String.length b) inner0
+                    inner2 =
+                        if String.endsWith " " inner1 then
+                            String.dropRight 1 inner1
+
+                        else
+                            inner1
+                in
+                    indent ++ dropOneSpace inner2
+
+
+{-| Comment the line at column `col` (the smallest indent of the lines). -}
+commentAt : Token -> Int -> String -> String
+commentAt token col line =
+    let
+        head = String.left col line
+        rest = String.dropLeft col line
+    in
+        case token of
+
+            Line t ->
+                head ++ t ++ " " ++ rest
+
+            Pair a b ->
+                head ++ a ++ " " ++ rest ++ " " ++ b
+
+
+{-| Toggle the comment of some lines. When every non-blank line is commented,
+the comment comes off each; else each non-blank line gets one, at the
+smallest indent, so the block stays aligned. Blank lines stay as they are. -}
+toggle : Token -> List String -> List String
+toggle token lines =
+    let
+        nonBlank = List.filter (\l -> String.trim l /= "") lines
+        allCommented =
+            not (List.isEmpty nonBlank) && List.all (isCommented token) nonBlank
+        col =
+            case List.map (\l -> String.length (indentOf l)) nonBlank of
+
+                first :: rest ->
+                    List.foldl min first rest
+
+                [] ->
+                    0
+    in
+        if allCommented then
+            List.map
+                (\l ->
+                    if String.trim l == "" then
+                        l
+
+                    else
+                        uncomment token l)
+                lines
+
+        else
+            List.map
+                (\l ->
+                    if String.trim l == "" then
+                        l
+
+                    else
+                        commentAt token col l)
+                lines

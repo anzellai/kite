@@ -6,6 +6,7 @@ module Main exposing (main)
 import Sky.Core.Prelude exposing (..)
 import Sky.Core.Dict as Dict exposing (Dict)
 import Sky.Core.Error as Error
+import Sky.Core.File as File
 import Sky.Core.Io as Io
 import Sky.Core.List as List
 import Sky.Core.Process as Process exposing (Process)
@@ -17,6 +18,8 @@ import Sky.Core.Time as Time
 import Std.App as App
 import Std.Cmd as Cmd
 import Std.Sub as Sub
+import Std.Sync as Sync exposing (Ref)
+import Kite.Buffer as Buffer
 import Kite.Boot as Boot
 import Kite.Editor as E
 import Kite.Effects as Effects
@@ -51,6 +54,9 @@ still arriving, and the messages waiting to be written. Writes to one server
 go one at a time, in order. -}
 type alias Model =
     { editor : Maybe E.Model
+    , screen : String
+    , stash : Ref (Maybe E.Model)
+    , stamp : List ( Int, Int, Int )
     , bootError : String
     , watchSize : Bool
     , procs : Dict String Process
@@ -60,9 +66,12 @@ type alias Model =
     }
 
 
-init : () -> ( Model, Cmd Msg )
-init _ =
+init : Ref (Maybe E.Model) -> () -> ( Model, Cmd Msg )
+init stash _ =
     ( { editor = Nothing
+      , screen = "kite: loading…"
+      , stash = stash
+      , stamp = []
       , bootError = ""
       , watchSize = System.getenvOr "KITE_SIZE" "" == ""
       , procs = Dict.empty
@@ -70,8 +79,24 @@ init _ =
       , outq = Dict.empty
       , writing = Set.empty
       }
-    , Cmd.perform (System.args () |> Task.andThen (Boot.load True)) Booted
+    , Cmd.batch
+          [ -- The kitty keyboard protocol (level 1, pushed): a terminal that
+            -- has it sends Ctrl-C as a key (`ESC [ 99 ; 5 u`), which the Sky
+            -- runtime does not intercept. Other terminals ignore it.
+            Cmd.perform (Io.writeStdout kittyPush) (\_ -> Ignore)
+          , Cmd.perform (System.args () |> Task.andThen (Boot.load True)) Booted
+          ]
     )
+
+
+kittyPush : String
+kittyPush =
+    "\u{001B}[>1u"
+
+
+kittyPop : String
+kittyPop =
+    "\u{001B}[<u"
 
 
 coreResult : Result Error E.Msg -> Msg
@@ -97,7 +122,7 @@ perform effects model =
                     ( m
                     , cmds
                           ++ [ Cmd.perform
-                                   (Io.writeStdout "\u{001B}[0 q"
+                                   (Io.writeStdout ("\u{001B}[0 q" ++ kittyPop)
                                        |> Task.andThen (\_ -> System.exit code))
                                    (\_ -> Ignore)
                              ]
@@ -214,8 +239,50 @@ applyCoreList msg model =
             ( model, [] )
 
 
+{-| Every update also keeps the rendered screen (the view only returns it,
+so a message that changes nothing costs no render) and, when a buffer's text
+changed, a copy of the editor in the stash that the emergency exit reads. -}
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
+    case msg of
+
+        Ignore ->
+            ( model, Cmd.none )
+
+        Wrote _ ->
+            step msg model
+
+        _ ->
+            let
+                ( m, cmd ) = step msg model
+                m2 = { m | screen = render m }
+                stamp =
+                    case m2.editor of
+
+                        Just ed ->
+                            List.map
+                                (\d -> ( d.id, d.version, d.savedVersion ))
+                                ed.docs
+
+                        Nothing ->
+                            []
+            in
+                if stamp /= m2.stamp then
+                    ( { m2 | stamp = stamp }
+                    , Cmd.batch
+                          [ cmd
+                          , Cmd.perform
+                                (Sync.set m2.editor m2.stash)
+                                (\_ -> Ignore)
+                          ]
+                    )
+
+                else
+                    ( m2, cmd )
+
+
+step : Msg -> Model -> ( Model, Cmd Msg )
+step msg model =
     case msg of
 
         Booted (Ok boot) ->
@@ -348,6 +415,11 @@ update msg model =
 
 view : Model -> String
 view model =
+    model.screen
+
+
+render : Model -> String
+render model =
     case model.editor of
 
         Just ed ->
@@ -378,14 +450,19 @@ subscriptions model =
             Sub.batch servers
 
 
-app =
+app stash =
     App.tui
-        { init = init
+        { init = init stash
         , update = update
         , view = view
         , subscriptions = subscriptions
         }
         |> App.withOnKey Key
+
+
+version : String
+version =
+    "0.1.0"
 
 
 usage : String
@@ -397,7 +474,9 @@ usage =
         , "  kite [--config FILE] [FILE[:LINE]...]      edit files in the terminal"
         , "  kite mcp [--config FILE] [FILE...]         serve the editor over MCP on stdio"
         , ""
-        , "Config: --config, $KITE_CONFIG, ~/.config/kite/kite.toml, $XDG_CONFIG_HOME/kite/kite.toml"
+        , "  kite --version | --help"
+        , ""
+        , "Config: --config, $KITE_CONFIG, $XDG_CONFIG_HOME/kite/kite.toml, ~/.config/kite/kite.toml"
         , ""
         ]
 
@@ -417,5 +496,93 @@ main =
             "-h" :: _ ->
                 Io.writeStdout usage
 
+            "--version" :: _ ->
+                Io.writeStdout ("kite " ++ version ++ "\n")
+
+            "-V" :: _ ->
+                Io.writeStdout ("kite " ++ version ++ "\n")
+
             _ ->
-                App.run app
+                let
+                    tty <- Boot.stdinIsTerminal ()
+                in
+                    if tty then
+                        runTerminal ()
+
+                    else
+                        Io.writeStderr
+                            "kite needs a terminal; use `kite mcp` for scripting (kite --help)\n"
+                            |> Task.andThen (\_ -> System.exit 2)
+
+
+{-| The terminal editor. Kite leaves through its own `Quit` effect (`:q` and
+the rest exit the process). When the runtime ends the program itself (it
+takes Ctrl-C in a terminal without the kitty keyboard protocol, or stdin
+closes), the run returns here: every buffer with unsaved changes is written
+to a recovery file, and the path is printed, so nothing is lost. -}
+runTerminal : () -> Task Error ()
+runTerminal _ =
+    let
+        stash <- Sync.newRef Nothing
+        _ <- App.run (app stash) |> Task.toResult
+        last <- Sync.get stash
+        _ <- Io.writeStdout ("\u{001B}[0 q" ++ kittyPop) |> Task.toResult
+    in
+        case last of
+
+            Just ed ->
+                recoverAll ed
+
+            Nothing ->
+                Task.succeed ()
+
+
+recoverAll : E.Model -> Task Error ()
+recoverAll ed =
+    let
+        dirty = List.filter E.isDirty ed.docs
+        written <- Task.sequence (List.map recoverDoc dirty)
+    in
+        if List.isEmpty dirty then
+            Task.succeed ()
+
+        else
+            let
+                _ <-
+                    Io.writeStderr
+                        ("kite: interrupted with unsaved changes; saved them to:\n"
+                            ++ String.concat
+                                   (List.map (\w -> "  " ++ w ++ "\n") written))
+            in
+                System.exit 1
+
+
+{-| `<file>.kite-recover` beside the file; a scratch buffer, or a file whose
+directory cannot be written, goes to `~/.cache/kite/recover/`. -}
+recoverDoc : E.Doc -> Task Error String
+recoverDoc d =
+    let
+        text = Buffer.toText d.finalNewline d.buffer
+        home = System.getenvOr "HOME" "."
+        cacheBase = System.getenvOr "XDG_CACHE_HOME" (home ++ "/.cache")
+        dir = cacheBase ++ "/kite/recover"
+        flat =
+            if d.path == "" then
+                "scratch-" ++ String.fromInt d.id ++ ".txt"
+
+            else
+                String.replace "/" "%" d.path ++ ".kite-recover"
+        beside = d.path ++ ".kite-recover"
+        inCache =
+            let
+                _ <- File.mkdirAll dir
+                _ <- File.writeFile (dir ++ "/" ++ flat) text
+            in
+                Task.succeed (dir ++ "/" ++ flat)
+    in
+        if d.path == "" then
+            inCache
+
+        else
+            File.writeFile beside text |> Task.map (\_ -> beside)
+                |> Task.onError (\_ -> inCache)

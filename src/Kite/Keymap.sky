@@ -5,6 +5,7 @@ module Kite.Keymap exposing
     , defaultNormal
     , describe
     , fromEvent
+    , fromKitty
     , isKnownAction
     , keyChar
     , parseInput
@@ -31,6 +32,7 @@ Two notations parse into keys:
 -}
 
 import Sky.Core.Prelude exposing (..)
+import Sky.Core.Char as Char
 import Sky.Core.Dict as Dict exposing (Dict)
 import Sky.Core.List as List
 import Sky.Core.String as String
@@ -289,8 +291,77 @@ fromEvent ev =
         "pagedown" ->
             Just "pagedown"
 
+        "other" ->
+            fromKitty ev.value
+
         _ ->
             Nothing
+
+
+{-| A key in the kitty keyboard protocol (`ESC [ code ; mods u`), which Kite
+asks the terminal for: Ctrl-C arrives as `ESC [ 99 ; 5 u` instead of the byte
+the runtime takes as "quit". -}
+fromKitty : String -> Maybe String
+fromKitty raw =
+    if String.startsWith "\u{001B}[" raw && String.endsWith "u" raw then
+        let
+            body = String.dropRight 1 (String.dropLeft 2 raw)
+            fields = String.split ";" body
+            firstOf t =
+                Maybe.withDefault "" (List.head (String.split ":" t))
+            code =
+                Maybe.andThen
+                    (\t -> String.toInt (firstOf t))
+                    (List.head fields)
+            mods =
+                Maybe.withDefault
+                    1
+                    (Maybe.andThen
+                        (\t -> String.toInt (firstOf t))
+                        (List.head (List.drop 1 fields)))
+                    - 1
+            ctrl = modBy 8 mods >= 4
+            alt = modBy 4 mods >= 2
+        in
+            case code of
+
+                Just c ->
+                    let
+                        base =
+                            case c of
+
+                                27 ->
+                                    "esc"
+
+                                13 ->
+                                    "ret"
+
+                                9 ->
+                                    "tab"
+
+                                127 ->
+                                    "bs"
+
+                                32 ->
+                                    "space"
+
+                                _ ->
+                                    String.fromChar (Char.fromCode c)
+                    in
+                        if ctrl then
+                            Just ("C-" ++ String.toLower base)
+
+                        else if alt then
+                            Just ("A-" ++ base)
+
+                        else
+                            Just base
+
+                Nothing ->
+                    Nothing
+
+    else
+        Nothing
 
 
 -- ── Bindings ───────────────────────────────────────────────────────
@@ -364,6 +435,8 @@ defaultNormal =
     , ( "u", "undo" )
     , ( "U", "redo" )
     , ( ".", "repeat_change" )
+    , ( "C-c", "toggle_comment" )
+    , ( "g c", "comment" )
     , ( "m s", "surround_add" )
     , ( "m d", "surround_delete" )
     , ( "m r", "surround_replace" )
@@ -406,7 +479,7 @@ defaultNormal =
 
 defaultInsert : List Binding
 defaultInsert =
-    []
+    [ ( "C-c", "normal_mode" ) ]
 
 
 {-| Every built-in action with a one-line description. -}
@@ -470,6 +543,8 @@ actionNames =
     , ( "undo", "undo" )
     , ( "redo", "redo" )
     , ( "repeat_change", "repeat the last change" )
+    , ( "toggle_comment", "toggle the line comment of the selected lines" )
+    , ( "comment", "gc: toggle the comment of the selection; gcc: of the line" )
     , ( "surround_add", "surround the selection with <char>" )
     , ( "surround_delete", "delete the surrounding <char> pair" )
     , ( "surround_replace", "replace the surrounding <char> pair with <char>" )

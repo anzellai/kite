@@ -19,6 +19,7 @@ import Sky.Core.Dict as Dict exposing (Dict)
 import Sky.Core.List as List
 import Sky.Core.Set as Set exposing (Set)
 import Sky.Core.String as String
+import Kite.Comment as Comment
 import Kite.Keymap as Keymap
 import Kite.Lsp.Servers as Servers
 import Kite.Toml as Toml
@@ -68,6 +69,7 @@ type alias Config =
     , insert : Dict String String
     , commands : Dict String String
     , lsp : Dict String Servers.Override
+    , comments : Dict String String
     , warnings : List String
     }
 
@@ -130,10 +132,17 @@ fromText text =
                 (\n -> String.startsWith "lsp." n)
                 (Dict.keys parsed.tables)
         ( lsp, lspWarn ) = buildLsp lspTables parsed
+        ( comments, langWarn ) =
+            buildLanguages
+                (List.filter
+                    (\n -> String.startsWith "languages." n)
+                    (Dict.keys parsed.tables))
+                parsed
         tableWarn =
             List.filterMap
                 (\name ->
-                    if List.member name known || String.startsWith "lsp." name then
+                    if List.member name known || String.startsWith "lsp." name
+                        || String.startsWith "languages." name then
                         Nothing
 
                     else
@@ -151,12 +160,57 @@ fromText text =
         , insert = insert
         , commands = Toml.table "commands" parsed
         , lsp = lsp
+        , comments = comments
         , warnings =
             parsed.errors ++ tableWarn ++ topWarn ++ themeWarn ++ editorWarn
                 ++ normalWarn
                 ++ insertWarn
                 ++ lspWarn
+                ++ langWarn
         }
+
+
+{-| `[languages.<name>]` tables: `comment`, the line comment token (`"#"`) or a
+pair (`"<!-- -->"`). `<name>` is a language name or a file extension. -}
+buildLanguages : List String -> Toml.Parsed -> ( Dict String String, List String )
+buildLanguages names parsed =
+    List.foldl
+        (\table ( acc, warns ) ->
+            let
+                name = String.dropLeft 10 table
+                raw = Toml.table table parsed
+                where_ = "[" ++ table ++ "] "
+                ( acc2, cw ) =
+                    case Dict.get "comment" raw of
+
+                        Just c ->
+                            case Comment.parseToken c of
+
+                                Just _ ->
+                                    ( Dict.insert name (String.trim c) acc, [] )
+
+                                Nothing ->
+                                    ( acc
+                                    , [ where_
+                                            ++ "comment must be one token (\"#\") or two (\"<!-- -->\")"
+                                      ]
+                                    )
+
+                        Nothing ->
+                            ( acc, [] )
+                keyW =
+                    List.filterMap
+                        (\k ->
+                            if k == "comment" then
+                                Nothing
+
+                            else
+                                Just (where_ ++ "unknown key \"" ++ k ++ "\""))
+                        (Dict.keys raw)
+            in
+                ( acc2, warns ++ cw ++ keyW ))
+        ( Dict.empty, [] )
+        names
 
 
 normKey : ( String, String ) -> ( String, String )

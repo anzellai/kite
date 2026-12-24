@@ -1,4 +1,4 @@
-module Kite.Boot exposing (Args, load, parseArgs, termSize)
+module Kite.Boot exposing (Args, load, parseArgs, stdinIsTerminal, termSize)
 
 {-| Start-up shared by both front ends: arguments, the config file, the working
 directory and the screen size. -}
@@ -61,8 +61,8 @@ firstExisting paths =
                     firstExisting rest
 
 
-{-| `--config`, then `$KITE_CONFIG`, then `~/.config/kite/kite.toml`, then
-`$XDG_CONFIG_HOME/kite/kite.toml`. An explicit path that does not exist is an
+{-| `--config`, then `$KITE_CONFIG`, then `$XDG_CONFIG_HOME/kite/kite.toml`,
+then `~/.config/kite/kite.toml`. An explicit path that does not exist is an
 error; a missing default file just means the defaults. -}
 configPath : String -> Task Error String
 configPath explicit =
@@ -99,14 +99,54 @@ configPath explicit =
             firstExisting
                 (List.filter
                     (\p -> p /= "")
-                    [ under
+                    [ under xdg
+                    , under
                           (if home == "" then
                               ""
 
                           else
                               home ++ "/.config")
-                    , under xdg
                     ])
+
+
+{-| Whether standard input is a terminal. Linux: where `/proc/self/fd/0`
+points. Elsewhere (macOS): the kind and mode of `/dev/stdin`; a terminal is a
+character device with mode 620 or 600, a pipe has 660, `/dev/null` 666 (444
+when opened read-only). When unsure it says yes, and the runtime decides. -}
+stdinIsTerminal : () -> Task Error Bool
+stdinIsTerminal _ =
+    let
+        link <- File.readLink "/proc/self/fd/0" |> Task.toResult
+    in
+        case link of
+
+            Ok target ->
+                Task.succeed
+                    (String.startsWith "/dev/pts/" target
+                        || String.startsWith "/dev/tty" target
+                        || target == "/dev/console")
+
+            Err _ ->
+                let
+                    info <- File.stat "/dev/stdin" |> Task.toResult
+                in
+                    case info of
+
+                        Ok i ->
+                            case i.kind of
+
+                                File.Other ->
+                                    Task.succeed
+                                        (not
+                                            (List.member
+                                                (modBy 512 i.mode)
+                                                [ 432, 438, 292, 288 ]))
+
+                                _ ->
+                                    Task.succeed False
+
+                        Err _ ->
+                            Task.succeed True
 
 
 parseSize : String -> Maybe ( Int, Int )
