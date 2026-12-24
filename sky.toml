@@ -1,0 +1,30 @@
+# sky.toml — project configuration.
+# Full reference: https://github.com/anzellai/sky#skytoml
+
+name    = "kite"
+version = "0.1.0"
+entry   = "src/Main.sky"
+bin     = "app"
+
+[source]
+root = "src"
+
+# ── Local dev: in-memory sessions on port 8000. Zero setup — just `sky run`.
+#    Settings live in code, typed: in src/Main.sky add for example
+#      |> App.withConfig (App.WebConfig { App.webDefaults | store = Just "sqlite:sessions.db" })
+#      |> App.withBase { App.baseDefaults | database = Just (Sqlite "app.db") }
+#    (`import Sky.Config exposing (Database(..))` for `Sqlite`).
+#
+# ── PRODUCTION (scaling / multi-instance): one Postgres for everything.
+#    `docker compose up -d`, copy .env.example → .env and uncomment its
+#    production lines: ONE DATABASE_URL wires app data + sessions + analytics
+#    + telemetry into a single database. Also set ENV=production (locks the
+#    dev console; see the production gate in AGENTS.md).
+#    Know you'll scale? Scaffold production-grade: `sky init <name> --production`.
+
+# [auth]            # Std.Auth (uncomment to use)
+# driver     = "jwt"
+# cookieName = "sky_auth"      # the secret you pass to Auth.signToken (>=32 bytes)
+
+# ["go.dependencies"]         # `sky add <pkg>` records these
+# "github.com/google/uuid" = "latest"
