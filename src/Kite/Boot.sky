@@ -15,14 +15,16 @@ import Sky.Core.Tuple as Tuple
 import Kite.Config as Config
 import Kite.Editor as E
 
-
 type alias Args =
-    { files : List String, config : String }
+    { files : List String
+    , config : String
+    }
 
 
 parseArgs : List String -> Args -> Args
 parseArgs args acc =
     case args of
+
         "--config" :: p :: rest ->
             parseArgs rest { acc | config = p }
 
@@ -43,12 +45,14 @@ parseArgs args acc =
 firstExisting : List String -> Task Error String
 firstExisting paths =
     case paths of
+
         [] ->
             Task.succeed ""
 
         p :: rest ->
             let
-                ok <- File.exists p |> Task.onError (\_ -> Task.succeed False)
+                ok <-
+                    File.exists p |> Task.onError (\_ -> Task.succeed False)
             in
                 if ok then
                     Task.succeed p
@@ -81,7 +85,9 @@ configPath explicit =
     in
         if chosen /= "" then
             let
-                ok <- File.exists chosen |> Task.onError (\_ -> Task.succeed False)
+                ok <-
+                    File.exists chosen
+                        |> Task.onError (\_ -> Task.succeed False)
             in
                 if ok then
                     Task.succeed chosen
@@ -91,22 +97,22 @@ configPath explicit =
 
         else
             firstExisting
-                (List.filter (\p -> p /= "")
+                (List.filter
+                    (\p -> p /= "")
                     [ under
-                        (if home == "" then
-                            ""
+                          (if home == "" then
+                              ""
 
-                         else
-                            home ++ "/.config"
-                        )
+                          else
+                              home ++ "/.config")
                     , under xdg
-                    ]
-                )
+                    ])
 
 
 parseSize : String -> Maybe ( Int, Int )
 parseSize out =
     case List.filterMap String.toInt (String.words (String.replace "x" " " out)) of
+
         r :: c :: _ ->
             if r > 0 && c > 0 then
                 Just ( r, c )
@@ -123,6 +129,7 @@ the controlling terminal; else 24x80. -}
 termSize : () -> Task Error ( Int, Int )
 termSize _ =
     case parseSize (System.getenvOr "KITE_SIZE" "") of
+
         Just s ->
             Task.succeed s
 
@@ -130,7 +137,8 @@ termSize _ =
             Process.command "sh"
                 |> Process.withArgs [ "-c", "stty size < /dev/tty" ]
                 |> Process.runCommand
-                |> Task.map (\c -> Maybe.withDefault ( 24, 80 ) (parseSize c.stdout))
+                |> Task.map
+                       (\c -> Maybe.withDefault ( 24, 80 ) (parseSize c.stdout))
                 |> Task.onError (\_ -> Task.succeed ( 24, 80 ))
 
 
@@ -151,7 +159,10 @@ load askTerminal argv =
                 termSize ()
 
             else
-                Task.succeed (Maybe.withDefault ( 24, 80 ) (parseSize (System.getenvOr "KITE_SIZE" "")))
+                Task.succeed
+                    (Maybe.withDefault
+                        ( 24, 80 )
+                        (parseSize (System.getenvOr "KITE_SIZE" "")))
     in
         Task.succeed
             { config = Config.fromText text

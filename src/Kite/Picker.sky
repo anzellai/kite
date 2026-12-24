@@ -1,4 +1,14 @@
-module Kite.Picker exposing (Action(..), Item, Picker, filterKey, matches, move, new, selected, setFilter)
+module Kite.Picker exposing
+    ( Action(..)
+    , Item
+    , Picker
+    , filterKey
+    , matches
+    , move
+    , new
+    , selected
+    , setFilter
+    )
 
 {-| A list to pick from, with a typed filter. Each word of the filter must
 appear in the item (case does not matter). -}
@@ -7,17 +17,16 @@ import Sky.Core.Prelude exposing (..)
 import Sky.Core.List as List
 import Sky.Core.String as String
 
-
 type Action
     = OpenTarget String
     | SwitchBuffer Int
     | RunAction String
     | NoAction
 
-
 type alias Item =
-    { label : String, action : Action }
-
+    { label : String
+    , action : Action
+    }
 
 type alias Picker =
     { title : String
@@ -38,12 +47,18 @@ matches filter label =
     let
         l = String.toLower label
     in
-        List.all (\w -> String.contains w l) (String.words (String.toLower filter))
+        List.all
+            (\w -> String.contains w l)
+            (String.words (String.toLower filter))
 
 
 setFilter : String -> Picker -> Picker
 setFilter f p =
-    { p | filter = f, shown = List.filter (\i -> matches f i.label) p.items, index = 0 }
+    { p
+        | filter = f
+        , shown = List.filter (\i -> matches f i.label) p.items
+        , index = 0
+    }
 
 
 move : Int -> Picker -> Picker

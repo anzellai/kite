@@ -1,4 +1,16 @@
-module Kite.Keymap exposing (Binding, actionNames, defaultInsert, defaultNormal, describe, fromEvent, isKnownAction, keyChar, parseInput, parseSeq, seqString)
+module Kite.Keymap exposing
+    ( Binding
+    , actionNames
+    , defaultInsert
+    , defaultNormal
+    , describe
+    , fromEvent
+    , isKnownAction
+    , keyChar
+    , parseInput
+    , parseSeq
+    , seqString
+    )
 
 {-| Key names, key sequences and the default bindings.
 
@@ -23,14 +35,27 @@ import Sky.Core.Dict as Dict exposing (Dict)
 import Sky.Core.List as List
 import Sky.Core.String as String
 
-
 type alias Binding =
     ( String, String )
 
 
 names : List String
 names =
-    [ "space", "ret", "esc", "tab", "bs", "del", "left", "right", "up", "down", "home", "end", "pageup", "pagedown" ]
+    [ "space"
+    , "ret"
+    , "esc"
+    , "tab"
+    , "bs"
+    , "del"
+    , "left"
+    , "right"
+    , "up"
+    , "down"
+    , "home"
+    , "end"
+    , "pageup"
+    , "pagedown"
+    ]
 
 
 aliases : Dict String String
@@ -59,6 +84,7 @@ normalName raw =
 
         else
             case Dict.get lower aliases of
+
                 Just n ->
                     Just n
 
@@ -81,7 +107,8 @@ modified raw =
         if String.length raw > 2 && (String.startsWith "c-" lower) then
             prefixed "C-"
 
-        else if String.length raw > 2 && (String.startsWith "a-" lower || String.startsWith "m-" lower) then
+        else if String.length raw > 2
+            && (String.startsWith "a-" lower || String.startsWith "m-" lower) then
             prefixed "A-"
 
         else if String.startsWith "ctrl-" lower && String.length raw > 5 then
@@ -103,7 +130,8 @@ parseWord : String -> List String
 parseWord w =
     let
         inner =
-            if String.startsWith "<" w && String.endsWith ">" w && String.length w > 2 then
+            if String.startsWith "<" w && String.endsWith ">" w
+                && String.length w > 2 then
                 String.dropRight 1 (String.dropLeft 1 w)
 
             else
@@ -114,6 +142,7 @@ parseWord w =
 
         else
             case normalName inner of
+
                 Just n ->
                     [ n ]
 
@@ -126,6 +155,7 @@ parseInput text =
     let
         go cs acc =
             case cs of
+
                 [] ->
                     List.reverse acc
 
@@ -134,8 +164,10 @@ parseInput text =
                         nameChars = takeUntil '>' rest []
                     in
                         case nameChars of
+
                             Just ( name, after ) ->
                                 case normalName name of
+
                                     Just n ->
                                         go after (n :: acc)
 
@@ -163,6 +195,7 @@ parseInput text =
 takeUntil : Char -> List Char -> List Char -> Maybe ( String, List Char )
 takeUntil stop cs acc =
     case cs of
+
         [] ->
             Nothing
 
@@ -203,6 +236,7 @@ keyChar key =
 fromEvent : { kind : String, value : String, shift : Bool, alt : Bool, ctrl : Bool } -> Maybe String
 fromEvent ev =
     case ev.kind of
+
         "char" ->
             if ev.alt then
                 Just ("A-" ++ ev.value)
@@ -260,8 +294,6 @@ fromEvent ev =
 
 
 -- ── Bindings ───────────────────────────────────────────────────────
-
-
 defaultNormal : List Binding
 defaultNormal =
     [ ( "h", "move_left" )
@@ -392,7 +424,9 @@ actionNames =
     , ( "till_next_char", "select till the next <char>" )
     , ( "find_prev_char", "select back to the previous <char>" )
     , ( "till_prev_char", "select back till the previous <char>" )
-    , ( "repeat_find_or_collapse", "repeat the last find (right after a find), else collapse the selection" )
+    , ( "repeat_find_or_collapse"
+      , "repeat the last find (right after a find), else collapse the selection"
+      )
     , ( "repeat_find_reverse", "repeat the last find the other way" )
     , ( "paragraph_next", "go to the next paragraph" )
     , ( "paragraph_prev", "go to the previous paragraph" )
@@ -463,6 +497,7 @@ describe action =
 
     else
         case List.filter (\( n, _ ) -> n == action) actionNames of
+
             ( _, d ) :: _ ->
                 d
 

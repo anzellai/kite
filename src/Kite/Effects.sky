@@ -18,26 +18,29 @@ import Kite.Tree as Tree
 perform : Effect -> Maybe (Task Error Msg)
 perform effect =
     case effect of
+
         ReadFile t ->
             Just (readFile t.path |> Task.toResult |> Task.map (FileRead t))
 
         WriteFile w ->
             Just
-                (writeFile w.path w.text
-                    |> Task.toResult
-                    |> Task.map (FileWritten { docId = w.docId, path = w.path, version = w.version, quitAfter = w.quitAfter })
-                )
+                (writeFile w.path w.text |> Task.toResult
+                    |> Task.map
+                           (FileWritten
+                               { docId = w.docId
+                               , path = w.path
+                               , version = w.version
+                               , quitAfter = w.quitAfter
+                               }))
 
         RunShell r ->
             Just
-                (Process.command r.program
-                    |> Process.withArgs r.args
+                (Process.command r.program |> Process.withArgs r.args
                     |> Process.withEnv r.env
                     |> Process.withStdin r.stdin
                     |> Process.runCommand
                     |> Task.toResult
-                    |> Task.map (ShellDone r.purpose)
-                )
+                    |> Task.map (ShellDone r.purpose))
 
         ListDir dir ->
             Just (listDir dir |> Task.toResult |> Task.map (DirListed dir))
@@ -49,7 +52,8 @@ perform effect =
 readFile : String -> Task Error (Maybe String)
 readFile path =
     let
-        exists <- File.exists path |> Task.onError (\_ -> Task.succeed False)
+        exists <-
+            File.exists path |> Task.onError (\_ -> Task.succeed False)
     in
         if exists then
             File.readFile path |> Task.map Just
@@ -88,17 +92,31 @@ listDir dir =
     let
         viaFd =
             Process.command "fd"
-                |> Process.withArgs [ "--max-depth", "1", "--hidden", "--exclude", ".git", "--type", "d", "--type", "f", "--base-directory", dir ]
+                |> Process.withArgs
+                       [ "--max-depth"
+                       , "1"
+                       , "--hidden"
+                       , "--exclude"
+                       , ".git"
+                       , "--type"
+                       , "d"
+                       , "--type"
+                       , "f"
+                       , "--base-directory"
+                       , dir
+                       ]
                 |> Process.withStdin ""
                 |> Process.runCommand
                 |> Task.andThen
-                    (\out ->
-                        if out.code == 0 then
-                            Task.succeed (List.filterMap (fdEntry dir) (String.lines out.stdout))
+                       (\out ->
+                           if out.code == 0 then
+                               Task.succeed
+                                   (List.filterMap
+                                       (fdEntry dir)
+                                       (String.lines out.stdout))
 
-                        else
-                            Task.fail (Error.io out.stderr)
-                    )
+                           else
+                               Task.fail (Error.io out.stderr))
     in
         viaFd |> Task.onError (\_ -> readDirEntries dir)
 
@@ -137,9 +155,12 @@ readDirEntries dir =
                     (\n ->
                         File.isDir (joinPath dir n)
                             |> Task.onError (\_ -> Task.succeed False)
-                            |> Task.map (\isDir -> { name = n, path = joinPath dir n, isDir = isDir })
-                    )
-                    (List.filter (\n -> n /= ".git") names)
-                )
+                            |> Task.map
+                                   (\isDir ->
+                                       { name = n
+                                       , path = joinPath dir n
+                                       , isDir = isDir
+                                       }))
+                    (List.filter (\n -> n /= ".git") names))
     in
         Task.succeed entries

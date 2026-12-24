@@ -1,4 +1,25 @@
-module Kite.Editor exposing (Await(..), Boot, Diagnostic, Doc, Effect(..), Jump, Mode(..), Model, Msg(..), PromptKind(..), Purpose(..), Target, bodyRows, currentDoc, displayCol, gutterWidth, init, isDirty, treeWidth, update)
+module Kite.Editor exposing
+    ( Await(..)
+    , Boot
+    , Diagnostic
+    , Doc
+    , Effect(..)
+    , Jump
+    , Mode(..)
+    , Model
+    , Msg(..)
+    , PromptKind(..)
+    , Purpose(..)
+    , Target
+    , bodyRows
+    , currentDoc
+    , displayCol
+    , gutterWidth
+    , init
+    , isDirty
+    , treeWidth
+    , update
+    )
 
 {-| The editor core: model, messages and `update`.
 
@@ -28,22 +49,17 @@ import Kite.Picker as Picker exposing (Picker)
 import Kite.Selection as S exposing (Pos, Sel, pos)
 import Kite.Tree as Tree exposing (Tree)
 
-
 -- ── Types ──────────────────────────────────────────────────────────
-
-
 type Mode
     = Normal
     | Insert
     | Prompt PromptKind
     | Picking
 
-
 type PromptKind
     = CommandPrompt
     | SearchPrompt Bool
     | GrepPrompt
-
 
 type Await
     = NoAwait
@@ -55,10 +71,11 @@ type Await
     | AwaitSurroundFrom
     | AwaitSurroundTo String
 
-
 type alias Snap =
-    { buffer : Buffer, sel : Sel, version : Int }
-
+    { buffer : Buffer
+    , sel : Sel
+    , version : Int
+    }
 
 type alias Doc =
     { id : Int
@@ -78,20 +95,29 @@ type alias Doc =
     , isNew : Bool
     }
 
-
 type alias Jump =
-    { docId : Int, at : Pos }
-
+    { docId : Int
+    , at : Pos
+    }
 
 type alias Diagnostic =
-    { path : String, line : Int, col : Int, severity : String, message : String }
-
+    { path : String
+    , line : Int
+    , col : Int
+    , severity : String
+    , message : String
+    }
 
 {-| What a replace-style command writes back into. `whole` = the whole buffer.
 `version` lets the answer be dropped when the buffer changed meanwhile. -}
 type alias Target =
-    { docId : Int, version : Int, from : Pos, to : Pos, whole : Bool, endsWithNewline : Bool }
-
+    { docId : Int
+    , version : Int
+    , from : Pos
+    , to : Pos
+    , whole : Bool
+    , endsWithNewline : Bool
+    }
 
 type Purpose
     = UserCommand String Target
@@ -101,14 +127,17 @@ type Purpose
     | ClipCopy
     | ClipPaste
 
-
 type Effect
     = ReadFile { path : String, line : Int, col : Int }
     | WriteFile { docId : Int, path : String, text : String, version : Int, quitAfter : Bool }
-    | RunShell { purpose : Purpose, program : String, args : List String, env : List ( String, String ), stdin : String }
+    | RunShell { purpose : Purpose
+, program : String
+, args : List String
+, env : List ( String, String )
+, stdin : String
+}
     | ListDir String
     | Quit Int
-
 
 type Msg
     = KeyPress String
@@ -118,7 +147,6 @@ type Msg
     | FileWritten { docId : Int, path : String, version : Int, quitAfter : Bool } (Result Error ())
     | ShellDone Purpose (Result Error Process.Completed)
     | DirListed String (Result Error (List Tree.Entry))
-
 
 type alias Model =
     { docs : List Doc
@@ -156,7 +184,6 @@ type alias Model =
     , diagnostics : List Diagnostic
     }
 
-
 type alias Boot =
     { config : Config
     , configPath : String
@@ -173,8 +200,6 @@ undoLimit =
 
 
 -- ── Init ───────────────────────────────────────────────────────────
-
-
 newDoc : Int -> String -> Buffer -> Bool -> Bool -> Doc
 newDoc id path buffer finalNewline isNew =
     { id = id
@@ -201,8 +226,15 @@ init boot =
         scratch = newDoc 1 "" (Buffer.fromLines [ "" ]) True True
         warn =
             case boot.config.warnings of
+
                 w :: rest ->
-                    "kite.toml: " ++ w ++ (if List.isEmpty rest then "" else " (+" ++ String.fromInt (List.length rest) ++ " more)")
+                    "kite.toml: " ++ w
+                        ++ (if List.isEmpty rest then
+                               ""
+
+                           else
+                               " (+" ++ String.fromInt (List.length rest)
+                                   ++ " more)")
 
                 [] ->
                     ""
@@ -246,16 +278,16 @@ init boot =
 
 
 -- ── Small helpers ──────────────────────────────────────────────────
-
-
 currentDoc : Model -> Doc
 currentDoc m =
     case List.filter (\d -> d.id == m.current) m.docs of
+
         d :: _ ->
             d
 
         [] ->
             case m.docs of
+
                 d :: _ ->
                     d
 
@@ -273,8 +305,7 @@ setDoc d m =
                         d
 
                     else
-                        x
-                )
+                        x)
                 m.docs
     }
 
@@ -321,11 +352,13 @@ treeWidth m =
 gutterWidth : Model -> Doc -> Int
 gutterWidth m d =
     case m.config.editor.lineNumbers of
+
         Config.NoNumbers ->
             0
 
         _ ->
-            max 3 (String.length (String.fromInt (Buffer.lineCount d.buffer))) + 1
+            max 3 (String.length (String.fromInt (Buffer.lineCount d.buffer)))
+                + 1
 
 
 textWidth : Model -> Doc -> Int
@@ -342,15 +375,12 @@ displayCol tabWidth line col =
                 w + tabWidth - modBy tabWidth w
 
             else
-                w + 1
-        )
+                w + 1)
         0
         (List.take col (String.toList line))
 
 
 -- ── Update ─────────────────────────────────────────────────────────
-
-
 update : Msg -> Model -> ( Model, List Effect )
 update msg model =
     let
@@ -362,6 +392,7 @@ update msg model =
 step : Msg -> Model -> ( Model, List Effect )
 step msg m =
     case msg of
+
         KeyPress k ->
             handleKey k m
 
@@ -382,11 +413,15 @@ step msg m =
 
         DirListed dir result ->
             case result of
+
                 Ok entries ->
                     plain { m | tree = Tree.setChildren dir entries m.tree }
 
                 Err e ->
-                    plain (fail ("cannot list " ++ dir ++ ": " ++ Error.toString e) m)
+                    plain
+                        (fail
+                            ("cannot list " ++ dir ++ ": " ++ Error.toString e)
+                            m)
 
 
 scrollIntoView : Model -> Model
@@ -408,7 +443,11 @@ scrollIntoView m =
                 top0
         top = max 0 (min top1 (Buffer.lineCount d.buffer - 1))
         width = textWidth m d
-        x = displayCol m.config.editor.tabWidth (Buffer.get h.line d.buffer) h.col
+        x =
+            displayCol
+                m.config.editor.tabWidth
+                (Buffer.get h.line d.buffer)
+                h.col
         left =
             if x < d.left then
                 x
@@ -427,8 +466,6 @@ scrollIntoView m =
 
 
 -- ── Keys ───────────────────────────────────────────────────────────
-
-
 docStamp : Model -> ( Int, Int )
 docStamp m =
     let
@@ -440,13 +477,20 @@ docStamp m =
 handleKey : String -> Model -> ( Model, List Effect )
 handleKey k model =
     let
-        starting = model.mode == Normal && List.isEmpty model.pending && model.await == NoAwait && not model.tree.focused
+        starting =
+            model.mode == Normal && List.isEmpty model.pending
+                && model.await == NoAwait
+                && not model.tree.focused
         m1 =
             if model.replaying then
                 model
 
             else if starting then
-                { model | recording = [ k ], recordFrom = docStamp model, noRecord = False }
+                { model
+                    | recording = [ k ]
+                    , recordFrom = docStamp model
+                    , noRecord = False
+                }
 
             else
                 { model | recording = model.recording ++ [ k ] }
@@ -457,8 +501,11 @@ handleKey k model =
             else
                 m1
         ( m3, effects ) = dispatchKey k m2
-        settled = m3.mode == Normal && List.isEmpty m3.pending && m3.await == NoAwait
-        changed = docStamp m3 /= m3.recordFrom && Tuple.first (docStamp m3) == Tuple.first m3.recordFrom
+        settled =
+            m3.mode == Normal && List.isEmpty m3.pending && m3.await == NoAwait
+        changed =
+            docStamp m3 /= m3.recordFrom
+                && Tuple.first (docStamp m3) == Tuple.first m3.recordFrom
         m4 =
             if model.replaying || not settled || m3.noRecord then
                 m3
@@ -467,8 +514,12 @@ handleKey k model =
                 -- A change that acts on the selection repeats with the
                 -- selection keys before it, so `wd` then `.` deletes the next
                 -- word and `xd` then `.` deletes the next line.
-                if List.member m3.lastAction selectionConsumers && not (List.isEmpty m3.selectKeys) then
-                    { m3 | lastChange = m3.selectKeys ++ m3.recording, selectKeys = [] }
+                if List.member m3.lastAction selectionConsumers
+                    && not (List.isEmpty m3.selectKeys) then
+                    { m3
+                        | lastChange = m3.selectKeys ++ m3.recording
+                        , selectKeys = []
+                    }
 
                 else
                     { m3 | lastChange = m3.recording, selectKeys = [] }
@@ -488,6 +539,7 @@ handleKey k model =
 dispatchKey : String -> Model -> ( Model, List Effect )
 dispatchKey k m =
     case m.mode of
+
         Insert ->
             insertKey k m
 
@@ -508,6 +560,7 @@ dispatchKey k m =
 normalKey : String -> Model -> ( Model, List Effect )
 normalKey k m =
     case m.await of
+
         NoAwait ->
             let
                 seq = Keymap.seqString (m.pending ++ [ k ])
@@ -517,18 +570,28 @@ normalKey k m =
 
                 else
                     case Config.lookupNormal seq m.config of
+
                         Just action ->
                             let
-                                ( m2, effects ) = runAction action { m | pending = [] }
+                                ( m2, effects ) =
+                                    runAction action { m | pending = [] }
                             in
-                                ( { m2 | lastWasFind = isFindAction action, lastAction = action }, effects )
+                                ( { m2
+                                      | lastWasFind = isFindAction action
+                                      , lastAction = action
+                                  }
+                                , effects
+                                )
 
                         Nothing ->
                             if Config.isPrefix seq m.config then
                                 plain { m | pending = m.pending ++ [ k ] }
 
                             else
-                                plain (fail ("unbound key: " ++ seq) { m | pending = [] })
+                                plain
+                                    (fail
+                                        ("unbound key: " ++ seq)
+                                        { m | pending = [] })
 
         aw ->
             let
@@ -539,6 +602,7 @@ normalKey k m =
 
                 else
                     case Keymap.keyChar k of
+
                         Just ch ->
                             awaitKey aw ch m0
 
@@ -547,27 +611,57 @@ normalKey k m =
                                 awaitKey aw "\n" m0
 
                             else
-                                plain (fail ("expected a character, got " ++ k) m0)
+                                plain
+                                    (fail ("expected a character, got " ++ k) m0)
 
 
 selectingActions : List String
 selectingActions =
-    [ "word_next", "word_prev", "word_end", "long_word_next", "long_word_prev", "long_word_end", "find_next_char", "till_next_char", "find_prev_char", "till_prev_char", "select_line", "extend_line_up", "select_all", "select_inside", "select_around" ]
+    [ "word_next"
+    , "word_prev"
+    , "word_end"
+    , "long_word_next"
+    , "long_word_prev"
+    , "long_word_end"
+    , "find_next_char"
+    , "till_next_char"
+    , "find_prev_char"
+    , "till_prev_char"
+    , "select_line"
+    , "extend_line_up"
+    , "select_all"
+    , "select_inside"
+    , "select_around"
+    ]
 
 
 selectionConsumers : List String
 selectionConsumers =
-    [ "delete", "change", "replace_char", "toggle_case", "indent", "unindent", "join_lines", "surround_add" ]
+    [ "delete"
+    , "change"
+    , "replace_char"
+    , "toggle_case"
+    , "indent"
+    , "unindent"
+    , "join_lines"
+    , "surround_add"
+    ]
 
 
 isFindAction : String -> Bool
 isFindAction a =
-    List.member a [ "find_next_char", "till_next_char", "find_prev_char", "till_prev_char", "repeat_find_or_collapse", "repeat_find_reverse" ]
+    List.member
+        a
+        [ "find_next_char"
+        , "till_next_char"
+        , "find_prev_char"
+        , "till_prev_char"
+        , "repeat_find_or_collapse"
+        , "repeat_find_reverse"
+        ]
 
 
 -- ── Selection movement ─────────────────────────────────────────────
-
-
 {-| Move the head. In extend mode the anchor stays, else the selection
 collapses onto the new head. -}
 moveHead : Pos -> Model -> Model
@@ -582,8 +676,7 @@ moveHead p m =
                     else
                         S.single p
                 , wantCol = p.col
-            }
-        )
+            })
         m
 
 
@@ -600,8 +693,7 @@ selectMotion s m =
                     else
                         s
                 , wantCol = s.head.col
-            }
-        )
+            })
         m
 
 
@@ -609,11 +701,26 @@ moveVertical : Int -> Model -> Model
 moveVertical delta m =
     let
         d = currentDoc m
-        l = max 0 (min (Buffer.lineCount d.buffer - 1) (d.sel.head.line + delta))
+        l =
+            max
+                0
+                (min (Buffer.lineCount d.buffer - 1) (d.sel.head.line + delta))
         p = S.clampNormal d.buffer (pos l d.wantCol)
         want = d.wantCol
     in
-        withDoc (\x -> { x | wantCol = want }) (withDoc (\x -> { x | sel = if m.extend then { anchor = x.sel.anchor, head = p } else S.single p }) m)
+        withDoc
+            (\x -> { x | wantCol = want })
+            (withDoc
+                (\x ->
+                    { x
+                        | sel =
+                            if m.extend then
+                                { anchor = x.sel.anchor, head = p }
+
+                            else
+                                S.single p
+                    })
+                m)
 
 
 scrollBy : Int -> Model -> Model
@@ -632,7 +739,11 @@ pushJump m =
     let
         d = currentDoc m
     in
-        { m | jumpBack = List.take 100 ({ docId = d.id, at = d.sel.head } :: m.jumpBack), jumpFwd = [] }
+        { m
+            | jumpBack =
+                List.take 100 ({ docId = d.id, at = d.sel.head } :: m.jumpBack)
+            , jumpFwd = []
+        }
 
 
 goJump : Jump -> Model -> Model
@@ -642,15 +753,18 @@ goJump j m =
             m2 = { m | current = j.docId }
             d = currentDoc m2
         in
-            setDoc { d | sel = S.single (S.clampPos d.buffer j.at), wantCol = j.at.col } m2
+            setDoc
+                { d
+                    | sel = S.single (S.clampPos d.buffer j.at)
+                    , wantCol = j.at.col
+                }
+                m2
 
     else
         fail "that buffer is closed" m
 
 
 -- ── Editing primitives ─────────────────────────────────────────────
-
-
 snapshot : Doc -> Doc
 snapshot d =
     let
@@ -662,7 +776,9 @@ snapshot d =
                 d.undo
     in
         { d
-            | undo = { buffer = d.buffer, sel = d.sel, version = d.version } :: trimmed
+            | undo =
+                { buffer = d.buffer, sel = d.sel, version = d.version }
+                    :: trimmed
             , undoCount = min undoLimit (d.undoCount + 1)
             , redo = []
         }
@@ -671,7 +787,13 @@ snapshot d =
 {-| Change the text without an undo step (inside an insert session). -}
 modify : Buffer -> Sel -> Doc -> Doc
 modify buffer sel d =
-    { d | buffer = buffer, sel = sel, version = d.maxVersion + 1, maxVersion = d.maxVersion + 1, wantCol = sel.head.col }
+    { d
+        | buffer = buffer
+        , sel = sel
+        , version = d.maxVersion + 1
+        , maxVersion = d.maxVersion + 1
+        , wantCol = sel.head.col
+    }
 
 
 {-| Change the text as one undo step. -}
@@ -697,6 +819,7 @@ leaveInsert m =
         dropped =
             if d.version == m.insertBase then
                 case d.undo of
+
                     _ :: rest ->
                         { d | undo = rest, undoCount = max 0 (d.undoCount - 1) }
 
@@ -714,7 +837,9 @@ leaveInsert m =
                 0
         p = S.clampNormal dropped.buffer (pos h.line col)
     in
-        setDoc { dropped | sel = S.single p, wantCol = p.col } { m | mode = Normal }
+        setDoc
+            { dropped | sel = S.single p, wantCol = p.col }
+            { m | mode = Normal }
 
 
 selectedText : Doc -> String
@@ -728,8 +853,6 @@ leadingWs s =
 
 
 -- ── Actions ────────────────────────────────────────────────────────
-
-
 runAction : String -> Model -> ( Model, List Effect )
 runAction action m =
     if String.startsWith ":" action then
@@ -742,17 +865,24 @@ runAction action m =
             h = d.sel.head
         in
             case action of
+
                 "move_left" ->
-                    plain (moveHead (pos h.line (max 0 (min h.col (S.lineLen h.line buf) - 1))) m)
+                    plain
+                        (moveHead
+                            (pos
+                                h.line
+                                (max 0 (min h.col (S.lineLen h.line buf) - 1)))
+                            m)
 
                 "move_right" ->
-                    plain (moveHead (S.clampNormal buf (pos h.line (h.col + 1))) m)
+                    plain
+                        (moveHead (S.clampNormal buf (pos h.line (h.col + 1))) m)
 
                 "move_down" ->
                     plain (moveVertical 1 m)
 
                 "move_up" ->
-                    plain (moveVertical -1 m)
+                    plain (moveVertical (-1) m)
 
                 "word_next" ->
                     plain (selectMotion (Motion.wordNext False buf h) m)
@@ -776,22 +906,27 @@ runAction action m =
                     plain (moveHead (pos h.line 0) m)
 
                 "line_first_non_blank" ->
-                    plain (moveHead (pos h.line (Motion.firstNonBlank buf h.line)) m)
+                    plain
+                        (moveHead
+                            (pos h.line (Motion.firstNonBlank buf h.line))
+                            m)
 
                 "line_end" ->
-                    plain (moveHead (pos h.line (Motion.lineEndCol buf h.line)) m)
+                    plain
+                        (moveHead (pos h.line (Motion.lineEndCol buf h.line)) m)
 
                 "goto_top" ->
                     plain (moveHead (pos 0 0) (pushJump m))
 
                 "goto_bottom" ->
-                    plain (moveHead (pos (Buffer.lineCount buf - 1) 0) (pushJump m))
+                    plain
+                        (moveHead (pos (Buffer.lineCount buf - 1) 0) (pushJump m))
 
                 "buffer_next" ->
                     plain (cycleBuffer 1 m)
 
                 "buffer_prev" ->
-                    plain (cycleBuffer -1 m)
+                    plain (cycleBuffer (-1) m)
 
                 "half_page_down" ->
                     plain (scrollBy (bodyRows m // 2) m)
@@ -819,14 +954,17 @@ runAction action m =
 
                 "repeat_find_or_collapse" ->
                     case ( m.lastWasFind, m.lastFind ) of
+
                         ( True, Just ( kind, ch ) ) ->
                             plain (doFind kind ch m)
 
                         _ ->
-                            plain (withDoc (\x -> { x | sel = S.collapse x.sel }) m)
+                            plain
+                                (withDoc (\x -> { x | sel = S.collapse x.sel }) m)
 
                 "repeat_find_reverse" ->
                     case m.lastFind of
+
                         Just ( kind, ch ) ->
                             plain (doFind (reverseFind kind) ch m)
 
@@ -841,6 +979,7 @@ runAction action m =
 
                 "match_bracket" ->
                     case Motion.matchBracket buf h of
+
                         Just p ->
                             plain (moveHead p (pushJump m))
 
@@ -849,16 +988,34 @@ runAction action m =
 
                 "jump_back" ->
                     case m.jumpBack of
+
                         j :: rest ->
-                            plain (goJump j { m | jumpBack = rest, jumpFwd = { docId = d.id, at = h } :: m.jumpFwd })
+                            plain
+                                (goJump
+                                    j
+                                    { m
+                                        | jumpBack = rest
+                                        , jumpFwd =
+                                            { docId = d.id, at = h }
+                                                :: m.jumpFwd
+                                    })
 
                         [] ->
                             plain (fail "jump list: at the oldest" m)
 
                 "jump_forward" ->
                     case m.jumpFwd of
+
                         j :: rest ->
-                            plain (goJump j { m | jumpFwd = rest, jumpBack = { docId = d.id, at = h } :: m.jumpBack })
+                            plain
+                                (goJump
+                                    j
+                                    { m
+                                        | jumpFwd = rest
+                                        , jumpBack =
+                                            { docId = d.id, at = h }
+                                                :: m.jumpBack
+                                    })
 
                         [] ->
                             plain (fail "jump list: at the newest" m)
@@ -873,13 +1030,25 @@ runAction action m =
                     plain (selectLine False m)
 
                 "select_all" ->
-                    plain (withDoc (\x -> { x | sel = { anchor = pos 0 0, head = Motion.lastPos x.buffer } }) m)
+                    plain
+                        (withDoc
+                            (\x ->
+                                { x
+                                    | sel =
+                                        { anchor = pos 0 0
+                                        , head = Motion.lastPos x.buffer
+                                        }
+                                })
+                            m)
 
                 "collapse_selection" ->
                     plain (withDoc (\x -> { x | sel = S.collapse x.sel }) m)
 
                 "normal_escape" ->
-                    plain (withDoc (\x -> { x | sel = S.collapse x.sel }) { m | extend = False })
+                    plain
+                        (withDoc
+                            (\x -> { x | sel = S.collapse x.sel })
+                            { m | extend = False })
 
                 "select_inside" ->
                     plain { m | await = AwaitObject True }
@@ -897,7 +1066,11 @@ runAction action m =
                     let
                         text = selectedText d
                     in
-                        plain (say ("yanked " ++ String.fromInt (String.length text) ++ " characters") { m | register = text })
+                        plain
+                            (say
+                                ("yanked " ++ String.fromInt (String.length text)
+                                    ++ " characters")
+                                { m | register = text })
 
                 "paste_after" ->
                     plain (pasteText True m.register m)
@@ -918,9 +1091,17 @@ runAction action m =
                     let
                         a = (S.selFrom d.sel).line
                         b = (S.selTo d.sel).line
-                        text = String.concat (List.map (\t -> t ++ "\n") (Buffer.slice a (b + 1) buf))
+                        text =
+                            String.concat
+                                (List.map
+                                    (\t -> t ++ "\n")
+                                    (Buffer.slice a (b + 1) buf))
                     in
-                        plain (say ("yanked " ++ String.fromInt (b - a + 1) ++ " line(s)") { m | register = text })
+                        plain
+                            (say
+                                ("yanked " ++ String.fromInt (b - a + 1)
+                                    ++ " line(s)")
+                                { m | register = text })
 
                 "join_lines" ->
                     plain (joinLines m)
@@ -953,16 +1134,49 @@ runAction action m =
                     plain { m | await = AwaitSurroundFrom }
 
                 "insert" ->
-                    plain (startInsert (\x -> { x | sel = S.single (S.selFrom x.sel) }) m)
+                    plain
+                        (startInsert
+                            (\x -> { x | sel = S.single (S.selFrom x.sel) })
+                            m)
 
                 "append" ->
-                    plain (startInsert (\x -> { x | sel = S.single (afterPos x.buffer (S.selTo x.sel)) }) m)
+                    plain
+                        (startInsert
+                            (\x ->
+                                { x
+                                    | sel =
+                                        S.single
+                                            (afterPos x.buffer (S.selTo x.sel))
+                                })
+                            m)
 
                 "insert_line_start" ->
-                    plain (startInsert (\x -> { x | sel = S.single (pos h.line (Motion.firstNonBlank x.buffer h.line)) }) m)
+                    plain
+                        (startInsert
+                            (\x ->
+                                { x
+                                    | sel =
+                                        S.single
+                                            (pos
+                                                h.line
+                                                (Motion.firstNonBlank
+                                                    x.buffer
+                                                    h.line))
+                                })
+                            m)
 
                 "append_line_end" ->
-                    plain (startInsert (\x -> { x | sel = S.single (pos h.line (S.lineLen h.line x.buffer)) }) m)
+                    plain
+                        (startInsert
+                            (\x ->
+                                { x
+                                    | sel =
+                                        S.single
+                                            (pos
+                                                h.line
+                                                (S.lineLen h.line x.buffer))
+                                })
+                            m)
 
                 "open_below" ->
                     plain (openLine True m)
@@ -977,7 +1191,8 @@ runAction action m =
                     plain { m | mode = Prompt (SearchPrompt True), prompt = "" }
 
                 "search_backward" ->
-                    plain { m | mode = Prompt (SearchPrompt False), prompt = "" }
+                    plain
+                        { m | mode = Prompt (SearchPrompt False), prompt = "" }
 
                 "search_next" ->
                     plain (searchNext m.searchFwd m)
@@ -993,7 +1208,10 @@ runAction action m =
                             plain (fail "no word under the cursor" m)
 
                         else
-                            plain (searchNext True { m | search = word, searchFwd = True })
+                            plain
+                                (searchNext
+                                    True
+                                    { m | search = word, searchFwd = True })
 
                 "command_mode" ->
                     plain { m | mode = Prompt CommandPrompt, prompt = "" }
@@ -1005,7 +1223,9 @@ runAction action m =
                     let
                         dir = dirOf d.path
                     in
-                        ( say "listing files…" m, [ filesEffect ("files in " ++ dir) dir ] )
+                        ( say "listing files…" m
+                        , [ filesEffect ("files in " ++ dir) dir ]
+                        )
 
                 "grep" ->
                     plain { m | mode = Prompt GrepPrompt, prompt = "" }
@@ -1017,10 +1237,26 @@ runAction action m =
                     toggleTree m
 
                 "clipboard_yank" ->
-                    ( m, [ shellEffect ClipCopy "sh" [ "-c", clipCopyScript ] [] (selectedText d) ] )
+                    ( m
+                    , [ shellEffect
+                            ClipCopy
+                            "sh"
+                            [ "-c", clipCopyScript ]
+                            []
+                            (selectedText d)
+                      ]
+                    )
 
                 "clipboard_paste" ->
-                    ( m, [ shellEffect ClipPaste "sh" [ "-c", clipPasteScript ] [] "" ] )
+                    ( m
+                    , [ shellEffect
+                            ClipPaste
+                            "sh"
+                            [ "-c", clipPasteScript ]
+                            []
+                            ""
+                      ]
+                    )
 
                 "help" ->
                     plain (helpPicker m)
@@ -1044,6 +1280,7 @@ afterPos buf p =
 reverseFind : FindKind -> FindKind
 reverseFind k =
     case k of
+
         FindNext ->
             FindPrev
 
@@ -1064,6 +1301,7 @@ doFind kind ch m =
         h = d.sel.head
     in
         case Motion.findChar kind ch d.buffer h of
+
             Just p ->
                 selectMotion { anchor = h, head = p } m
 
@@ -1077,6 +1315,7 @@ awaitKey aw ch m =
         d = currentDoc m
     in
         case aw of
+
             AwaitFind kind ->
                 let
                     m2 = doFind kind ch { m | lastFind = Just ( kind, ch ) }
@@ -1088,6 +1327,7 @@ awaitKey aw ch m =
 
             AwaitObject inner ->
                 case Motion.textObject inner ch d.buffer d.sel of
+
                     Just s ->
                         plain (setDoc { d | sel = s } m)
 
@@ -1119,7 +1359,10 @@ selectLine down m =
                 last = Buffer.lineCount buf - 1
                 from = S.selFrom d.sel
                 to = S.selTo d.sel
-                full = from.col == 0 && to.col >= S.lineLen to.line buf && not (S.isCollapsed d.sel && S.lineLen to.line buf > 0)
+                full =
+                    from.col == 0 && to.col >= S.lineLen to.line buf
+                        && not
+                               (S.isCollapsed d.sel && S.lineLen to.line buf > 0)
                 ( a, b ) =
                     if not full then
                         ( from.line, to.line )
@@ -1131,11 +1374,16 @@ selectLine down m =
                         ( max 0 (from.line - 1), to.line )
             in
                 if down then
-                    { d | sel = { anchor = pos a 0, head = pos b (S.lineLen b buf) } }
+                    { d
+                        | sel =
+                            { anchor = pos a 0, head = pos b (S.lineLen b buf) }
+                    }
 
                 else
-                    { d | sel = { anchor = pos b (S.lineLen b buf), head = pos a 0 } }
-        )
+                    { d
+                        | sel =
+                            { anchor = pos b (S.lineLen b buf), head = pos a 0 }
+                    })
         m
 
 
@@ -1148,7 +1396,9 @@ deleteSelection m =
         buf = S.deleteRange d.sel.anchor d.sel.head d.buffer
         p = S.clampNormal buf from
     in
-        setDoc (change buf (S.single p) d) { m | register = text, extend = False }
+        setDoc
+            (change buf (S.single p) d)
+            { m | register = text, extend = False }
 
 
 changeSelection : Model -> Model
@@ -1159,7 +1409,10 @@ changeSelection m =
         to = S.selTo d.sel
         text = selectedText d
         -- Changing whole lines keeps the line break, as Vim's `cc` does.
-        keepNewline = to.col >= S.lineLen to.line d.buffer && to.line < Buffer.lineCount d.buffer - 1 && from.col == 0
+        keepNewline =
+            to.col >= S.lineLen to.line d.buffer
+                && to.line < Buffer.lineCount d.buffer - 1
+                && from.col == 0
         to2 =
             if keepNewline then
                 if to.col == 0 then
@@ -1181,8 +1434,7 @@ changeSelection m =
                     let
                         buf = S.deleteRange from to2 x.buffer
                     in
-                        modify buf (S.single from) x
-            )
+                        modify buf (S.single from) x)
             { m | register = text }
 
 
@@ -1206,10 +1458,14 @@ deleteToLineEnd andInsert m =
                 buf = S.deleteRange h (pos h.line (len - 1)) d.buffer
             in
                 if andInsert then
-                    startInsert (\x -> modify buf (S.single h) x) { m | register = text }
+                    startInsert
+                        (\x -> modify buf (S.single h) x)
+                        { m | register = text }
 
                 else
-                    setDoc (change buf (S.single (S.clampNormal buf h)) d) { m | register = text }
+                    setDoc
+                        (change buf (S.single (S.clampNormal buf h)) d)
+                        { m | register = text }
 
 
 pasteText : Bool -> String -> Model -> Model
@@ -1232,7 +1488,9 @@ pasteText after text m =
                             ( pos (to.line + 1) 0, text )
 
                         else
-                            ( pos to.line (S.lineLen to.line buf), "\n" ++ String.dropRight 1 text )
+                            ( pos to.line (S.lineLen to.line buf)
+                            , "\n" ++ String.dropRight 1 text
+                            )
 
                     else
                         ( pos from.line 0, text )
@@ -1251,7 +1509,12 @@ pasteText after text m =
                     at
             headPos = S.prevPos buf2 end
         in
-            setDoc (change buf2 { anchor = anchor, head = S.maxPos anchor headPos } d) m
+            setDoc
+                (change
+                    buf2
+                    { anchor = anchor, head = S.maxPos anchor headPos }
+                    d)
+                m
 
 
 replaceChars : String -> Model -> Model
@@ -1281,8 +1544,12 @@ replaceChars ch m =
                     t
 
                 else
-                    String.left a t ++ String.repeat (b - a + 1) ch ++ String.dropLeft (b + 1) t
-        newLines = List.indexedMap (\i t -> one (from.line + i) t) (Buffer.slice from.line (to.line + 1) buf)
+                    String.left a t ++ String.repeat (b - a + 1) ch
+                        ++ String.dropLeft (b + 1) t
+        newLines =
+            List.indexedMap
+                (\i t -> one (from.line + i) t)
+                (Buffer.slice from.line (to.line + 1) buf)
     in
         if ch == "\n" then
             let
@@ -1292,7 +1559,12 @@ replaceChars ch m =
                 setDoc (change buf3 (S.single (pos (from.line + 1) 0)) d) m
 
         else
-            setDoc (change (Buffer.replaceLines from.line (to.line + 1) newLines buf) d.sel d) m
+            setDoc
+                (change
+                    (Buffer.replaceLines from.line (to.line + 1) newLines buf)
+                    d.sel
+                    d)
+                m
 
 
 joinLines : Model -> Model
@@ -1312,6 +1584,7 @@ joinLines m =
                 lines = Buffer.slice a (min last b + 1) buf
                 join acc rest =
                     case rest of
+
                         [] ->
                             acc
 
@@ -1324,16 +1597,26 @@ joinLines m =
                                     join ( base, String.length base ) more
 
                                 else
-                                    join ( base ++ " " ++ tt, String.length base ) more
+                                    join
+                                        ( base ++ " " ++ tt
+                                        , String.length base
+                                        )
+                                        more
                 ( joined, col ) =
                     case lines of
+
                         first :: rest ->
                             join ( first, 0 ) rest
 
                         [] ->
                             ( "", 0 )
             in
-                setDoc (change (Buffer.replaceLines a (min last b + 1) [ joined ] buf) (S.single (pos a col)) d) m
+                setDoc
+                    (change
+                        (Buffer.replaceLines a (min last b + 1) [ joined ] buf)
+                        (S.single (pos a col))
+                        d)
+                    m
 
 
 toggleCase : Model -> Model
@@ -1378,7 +1661,8 @@ indentLines right m =
 
             else
                 let
-                    spaces = String.length t - String.length (String.trimStart t)
+                    spaces =
+                        String.length t - String.length (String.trimStart t)
                     n = min tw (min spaces (String.length (leadingWs t)))
                 in
                     String.dropLeft n t
@@ -1386,7 +1670,9 @@ indentLines right m =
         buf2 = Buffer.replaceLines a (b + 1) newLines d.buffer
         fix p = S.clampPos buf2 p
     in
-        setDoc (change buf2 { anchor = fix d.sel.anchor, head = fix d.sel.head } d) m
+        setDoc
+            (change buf2 { anchor = fix d.sel.anchor, head = fix d.sel.head } d)
+            m
 
 
 undo : Model -> Model
@@ -1395,6 +1681,7 @@ undo m =
         d = currentDoc m
     in
         case d.undo of
+
             s :: rest ->
                 setDoc
                     { d
@@ -1403,7 +1690,12 @@ undo m =
                         , version = s.version
                         , undo = rest
                         , undoCount = max 0 (d.undoCount - 1)
-                        , redo = { buffer = d.buffer, sel = d.sel, version = d.version } :: d.redo
+                        , redo =
+                            { buffer = d.buffer
+                            , sel = d.sel
+                            , version = d.version
+                            }
+                                :: d.redo
                     }
                     m
 
@@ -1417,6 +1709,7 @@ redo m =
         d = currentDoc m
     in
         case d.redo of
+
             s :: rest ->
                 setDoc
                     { d
@@ -1424,7 +1717,12 @@ redo m =
                         , sel = s.sel
                         , version = s.version
                         , redo = rest
-                        , undo = { buffer = d.buffer, sel = d.sel, version = d.version } :: d.undo
+                        , undo =
+                            { buffer = d.buffer
+                            , sel = d.sel
+                            , version = d.version
+                            }
+                                :: d.undo
                         , undoCount = d.undoCount + 1
                     }
                     m
@@ -1447,12 +1745,13 @@ repeatChange m =
                         let
                             ( next, e ) = handleKey k acc
                         in
-                            ( next, effs ++ e )
-                    )
+                            ( next, effs ++ e ))
                     ( { m | replaying = True }, [] )
                     keys
         in
-            ( { m2 | replaying = False, noRecord = True, lastChange = keys }, effects )
+            ( { m2 | replaying = False, noRecord = True, lastChange = keys }
+            , effects
+            )
 
 
 openLine : Bool -> Model -> Model
@@ -1469,7 +1768,11 @@ openLine below m =
                 h.line
     in
         startInsert
-            (\x -> modify (Buffer.replaceLines at at [ indent ] x.buffer) (S.single (pos at (String.length indent))) x)
+            (\x ->
+                modify
+                    (Buffer.replaceLines at at [ indent ] x.buffer)
+                    (S.single (pos at (String.length indent)))
+                    x)
             m
 
 
@@ -1488,7 +1791,8 @@ surroundAdd ch m =
 
             else
                 1
-        closeAt = pos to.line (min (S.lineLen to.line buf2) (to.col + shift))
+        closeAt =
+            pos to.line (min (S.lineLen to.line buf2) (to.col + shift))
     in
         setDoc (change buf2 { anchor = from, head = closeAt } d) m
 
@@ -1499,14 +1803,18 @@ surroundReplace ch replacement m =
         d = currentDoc m
     in
         case Motion.surroundPair ch d.buffer d.sel of
+
             Just ( a, b ) ->
                 case replacement of
+
                     Nothing ->
                         let
                             buf1 = S.deleteRange b b d.buffer
                             buf2 = S.deleteRange a a buf1
                         in
-                            setDoc (change buf2 (S.single (S.clampNormal buf2 a)) d) m
+                            setDoc
+                                (change buf2 (S.single (S.clampNormal buf2 a)) d)
+                                m
 
                     Just r ->
                         let
@@ -1523,8 +1831,6 @@ surroundReplace ch replacement m =
 
 
 -- ── Search ─────────────────────────────────────────────────────────
-
-
 searchNext : Bool -> Model -> Model
 searchNext forward m =
     if m.search == "" then
@@ -1534,12 +1840,28 @@ searchNext forward m =
         let
             d = currentDoc m
         in
-            case findText forward m.search d.buffer (if forward then S.selTo d.sel else S.selFrom d.sel) of
+            case findText
+                     forward
+                     m.search
+                     d.buffer
+                     (if forward then
+                         S.selTo d.sel
+
+                     else
+                         S.selFrom d.sel) of
+
                 Just ( p, wrapped ) ->
                     let
                         m2 = pushJump m
-                        endP = pos p.line (p.col + String.length m.search - 1)
-                        m3 = setDoc { d | sel = { anchor = p, head = endP }, wantCol = endP.col } m2
+                        endP =
+                            pos p.line (p.col + String.length m.search - 1)
+                        m3 =
+                            setDoc
+                                { d
+                                    | sel = { anchor = p, head = endP }
+                                    , wantCol = endP.col
+                                }
+                                m2
                     in
                         if wrapped then
                             say "search wrapped" m3
@@ -1565,6 +1887,7 @@ findText forward needle buf from =
 
             else
                 case inLine i (\c -> i /= from.line || c > from.col) of
+
                     c :: _ ->
                         Just ( pos i c, False )
 
@@ -1576,6 +1899,7 @@ findText forward needle buf from =
 
             else
                 case inLine i (\c -> i /= from.line || c <= from.col) of
+
                     c :: _ ->
                         Just ( pos i c, True )
 
@@ -1586,7 +1910,9 @@ findText forward needle buf from =
                 wrapBwd (count - 1)
 
             else
-                case List.reverse (inLine i (\c -> i /= from.line || c < from.col)) of
+                case List.reverse
+                         (inLine i (\c -> i /= from.line || c < from.col)) of
+
                     c :: _ ->
                         Just ( pos i c, False )
 
@@ -1597,7 +1923,9 @@ findText forward needle buf from =
                 Nothing
 
             else
-                case List.reverse (inLine i (\c -> i /= from.line || c >= from.col)) of
+                case List.reverse
+                         (inLine i (\c -> i /= from.line || c >= from.col)) of
+
                     c :: _ ->
                         Just ( pos i c, True )
 
@@ -1612,11 +1940,10 @@ findText forward needle buf from =
 
 
 -- ── Insert mode ────────────────────────────────────────────────────
-
-
 insertKey : String -> Model -> ( Model, List Effect )
 insertKey k m =
     case Config.lookupInsert k m.config of
+
         Just action ->
             if action == "normal_mode" then
                 plain (leaveInsert m)
@@ -1645,6 +1972,7 @@ insertKeyDefault k m =
             setDoc { d | sel = S.single (S.clampPos buf p), wantCol = p.col } m
     in
         case k of
+
             "esc" ->
                 leaveInsert m
 
@@ -1659,9 +1987,19 @@ insertKeyDefault k m =
 
                         else
                             first
-                    b2 = Buffer.replaceLines h.line (h.line + 1) [ firstKept, indent ++ rest ] buf
+                    b2 =
+                        Buffer.replaceLines
+                            h.line
+                            (h.line + 1)
+                            [ firstKept, indent ++ rest ]
+                            buf
                 in
-                    setDoc (modify b2 (S.single (pos (h.line + 1) (String.length indent))) d) m
+                    setDoc
+                        (modify
+                            b2
+                            (S.single (pos (h.line + 1) (String.length indent)))
+                            d)
+                        m
 
             "tab" ->
                 typeText (String.repeat m.config.editor.tabWidth " ")
@@ -1698,23 +2036,33 @@ insertKeyDefault k m =
                         before = String.left h.col line
                         noBlank = String.trimEnd before
                         chars = List.reverse (String.toList noBlank)
-                        isW c =
-                            Char.isAlpha c || Char.isDigit c || c == '_'
+                        isW c = Char.isAlpha c || Char.isDigit c || c == '_'
                         wordLen =
                             case chars of
+
                                 c :: _ ->
                                     if isW c then
                                         List.length (takeWhileList isW chars)
 
                                     else
-                                        List.length (takeWhileList (\x -> not (isW x) && x /= ' ' && x /= '\t') chars)
+                                        List.length
+                                            (takeWhileList
+                                                (\x ->
+                                                    not (isW x) && x /= ' '
+                                                        && x /= '\t')
+                                                chars)
 
                                 [] ->
                                     0
                         start = String.length noBlank - wordLen
                         p = pos h.line start
                     in
-                        setDoc (modify (S.deleteRange p (pos h.line (h.col - 1)) buf) (S.single p) d) m
+                        setDoc
+                            (modify
+                                (S.deleteRange p (pos h.line (h.col - 1)) buf)
+                                (S.single p)
+                                d)
+                            m
 
             "C-u" ->
                 if h.col == 0 then
@@ -1724,7 +2072,12 @@ insertKeyDefault k m =
                     let
                         p = pos h.line 0
                     in
-                        setDoc (modify (S.deleteRange p (pos h.line (h.col - 1)) buf) (S.single p) d) m
+                        setDoc
+                            (modify
+                                (S.deleteRange p (pos h.line (h.col - 1)) buf)
+                                (S.single p)
+                                d)
+                            m
 
             "left" ->
                 moveTo (S.prevPos buf h)
@@ -1736,7 +2089,8 @@ insertKeyDefault k m =
                 moveTo (pos (max 0 (h.line - 1)) d.wantCol)
 
             "down" ->
-                moveTo (pos (min (Buffer.lineCount buf - 1) (h.line + 1)) d.wantCol)
+                moveTo
+                    (pos (min (Buffer.lineCount buf - 1) (h.line + 1)) d.wantCol)
 
             "home" ->
                 moveTo (pos h.line 0)
@@ -1746,6 +2100,7 @@ insertKeyDefault k m =
 
             _ ->
                 case Keymap.keyChar k of
+
                     Just t ->
                         typeText t
 
@@ -1756,6 +2111,7 @@ insertKeyDefault k m =
 takeWhileList : (a -> Bool) -> List a -> List a
 takeWhileList p xs =
     case xs of
+
         x :: rest ->
             if p x then
                 x :: takeWhileList p rest
@@ -1770,6 +2126,7 @@ takeWhileList p xs =
 onPaste : String -> Model -> ( Model, List Effect )
 onPaste text m =
     case m.mode of
+
         Insert ->
             let
                 d = currentDoc m
@@ -1782,8 +2139,16 @@ onPaste text m =
 
         Picking ->
             case m.picker of
+
                 Just p ->
-                    plain { m | picker = Just (Picker.setFilter (p.filter ++ String.replace "\n" " " text) p) }
+                    plain
+                        { m
+                            | picker =
+                                Just
+                                    (Picker.setFilter
+                                        (p.filter ++ String.replace "\n" " " text)
+                                        p)
+                        }
 
                 Nothing ->
                     plain m
@@ -1793,11 +2158,10 @@ onPaste text m =
 
 
 -- ── Prompt (: / ? and grep) ────────────────────────────────────────
-
-
 promptKey : PromptKind -> String -> Model -> ( Model, List Effect )
 promptKey kind k m =
     case k of
+
         "esc" ->
             plain { m | mode = Normal, prompt = "" }
 
@@ -1807,6 +2171,7 @@ promptKey kind k m =
                 m2 = { m | mode = Normal, prompt = "" }
             in
                 case kind of
+
                     CommandPrompt ->
                         execCommand text m2
 
@@ -1815,14 +2180,19 @@ promptKey kind k m =
                             plain (searchNext fwd { m2 | searchFwd = fwd })
 
                         else
-                            plain (searchNext fwd { m2 | search = text, searchFwd = fwd })
+                            plain
+                                (searchNext
+                                    fwd
+                                    { m2 | search = text, searchFwd = fwd })
 
                     GrepPrompt ->
                         if String.trim text == "" then
                             plain m2
 
                         else
-                            ( say ("grep " ++ text ++ "…") m2, [ grepEffect text ] )
+                            ( say ("grep " ++ text ++ "…") m2
+                            , [ grepEffect text ]
+                            )
 
         "bs" ->
             if m.prompt == "" then
@@ -1832,13 +2202,32 @@ promptKey kind k m =
                 plain { m | prompt = String.dropRight 1 m.prompt }
 
         "C-w" ->
-            plain { m | prompt = String.trimEnd (String.join " " (List.reverse (List.drop 1 (List.reverse (String.split " " (String.trimEnd m.prompt)))))) ++ (if String.contains " " (String.trimEnd m.prompt) then " " else "") }
+            plain
+                { m
+                    | prompt =
+                        String.trimEnd
+                            (String.join
+                                " "
+                                (List.reverse
+                                    (List.drop
+                                        1
+                                        (List.reverse
+                                            (String.split
+                                                " "
+                                                (String.trimEnd m.prompt))))))
+                            ++ (if String.contains " " (String.trimEnd m.prompt) then
+                                   " "
+
+                               else
+                                   "")
+                }
 
         "C-u" ->
             plain { m | prompt = "" }
 
         _ ->
             case Keymap.keyChar k of
+
                 Just t ->
                     plain { m | prompt = m.prompt ++ t }
 
@@ -1847,45 +2236,73 @@ promptKey kind k m =
 
 
 -- ── Commands ───────────────────────────────────────────────────────
-
-
 {-| Split a command line into words; '...' and "..." group words. -}
 splitArgs : String -> List String
 splitArgs text =
     let
         go cs cur inQuote acc =
             case cs of
+
                 [] ->
                     List.reverse (flush cur acc)
 
                 c :: rest ->
                     case inQuote of
+
                         Just q ->
                             if c == q then
-                                go rest (Just (Maybe.withDefault "" cur)) Nothing acc
+                                go
+                                    rest
+                                    (Just (Maybe.withDefault "" cur))
+                                    Nothing
+                                    acc
 
                             else if c == '\\' && q == '"' then
                                 case rest of
+
                                     n :: more ->
-                                        go more (Just (Maybe.withDefault "" cur ++ String.fromChar n)) inQuote acc
+                                        go
+                                            more
+                                            (Just
+                                                (Maybe.withDefault "" cur
+                                                    ++ String.fromChar n))
+                                            inQuote
+                                            acc
 
                                     [] ->
                                         go rest cur inQuote acc
 
                             else
-                                go rest (Just (Maybe.withDefault "" cur ++ String.fromChar c)) inQuote acc
+                                go
+                                    rest
+                                    (Just
+                                        (Maybe.withDefault "" cur
+                                            ++ String.fromChar c))
+                                    inQuote
+                                    acc
 
                         Nothing ->
                             if c == ' ' || c == '\t' then
                                 go rest Nothing Nothing (flush cur acc)
 
                             else if c == '"' || c == '\'' then
-                                go rest (Just (Maybe.withDefault "" cur)) (Just c) acc
+                                go
+                                    rest
+                                    (Just (Maybe.withDefault "" cur))
+                                    (Just c)
+                                    acc
 
                             else
-                                go rest (Just (Maybe.withDefault "" cur ++ String.fromChar c)) Nothing acc
+                                go
+                                    rest
+                                    (Just
+                                        (Maybe.withDefault "" cur
+                                            ++ String.fromChar c))
+                                    Nothing
+                                    acc
         flush cur acc =
             case cur of
+
                 Just w ->
                     w :: acc
 
@@ -1900,14 +2317,19 @@ execCommand input m =
     let
         words = splitArgs (String.trim input)
         restText =
-            String.trim (String.dropLeft (String.length (Maybe.withDefault "" (List.head words))) (String.trim input))
+            String.trim
+                (String.dropLeft
+                    (String.length (Maybe.withDefault "" (List.head words)))
+                    (String.trim input))
     in
         case words of
+
             [] ->
                 plain m
 
             name :: args ->
                 case String.toInt name of
+
                     Just n ->
                         plain (goToLine n 1 (pushJump m))
 
@@ -1918,6 +2340,7 @@ execCommand input m =
 builtinCommand : String -> List String -> String -> Model -> ( Model, List Effect )
 builtinCommand name args restText m =
     case name of
+
         "w" ->
             save (Maybe.withDefault "" (List.head args)) False m
 
@@ -1962,10 +2385,10 @@ builtinCommand name args restText m =
             plain (cycleBuffer 1 m)
 
         "bp" ->
-            plain (cycleBuffer -1 m)
+            plain (cycleBuffer (-1) m)
 
         "bprev" ->
-            plain (cycleBuffer -1 m)
+            plain (cycleBuffer (-1) m)
 
         "bc" ->
             plain (closeBuffer False m)
@@ -1990,6 +2413,7 @@ builtinCommand name args restText m =
 
         _ ->
             case Dict.get name m.config.commands of
+
                 Just line ->
                     userCommand name line restText m
 
@@ -2010,12 +2434,17 @@ goToLine line col m =
 quit : Bool -> Model -> ( Model, List Effect )
 quit force m =
     case List.filter isDirty m.docs of
+
         d :: _ ->
             if force then
                 ( { m | quit = True }, [ Quit 0 ] )
 
             else
-                plain (fail ("unsaved changes in " ++ docName d ++ ": :w to write, :q! to quit anyway") m)
+                plain
+                    (fail
+                        ("unsaved changes in " ++ docName d
+                            ++ ": :w to write, :q! to quit anyway")
+                        m)
 
         [] ->
             ( { m | quit = True }, [ Quit 0 ] )
@@ -2046,13 +2475,21 @@ save pathArg quitAfter m =
 
         else
             ( say ("writing " ++ path ++ "…") m
-            , [ WriteFile { docId = d.id, path = path, text = Buffer.toText d.finalNewline d.buffer, version = d.version, quitAfter = quitAfter } ]
+            , [ WriteFile
+                    { docId = d.id
+                    , path = path
+                    , text = Buffer.toText d.finalNewline d.buffer
+                    , version = d.version
+                    , quitAfter = quitAfter
+                    }
+              ]
             )
 
 
 onFileWritten : { docId : Int, path : String, version : Int, quitAfter : Bool } -> Result Error () -> Model -> ( Model, List Effect )
 onFileWritten info result m =
     case result of
+
         Ok _ ->
             let
                 m2 =
@@ -2061,21 +2498,29 @@ onFileWritten info result m =
                             List.map
                                 (\d ->
                                     if d.id == info.docId then
-                                        { d | path = info.path, savedVersion = info.version, isNew = False }
+                                        { d
+                                            | path = info.path
+                                            , savedVersion = info.version
+                                            , isNew = False
+                                        }
 
                                     else
-                                        d
-                                )
+                                        d)
                                 m.docs
                     }
                 lines =
                     case List.filter (\d -> d.id == info.docId) m2.docs of
+
                         d :: _ ->
                             Buffer.lineCount d.buffer
 
                         [] ->
                             0
-                m3 = say ("written " ++ info.path ++ " (" ++ String.fromInt lines ++ " lines)") m2
+                m3 =
+                    say
+                        ("written " ++ info.path ++ " (" ++ String.fromInt lines
+                            ++ " lines)")
+                        m2
             in
                 if info.quitAfter then
                     quit False m3
@@ -2084,7 +2529,10 @@ onFileWritten info result m =
                     plain m3
 
         Err e ->
-            plain (fail ("cannot write " ++ info.path ++ ": " ++ Error.toString e) m)
+            plain
+                (fail
+                    ("cannot write " ++ info.path ++ ": " ++ Error.toString e)
+                    m)
 
 
 normPath : String -> String
@@ -2113,12 +2561,16 @@ is ignored). -}
 parseTarget : String -> { path : String, line : Int, col : Int }
 parseTarget text =
     case String.split ":" text of
+
         p :: l :: rest ->
             case String.toInt l of
+
                 Just line ->
                     let
                         col =
-                            Maybe.withDefault 1 (Maybe.andThen String.toInt (List.head rest))
+                            Maybe.withDefault
+                                1
+                                (Maybe.andThen String.toInt (List.head rest))
                     in
                         { path = normPath p, line = line, col = col }
 
@@ -2137,6 +2589,7 @@ openEffect t =
 openCommand : List String -> Model -> ( Model, List Effect )
 openCommand args m =
     case args of
+
         target :: _ ->
             openTarget target m
 
@@ -2154,6 +2607,7 @@ openTarget text m =
 
         else
             case List.filter (\d -> d.path == t.path) m.docs of
+
                 d :: _ ->
                     let
                         m2 = { m | current = d.id }
@@ -2165,31 +2619,56 @@ openTarget text m =
                             plain m2
 
                 [] ->
-                    ( say ("opening " ++ t.path ++ "…") (pushJump m), [ openEffect t ] )
+                    ( say ("opening " ++ t.path ++ "…") (pushJump m)
+                    , [ openEffect t ]
+                    )
 
 
 onFileRead : { path : String, line : Int, col : Int } -> Result Error (Maybe String) -> Model -> ( Model, List Effect )
 onFileRead t result m =
     case List.filter (\d -> d.path == t.path) m.docs of
+
         existing :: _ ->
             plain { m | current = existing.id }
 
         [] ->
             case result of
+
                 Ok contents ->
                     let
                         id = m.nextId
                         doc =
                             case contents of
+
                                 Just text ->
-                                    newDoc id t.path (Buffer.fromText text) (text == "" || String.endsWith "\n" text) False
+                                    newDoc
+                                        id
+                                        t.path
+                                        (Buffer.fromText text)
+                                        (text == "" || String.endsWith "\n" text)
+                                        False
 
                                 Nothing ->
-                                    newDoc id t.path (Buffer.fromLines [ "" ]) True True
+                                    newDoc
+                                        id
+                                        t.path
+                                        (Buffer.fromLines [ "" ])
+                                        True
+                                        True
                         -- A clean, empty scratch buffer gives way to the first file.
                         keep =
-                            List.filter (\d -> not (d.path == "" && not (isDirty d) && Buffer.toLines d.buffer == [ "" ])) m.docs
-                        m2 = { m | docs = keep ++ [ doc ], current = id, nextId = id + 1 }
+                            List.filter
+                                (\d ->
+                                    not
+                                        (d.path == "" && not (isDirty d)
+                                            && Buffer.toLines d.buffer == [ "" ]))
+                                m.docs
+                        m2 =
+                            { m
+                                | docs = keep ++ [ doc ]
+                                , current = id
+                                , nextId = id + 1
+                            }
                         m3 =
                             if t.line > 0 then
                                 goToLine t.line t.col m2
@@ -2198,8 +2677,12 @@ onFileRead t result m =
                                 m2
                         note =
                             case contents of
+
                                 Just _ ->
-                                    t.path ++ " (" ++ String.fromInt (Buffer.lineCount doc.buffer) ++ " lines)"
+                                    t.path ++ " ("
+                                        ++ String.fromInt
+                                               (Buffer.lineCount doc.buffer)
+                                        ++ " lines)"
 
                                 Nothing ->
                                     t.path ++ " [new file]"
@@ -2211,7 +2694,10 @@ onFileRead t result m =
                             plain (say note m3)
 
                 Err e ->
-                    plain (fail ("cannot open " ++ t.path ++ ": " ++ Error.toString e) m)
+                    plain
+                        (fail
+                            ("cannot open " ++ t.path ++ ": " ++ Error.toString e)
+                            m)
 
 
 cycleBuffer : Int -> Model -> Model
@@ -2220,7 +2706,8 @@ cycleBuffer delta m =
         ids = List.map .id m.docs
         n = List.length ids
         idx =
-            Maybe.withDefault 0
+            Maybe.withDefault
+                0
                 (List.head
                     (List.filterMap
                         (\( i, id ) ->
@@ -2228,12 +2715,12 @@ cycleBuffer delta m =
                                 Just i
 
                             else
-                                Nothing
-                        )
-                        (List.indexedMap (\i id -> ( i, id )) ids)
-                    )
-                )
-        next = Maybe.withDefault m.current (List.head (List.drop (modBy n (idx + delta)) ids))
+                                Nothing)
+                        (List.indexedMap (\i id -> ( i, id )) ids)))
+        next =
+            Maybe.withDefault
+                m.current
+                (List.head (List.drop (modBy n (idx + delta)) ids))
         m2 = { m | current = next }
     in
         say (docName (currentDoc m2)) m2
@@ -2249,38 +2736,67 @@ closeBuffer force m =
 
         else
             case List.filter (\x -> x.id /= d.id) m.docs of
+
                 [] ->
-                    say "closed; empty scratch buffer" { m | docs = [ newDoc m.nextId "" (Buffer.fromLines [ "" ]) True True ], current = m.nextId, nextId = m.nextId + 1 }
+                    say
+                        "closed; empty scratch buffer"
+                        { m
+                            | docs =
+                                [ newDoc
+                                      m.nextId
+                                      ""
+                                      (Buffer.fromLines [ "" ])
+                                      True
+                                      True
+                                ]
+                            , current = m.nextId
+                            , nextId = m.nextId + 1
+                        }
 
                 rest ->
                     let
-                        next = Maybe.withDefault 0 (Maybe.map .id (List.head (List.reverse rest)))
+                        next =
+                            Maybe.withDefault
+                                0
+                                (Maybe.map .id (List.head (List.reverse rest)))
                     in
-                        say ("closed " ++ docName d) { m | docs = rest, current = next }
+                        say
+                            ("closed " ++ docName d)
+                            { m | docs = rest, current = next }
 
 
 -- ── Shell commands ─────────────────────────────────────────────────
-
-
 shellEffect : Purpose -> String -> List String -> List ( String, String ) -> String -> Effect
 shellEffect purpose program args env stdin =
-    RunShell { purpose = purpose, program = program, args = args, env = env, stdin = stdin }
+    RunShell
+        { purpose = purpose
+        , program = program
+        , args = args
+        , env = env
+        , stdin = stdin
+        }
 
 
 filesEffect : String -> String -> Effect
 filesEffect title dir =
-    shellEffect (FilesPicker title)
+    shellEffect
+        (FilesPicker title)
         "sh"
-        [ "-c", "if command -v fd >/dev/null 2>&1; then fd --type f --hidden --exclude .git . \"$KITE_DIR\"; elif [ \"$KITE_DIR\" = . ] && git rev-parse >/dev/null 2>&1; then git ls-files; else find \"$KITE_DIR\" -type f -not -path '*/.git/*'; fi" ]
+        [ "-c"
+        , "if command -v fd >/dev/null 2>&1; then fd --type f --hidden --exclude .git . \"$KITE_DIR\"; elif [ \"$KITE_DIR\" = . ] && git rev-parse >/dev/null 2>&1; then git ls-files; else find \"$KITE_DIR\" -type f -not -path '*/.git/*'; fi"
+        ]
         [ ( "KITE_DIR", dir ) ]
         ""
 
 
 grepEffect : String -> Effect
 grepEffect pattern =
-    shellEffect (GrepPicker pattern)
+    shellEffect
+        (GrepPicker pattern)
         "sh"
-        [ "-c", "if command -v rg >/dev/null 2>&1; then rg --vimgrep --smart-case --max-columns 300 --max-columns-preview -- \"$KITE_ARGS\" .; else grep -rnI -- \"$KITE_ARGS\" .; fi" ]
+        [ "-c"
+        , "if command -v rg >/dev/null 2>&1; then rg --vimgrep --smart-case --max-columns 300 --max-columns-preview -- \"$KITE_ARGS\" .; else grep -rnI -- \"$KITE_ARGS\" .; fi"
+        ]
         [ ( "KITE_ARGS", pattern ) ]
         ""
 
@@ -2300,7 +2816,13 @@ when the selection is only the cursor. -}
 commandTarget : Doc -> ( Target, String )
 commandTarget d =
     if S.isCollapsed d.sel then
-        ( { docId = d.id, version = d.version, from = pos 0 0, to = Motion.lastPos d.buffer, whole = True, endsWithNewline = d.finalNewline }
+        ( { docId = d.id
+          , version = d.version
+          , from = pos 0 0
+          , to = Motion.lastPos d.buffer
+          , whole = True
+          , endsWithNewline = d.finalNewline
+          }
         , Buffer.toText d.finalNewline d.buffer
         )
 
@@ -2308,7 +2830,13 @@ commandTarget d =
         let
             text = selectedText d
         in
-            ( { docId = d.id, version = d.version, from = S.selFrom d.sel, to = S.selTo d.sel, whole = False, endsWithNewline = String.endsWith "\n" text }
+            ( { docId = d.id
+              , version = d.version
+              , from = S.selFrom d.sel
+              , to = S.selTo d.sel
+              , whole = False
+              , endsWithNewline = String.endsWith "\n" text
+              }
             , text
             )
 
@@ -2341,7 +2869,13 @@ userCommand name line args m =
         ( target, input ) = commandTarget (currentDoc m)
     in
         ( say ("running " ++ name ++ "…") m
-        , [ shellEffect (UserCommand name target) "sh" [ "-c", line ] (commandEnv m args) input ]
+        , [ shellEffect
+                (UserCommand name target)
+                "sh"
+                [ "-c", line ]
+                (commandEnv m args)
+                input
+          ]
         )
 
 
@@ -2352,11 +2886,20 @@ sdCommand args m =
         rest = List.filter (\a -> not (String.startsWith "-" a)) args
     in
         case rest of
+
             [ find, replace ] ->
                 let
                     ( target, input ) = commandTarget (currentDoc m)
                 in
-                    ( say "sd…" m, [ shellEffect (SdReplace target) "sd" (flags ++ [ "--", find, replace ]) [] input ] )
+                    ( say "sd…" m
+                    , [ shellEffect
+                            (SdReplace target)
+                            "sd"
+                            (flags ++ [ "--", find, replace ])
+                            []
+                            input
+                      ]
+                    )
 
             _ ->
                 plain (fail ":sd <find> <replace> (quote words with spaces)" m)
@@ -2365,15 +2908,22 @@ sdCommand args m =
 onShellDone : Purpose -> Result Error Process.Completed -> Model -> ( Model, List Effect )
 onShellDone purpose result m =
     case result of
+
         Err e ->
-            plain (fail (purposeName purpose ++ " failed: " ++ Error.toString e) m)
+            plain
+                (fail (purposeName purpose ++ " failed: " ++ Error.toString e) m)
 
         Ok out ->
             case purpose of
+
                 FilesPicker title ->
                     let
                         items =
-                            List.map (\l -> { label = normPath l, action = Picker.OpenTarget (normPath l) })
+                            List.map
+                                (\l ->
+                                    { label = normPath l
+                                    , action = Picker.OpenTarget (normPath l)
+                                    })
                                 (nonEmpty (String.lines out.stdout))
                     in
                         if out.code /= 0 && List.isEmpty items then
@@ -2385,7 +2935,11 @@ onShellDone purpose result m =
                 GrepPicker pattern ->
                     let
                         items =
-                            List.map (\l -> { label = normPath l, action = Picker.OpenTarget (normPath l) })
+                            List.map
+                                (\l ->
+                                    { label = normPath l
+                                    , action = Picker.OpenTarget (normPath l)
+                                    })
                                 (nonEmpty (String.lines out.stdout))
                     in
                         if List.isEmpty items then
@@ -2393,7 +2947,8 @@ onShellDone purpose result m =
                                 plain (fail ("no matches for " ++ pattern) m)
 
                             else
-                                plain (fail ("grep: " ++ firstLine out.stderr) m)
+                                plain
+                                    (fail ("grep: " ++ firstLine out.stderr) m)
 
                         else
                             plain (openPicker ("grep " ++ pattern) items m)
@@ -2426,6 +2981,7 @@ onShellDone purpose result m =
 purposeName : Purpose -> String
 purposeName p =
     case p of
+
         UserCommand n _ ->
             n
 
@@ -2452,7 +3008,9 @@ nonEmpty =
 
 firstLine : String -> String
 firstLine s =
-    String.left 200 (Maybe.withDefault "" (List.head (nonEmpty (String.lines s))))
+    String.left
+        200
+        (Maybe.withDefault "" (List.head (nonEmpty (String.lines s))))
 
 
 openPicker : String -> List Picker.Item -> Model -> Model
@@ -2461,15 +3019,20 @@ openPicker title items m =
         fail (title ++ ": nothing to pick") m
 
     else
-        say (title ++ ": " ++ String.fromInt (List.length items)) { m | mode = Picking, picker = Just (Picker.new title items) }
+        say
+            (title ++ ": " ++ String.fromInt (List.length items))
+            { m | mode = Picking, picker = Just (Picker.new title items) }
 
 
 replaceTarget : String -> Target -> String -> Model -> Model
 replaceTarget name target text m =
     case List.filter (\d -> d.id == target.docId) m.docs of
+
         d :: _ ->
             if d.version /= target.version then
-                fail (name ++ ": the buffer changed while it ran; result dropped") m
+                fail
+                    (name ++ ": the buffer changed while it ran; result dropped")
+                    m
 
             else
                 let
@@ -2489,17 +3052,32 @@ replaceTarget name target text m =
 
                                 else
                                     String.endsWith "\n" body
-                            d2 = change buf (S.single (S.clampNormal buf d.sel.head)) d
+                            d2 =
+                                change
+                                    buf
+                                    (S.single (S.clampNormal buf d.sel.head))
+                                    d
                         in
-                            say (name ++ ": replaced") (setDoc { d2 | finalNewline = final } m)
+                            say
+                                (name ++ ": replaced")
+                                (setDoc { d2 | finalNewline = final } m)
 
                     else
                         let
-                            buf1 = S.deleteRange target.from target.to d.buffer
+                            buf1 =
+                                S.deleteRange target.from target.to d.buffer
                             ( buf2, end ) = S.insertAt target.from body buf1
-                            headPos = S.maxPos target.from (S.prevPos buf2 end)
+                            headPos =
+                                S.maxPos target.from (S.prevPos buf2 end)
                         in
-                            say (name ++ ": replaced") (setDoc (change buf2 { anchor = target.from, head = headPos } d) m)
+                            say
+                                (name ++ ": replaced")
+                                (setDoc
+                                    (change
+                                        buf2
+                                        { anchor = target.from, head = headPos }
+                                        d)
+                                    m)
 
         [] ->
             fail (name ++ ": the buffer is closed") m
@@ -2513,13 +3091,24 @@ commandOutput name target out m =
         lines = String.lines out.stdout
     in
         case lines of
+
             "pick" :: items ->
-                plain (openPicker name (List.map (\l -> { label = normPath l, action = Picker.OpenTarget (normPath l) }) (nonEmpty items)) m)
+                plain
+                    (openPicker
+                        name
+                        (List.map
+                            (\l ->
+                                { label = normPath l
+                                , action = Picker.OpenTarget (normPath l)
+                                })
+                            (nonEmpty items))
+                        m)
 
             "replace" :: _ ->
                 let
                     after =
                         case String.indexes "\n" out.stdout of
+
                             i :: _ ->
                                 String.dropLeft (i + 1) out.stdout
 
@@ -2530,9 +3119,16 @@ commandOutput name target out m =
 
             _ ->
                 case nonEmpty lines of
+
                     [] ->
                         if out.code /= 0 then
-                            plain (fail (name ++ " exited " ++ String.fromInt out.code ++ ": " ++ firstLine out.stderr) m)
+                            plain
+                                (fail
+                                    (name ++ " exited "
+                                        ++ String.fromInt out.code
+                                        ++ ": "
+                                        ++ firstLine out.stderr)
+                                    m)
 
                         else
                             plain (say (name ++ ": done") m)
@@ -2542,7 +3138,11 @@ commandOutput name target out m =
                             (\line ( acc, effs ) ->
                                 if String.startsWith "open " line then
                                     let
-                                        ( next, e ) = openTarget (String.trim (String.dropLeft 5 line)) acc
+                                        ( next, e ) =
+                                            openTarget
+                                                (String.trim
+                                                    (String.dropLeft 5 line))
+                                                acc
                                     in
                                         ( next, effs ++ e )
 
@@ -2550,33 +3150,28 @@ commandOutput name target out m =
                                     ( say (String.dropLeft 8 line) acc, effs )
 
                                 else
-                                    ( say line acc, effs )
-                            )
+                                    ( say line acc, effs ))
                             ( m, [] )
                             cmds
 
 
 -- ── Pickers ────────────────────────────────────────────────────────
-
-
 bufferPicker : Model -> Model
 bufferPicker m =
-    openPicker "buffers"
+    openPicker
+        "buffers"
         (List.map
             (\d ->
                 { label =
                     docName d
                         ++ (if isDirty d then
-                                " [+]"
+                               " [+]"
 
-                            else
-                                ""
-                           )
+                           else
+                               "")
                 , action = Picker.SwitchBuffer d.id
-                }
-            )
-            m.docs
-        )
+                })
+            m.docs)
         m
 
 
@@ -2585,21 +3180,41 @@ helpPicker m =
     let
         keys =
             List.map
-                (\( k, a ) -> { label = String.padRight 12 ' ' k ++ " " ++ Keymap.describe a, action = Picker.RunAction a })
+                (\( k, a ) ->
+                    { label =
+                        String.padRight 12 ' ' k ++ " " ++ Keymap.describe a
+                    , action = Picker.RunAction a
+                    })
                 (List.sortBy Tuple.first (Dict.toList m.config.normal))
         builtins =
-            List.map (\c -> { label = String.padRight 12 ' ' (":" ++ Tuple.first c) ++ " " ++ Tuple.second c, action = Picker.NoAction })
+            List.map
+                (\c ->
+                    { label =
+                        String.padRight 12 ' ' (":" ++ Tuple.first c) ++ " "
+                            ++ Tuple.second c
+                    , action = Picker.NoAction
+                    })
                 [ ( "w [path]", "write" )
                 , ( "wq / :x", "write and quit" )
-                , ( "q / :q!", "quit (refuses with unsaved changes) / quit anyway" )
+                , ( "q / :q!"
+                  , "quit (refuses with unsaved changes) / quit anyway"
+                  )
                 , ( "e path[:l]", "open a file" )
                 , ( "bn / :bp", "next / previous buffer" )
                 , ( "bc / :bc!", "close the buffer" )
-                , ( "sd a b", "replace a with b (sd) in the selection or buffer" )
+                , ( "sd a b"
+                  , "replace a with b (sd) in the selection or buffer"
+                  )
                 , ( "<number>", "go to line" )
                 ]
         user =
-            List.map (\( n, line ) -> { label = String.padRight 12 ' ' (":" ++ n) ++ " " ++ String.left 60 line, action = Picker.RunAction (":" ++ n) })
+            List.map
+                (\( n, line ) ->
+                    { label =
+                        String.padRight 12 ' ' (":" ++ n) ++ " "
+                            ++ String.left 60 line
+                    , action = Picker.RunAction (":" ++ n)
+                    })
                 (Dict.toList m.config.commands)
     in
         openPicker "keys and commands" (keys ++ builtins ++ user) m
@@ -2608,11 +3223,13 @@ helpPicker m =
 pickerKey : String -> Model -> ( Model, List Effect )
 pickerKey k m =
     case m.picker of
+
         Nothing ->
             plain { m | mode = Normal }
 
         Just p ->
             case k of
+
                 "esc" ->
                     plain { m | mode = Normal, picker = Nothing }
 
@@ -2621,6 +3238,7 @@ pickerKey k m =
                         m2 = { m | mode = Normal, picker = Nothing }
                     in
                         case Picker.selected p of
+
                             Just item ->
                                 pickAction item.action m2
 
@@ -2637,13 +3255,14 @@ pickerKey k m =
                     plain { m | picker = Just (Picker.move 1 p) }
 
                 "up" ->
-                    plain { m | picker = Just (Picker.move -1 p) }
+                    plain { m | picker = Just (Picker.move (-1) p) }
 
                 "C-p" ->
-                    plain { m | picker = Just (Picker.move -1 p) }
+                    plain { m | picker = Just (Picker.move (-1) p) }
 
                 _ ->
                     case Picker.filterKey k p of
+
                         Just p2 ->
                             plain { m | picker = Just p2 }
 
@@ -2654,6 +3273,7 @@ pickerKey k m =
 pickAction : Picker.Action -> Model -> ( Model, List Effect )
 pickAction action m =
     case action of
+
         Picker.OpenTarget t ->
             openTarget t m
 
@@ -2668,8 +3288,6 @@ pickAction action m =
 
 
 -- ── File tree ──────────────────────────────────────────────────────
-
-
 toggleTree : Model -> ( Model, List Effect )
 toggleTree m =
     let
@@ -2699,6 +3317,7 @@ treeKey k m =
         t = m.tree
     in
         case k of
+
             "j" ->
                 plain { m | tree = Tree.moveBy 1 t }
 
@@ -2706,10 +3325,10 @@ treeKey k m =
                 plain { m | tree = Tree.moveBy 1 t }
 
             "k" ->
-                plain { m | tree = Tree.moveBy -1 t }
+                plain { m | tree = Tree.moveBy (-1) t }
 
             "up" ->
-                plain { m | tree = Tree.moveBy -1 t }
+                plain { m | tree = Tree.moveBy (-1) t }
 
             "h" ->
                 plain { m | tree = Tree.collapse t }
@@ -2740,7 +3359,10 @@ treeKey k m =
                     normalKey k m
 
                 else
-                    plain (say "tree: j k move, l or Enter open, h collapse, Tab to the editor, q close" m)
+                    plain
+                        (say
+                            "tree: j k move, l or Enter open, h collapse, Tab to the editor, q close"
+                            m)
 
 
 treeOpen : Bool -> Model -> ( Model, List Effect )
@@ -2749,6 +3371,7 @@ treeOpen toggle m =
         t = m.tree
     in
         case Tree.current t of
+
             Just row ->
                 if row.entry.isDir then
                     if row.expanded && toggle then
@@ -2767,7 +3390,9 @@ treeOpen toggle m =
                             ( { m | tree = t2 }, load )
 
                 else
-                    openTarget row.entry.path { m | tree = { t | focused = False } }
+                    openTarget
+                        row.entry.path
+                        { m | tree = { t | focused = False } }
 
             Nothing ->
                 plain m

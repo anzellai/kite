@@ -1,0 +1,217 @@
+module EditorTest exposing (tests)
+
+{-| The pure core, driven with key messages and no IO. -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.List as List
+import Sky.Core.String as String
+import Sky.Core.Tuple as Tuple
+import Sky.Test as Test exposing (Test)
+import Kite.Buffer as Buffer
+import Kite.Config as Config
+import Kite.Editor as E exposing (Effect(..), Mode(..), Msg(..))
+import Kite.Keymap as Keymap
+import Kite.Render as Render
+
+
+start : String -> E.Model
+start content =
+    let
+        ( m0, _ ) =
+            E.init
+                { config = Config.defaultConfig
+                , configPath = ""
+                , files = []
+                , cwd = "."
+                , rows = 10
+                , cols = 40
+                }
+        ( m1, _ ) =
+            E.update
+                (FileRead
+                    { path = "f.txt", line = 0, col = 0 }
+                    (Ok (Just content)))
+                m0
+    in
+        m1
+
+
+press : String -> E.Model -> ( E.Model, List Effect )
+press keys m =
+    List.foldl
+        (\k ( acc, effs ) ->
+            let
+                ( next, e ) = E.update (KeyPress k) acc
+            in
+                ( next, effs ++ e ))
+        ( m, [] )
+        (Keymap.parseInput keys)
+
+
+run : String -> E.Model -> E.Model
+run keys m =
+    Tuple.first (press keys m)
+
+
+lines : E.Model -> List String
+lines m =
+    Buffer.toLines (E.currentDoc m).buffer
+
+
+sample : String
+sample =
+    "one two\nthree four\nfive\n"
+
+
+bigText : String
+bigText =
+    String.join
+        "\n"
+        (List.map (\i -> "line " ++ String.fromInt i) (List.range 1 3000))
+        ++ "\n"
+
+
+tests : List Test
+tests =
+    [ Test.suite
+          "core"
+          [ Test.test
+                "a file opens into a buffer"
+                (\_ ->
+                    Test.equal
+                        [ "one two", "three four", "five" ]
+                        (lines (start sample)))
+          , Test.test
+                "wd deletes a word"
+                (\_ ->
+                    Test.equal
+                        [ "two", "three four", "five" ]
+                        (lines (run "wd" (start sample))))
+          , Test.test
+                "pending keys wait for the rest of a sequence"
+                (\_ -> Test.equal [ "g" ] (run "g" (start sample)).pending)
+          , Test.test
+                "an unbound sequence is an error message"
+                (\_ ->
+                    let
+                        m = run "gq" (start sample)
+                    in
+                        Test.equal ( [], True ) ( m.pending, m.isError ))
+          , Test.test
+                ":w asks the front end to write"
+                (\_ ->
+                    case Tuple.second (press "xd:w<ret>" (start sample)) of
+
+                        [ WriteFile w ] ->
+                            Test.equal
+                                ( "f.txt", "three four\nfive\n" )
+                                ( w.path, w.text )
+
+                        other ->
+                            Test.fail "expected one WriteFile")
+          , Test.test
+                ":q! asks to quit"
+                (\_ ->
+                    case Tuple.second (press "xd:q!<ret>" (start sample)) of
+
+                        [ Quit 0 ] ->
+                            Test.pass
+
+                        _ ->
+                            Test.fail "expected Quit")
+          , Test.test
+                ":q with changes does not quit"
+                (\_ ->
+                    Test.equal
+                        []
+                        (Tuple.second (press "xd:q<ret>" (start sample))))
+          , Test.test
+                "a user command becomes a shell effect with the protocol env"
+                (\_ ->
+                    let
+                        cfg =
+                            Config.fromText
+                                "[commands]\nup = 'echo replace; tr a-z A-Z'\n"
+                        m = start sample
+                        ( _, effs ) =
+                            press "x:up hi<ret>" { m | config = cfg }
+                    in
+                        case effs of
+
+                            [ RunShell r ] ->
+                                Test.equal
+                                    ( r.program
+                                    , r.args
+                                    , r.stdin
+                                    , List.member ( "KITE_ARGS", "hi" ) r.env
+                                    )
+                                    ( "sh"
+                                    , [ "-c", "echo replace; tr a-z A-Z" ]
+                                    , "one two\n"
+                                    , True
+                                    )
+
+                            _ ->
+                                Test.fail "expected RunShell")
+          , Test.test
+                "insert then esc is one undo step"
+                (\_ ->
+                    Test.equal
+                        [ "one two", "three four", "five" ]
+                        (lines (run "ixyz<esc>u" (start sample))))
+          , Test.test
+                "resize changes the frame"
+                (\_ ->
+                    let
+                        ( m, _ ) = E.update (Resized 6 20) (start sample)
+                        f = Render.frame m
+                    in
+                        Test.equal
+                            ( 6, 20 )
+                            ( List.length f.rows
+                            , String.length
+                                  (Maybe.withDefault
+                                      ""
+                                      (List.head (Render.plainRows f)))
+                            ))
+          , Test.test
+                "the frame shows the buffer"
+                (\_ ->
+                    Test.equal
+                        (Just "  1 one two")
+                        (Maybe.map
+                            String.trimEnd
+                            (List.head
+                                (Render.plainRows (Render.frame (start sample))))))
+          ]
+    , Test.suite
+          "undo shares chunks"
+          [ Test.test
+                "an edit changes one chunk; the undo snapshot keeps the rest equal"
+                (\_ ->
+                    let
+                        m0 = start bigText
+                        m1 = run "<C-d><C-d>x" m0
+                        m2 = run "d" m1
+                        before = Buffer.chunks (E.currentDoc m1).buffer
+                        after = Buffer.chunks (E.currentDoc m2).buffer
+                        differ =
+                            List.length
+                                (List.filter
+                                    identity
+                                    (List.map2 (\a b -> a /= b) before after))
+                    in
+                        Test.equal
+                            ( 1, List.length before )
+                            ( differ, List.length after ))
+          , Test.test
+                "undo after many edits restores the text"
+                (\_ ->
+                    let
+                        m0 = start bigText
+                        m1 = run "xdxdxdxdxd" m0
+                        m2 = run "uuuuu" m1
+                    in
+                        Test.equal (lines m0) (lines m2))
+          ]
+    ]

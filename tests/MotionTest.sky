@@ -11,12 +11,14 @@ import Kite.Selection as S exposing (Sel, pos)
 
 buf : Buffer
 buf =
-    Buffer.fromText "alpha beta_2 gamma\n  f(x, [y], {z})\nsay \"hi there\" 'q'\n\npara two\nline\n"
+    Buffer.fromText
+        "alpha beta_2 gamma\n  f(x, [y], {z})\nsay \"hi there\" 'q'\n\npara two\nline\n"
 
 
 text : Maybe Sel -> String
 text ms =
     case ms of
+
         Just s ->
             S.getRange s.anchor s.head buf
 
@@ -31,109 +33,220 @@ obj inner o l c =
 
 tests : List Test
 tests =
-    [ Test.suite "words"
-        [ Test.test "w selects the word and the space" (\_ ->
-            Test.equal "alpha " (text (Just (Motion.wordNext False buf (pos 0 0)))))
-        , Test.test "w from the end of a selection moves on" (\_ ->
-            Test.equal "beta_2 " (text (Just (Motion.wordNext False buf (pos 0 5)))))
-        , Test.test "w crosses lines" (\_ ->
-            Test.equal "gamma\n  " (text (Just (Motion.wordNext False buf (pos 0 13)))))
-        , Test.test "e selects to the word end" (\_ ->
-            Test.equal "alpha" (text (Just (Motion.wordEnd False buf (pos 0 0)))))
-        , Test.test "b selects back to the word start" (\_ ->
-            Test.equal "beta_2" (text (Just (Motion.wordPrev False buf (pos 0 11)))))
-        , Test.test "b is reversed (head before anchor)" (\_ ->
-            let
-                s = Motion.wordPrev False buf (pos 0 11)
-            in
-                Test.isTrue (S.before s.head s.anchor))
-        , Test.test "word motion stops at punctuation" (\_ ->
-            Test.equal "f" (text (Just (Motion.wordEnd False buf (pos 1 1)))))
-        , Test.test "WORD motion takes punctuation" (\_ ->
-            Test.equal "f(x," (text (Just (Motion.wordEnd True buf (pos 1 2)))))
-        , Test.test "word under the cursor" (\_ ->
-            Test.equal "beta_2" (Motion.wordUnder buf (pos 0 8)))
-        , Test.test "no word on a space" (\_ ->
-            Test.equal "" (Motion.wordUnder buf (pos 0 5)))
-        , Test.test "w at the end of the buffer stays" (\_ ->
-            let
-                last = Motion.lastPos buf
-                s = Motion.wordNext False buf last
-            in
-                Test.equal last s.head)
-        ]
-    , Test.suite "line motions"
-        [ Test.test "first non-blank" (\_ ->
-            Test.equal 2 (Motion.firstNonBlank buf 1))
-        , Test.test "line end column" (\_ ->
-            Test.equal 17 (Motion.lineEndCol buf 0))
-        , Test.test "f finds the next char" (\_ ->
-            Test.equal (Just (pos 0 9)) (Motion.findChar FindNext "a" buf (pos 0 4)))
-        , Test.test "t stops before" (\_ ->
-            Test.equal (Just (pos 0 8)) (Motion.findChar TillNext "a" buf (pos 0 4)))
-        , Test.test "F finds back" (\_ ->
-            Test.equal (Just (pos 0 4)) (Motion.findChar FindPrev "a" buf (pos 0 9)))
-        , Test.test "T stops after" (\_ ->
-            Test.equal (Just (pos 0 5)) (Motion.findChar TillPrev "a" buf (pos 0 9)))
-        , Test.test "f with no match" (\_ ->
-            Test.equal Nothing (Motion.findChar FindNext "Q" buf (pos 0 0)))
-        , Test.test "paragraph next" (\_ ->
-            Test.equal 3 (Motion.paragraphNext buf 0))
-        , Test.test "paragraph prev" (\_ ->
-            Test.equal 3 (Motion.paragraphPrev buf 5))
-        ]
-    , Test.suite "brackets"
-        [ Test.test "match from an open bracket" (\_ ->
-            Test.equal (Just (pos 1 15)) (Motion.matchBracket buf (pos 1 3)))
-        , Test.test "match from a close bracket" (\_ ->
-            Test.equal (Just (pos 1 3)) (Motion.matchBracket buf (pos 1 15)))
-        , Test.test "match the first bracket after the cursor" (\_ ->
-            Test.equal (Just (pos 1 15)) (Motion.matchBracket buf (pos 1 0)))
-        , Test.test "nested pair" (\_ ->
-            Test.equal (Just (pos 1 9)) (Motion.matchBracket buf (pos 1 7)))
-        , Test.test "no bracket" (\_ ->
-            Test.equal Nothing (Motion.matchBracket buf (pos 0 0)))
-        ]
-    , Test.suite "text objects"
-        [ Test.test "inner word" (\_ ->
-            Test.equal "beta_2" (obj True "w" 0 7))
-        , Test.test "around word takes the space after" (\_ ->
-            Test.equal "beta_2 " (obj False "w" 0 7))
-        , Test.test "around the last word takes the space before" (\_ ->
-            Test.equal " gamma" (obj False "w" 0 15))
-        , Test.test "inner WORD" (\_ ->
-            Test.equal "f(x," (obj True "W" 1 4))
-        , Test.test "inner paren" (\_ ->
-            Test.equal "x, [y], {z}" (obj True "(" 1 6))
-        , Test.test "around paren" (\_ ->
-            Test.equal "(x, [y], {z})" (obj False ")" 1 6))
-        , Test.test "inner bracket" (\_ ->
-            Test.equal "y" (obj True "[" 1 8))
-        , Test.test "inner brace" (\_ ->
-            Test.equal "z" (obj True "{" 1 12))
-        , Test.test "the innermost pair wins" (\_ ->
-            Test.equal "x, [y], {z}" (obj True "(" 1 4))
-        , Test.test "inner double quote" (\_ ->
-            Test.equal "hi there" (obj True "\"" 2 6))
-        , Test.test "around double quote" (\_ ->
-            Test.equal "\"hi there\"" (obj False "\"" 2 6))
-        , Test.test "quote after the cursor" (\_ ->
-            Test.equal "q" (obj True "'" 2 0))
-        , Test.test "inner paragraph" (\_ ->
-            Test.equal "alpha beta_2 gamma\n  f(x, [y], {z})\nsay \"hi there\" 'q'\n" (obj True "p" 0 0))
-        , Test.test "around paragraph takes the blank line" (\_ ->
-            Test.equal "alpha beta_2 gamma\n  f(x, [y], {z})\nsay \"hi there\" 'q'\n\n" (obj False "p" 1 0))
-        , Test.test "no pair" (\_ ->
-            Test.equal "<none>" (obj True "<" 0 0))
-        , Test.test "unknown object" (\_ ->
-            Test.equal "<none>" (obj True "z" 0 0))
-        ]
-    , Test.suite "surround"
-        [ Test.test "pair characters" (\_ ->
-            Test.equal [ ( "(", ")" ), ( "[", "]" ), ( "{", "}" ), ( "<", ">" ), ( "*", "*" ) ] (List.map Motion.pairOf [ ")", "[", "}", "<", "*" ]))
-        , Test.test "find the pair around the head" (\_ ->
-            Test.equal (Just ( pos 1 7, pos 1 9 )) (Motion.surroundPair "[" buf (S.at 1 8)))
-        , Test.test "find the quotes around the head" (\_ ->
-            Test.equal (Just ( pos 2 4, pos 2 13 )) (Motion.surroundPair "\"" buf (S.at 2 6)))
-        ]
+    [ Test.suite
+          "words"
+          [ Test.test
+                "w selects the word and the space"
+                (\_ ->
+                    Test.equal
+                        "alpha "
+                        (text (Just (Motion.wordNext False buf (pos 0 0)))))
+          , Test.test
+                "w from the end of a selection moves on"
+                (\_ ->
+                    Test.equal
+                        "beta_2 "
+                        (text (Just (Motion.wordNext False buf (pos 0 5)))))
+          , Test.test
+                "w crosses lines"
+                (\_ ->
+                    Test.equal
+                        "gamma\n  "
+                        (text (Just (Motion.wordNext False buf (pos 0 13)))))
+          , Test.test
+                "e selects to the word end"
+                (\_ ->
+                    Test.equal
+                        "alpha"
+                        (text (Just (Motion.wordEnd False buf (pos 0 0)))))
+          , Test.test
+                "b selects back to the word start"
+                (\_ ->
+                    Test.equal
+                        "beta_2"
+                        (text (Just (Motion.wordPrev False buf (pos 0 11)))))
+          , Test.test
+                "b is reversed (head before anchor)"
+                (\_ ->
+                    let
+                        s = Motion.wordPrev False buf (pos 0 11)
+                    in
+                        Test.isTrue (S.before s.head s.anchor))
+          , Test.test
+                "word motion stops at punctuation"
+                (\_ ->
+                    Test.equal
+                        "f"
+                        (text (Just (Motion.wordEnd False buf (pos 1 1)))))
+          , Test.test
+                "WORD motion takes punctuation"
+                (\_ ->
+                    Test.equal
+                        "f(x,"
+                        (text (Just (Motion.wordEnd True buf (pos 1 2)))))
+          , Test.test
+                "word under the cursor"
+                (\_ -> Test.equal "beta_2" (Motion.wordUnder buf (pos 0 8)))
+          , Test.test
+                "no word on a space"
+                (\_ -> Test.equal "" (Motion.wordUnder buf (pos 0 5)))
+          , Test.test
+                "w at the end of the buffer stays"
+                (\_ ->
+                    let
+                        last = Motion.lastPos buf
+                        s = Motion.wordNext False buf last
+                    in
+                        Test.equal last s.head)
+          ]
+    , Test.suite
+          "line motions"
+          [ Test.test
+                "first non-blank"
+                (\_ -> Test.equal 2 (Motion.firstNonBlank buf 1))
+          , Test.test
+                "line end column"
+                (\_ -> Test.equal 17 (Motion.lineEndCol buf 0))
+          , Test.test
+                "f finds the next char"
+                (\_ ->
+                    Test.equal
+                        (Just (pos 0 9))
+                        (Motion.findChar FindNext "a" buf (pos 0 4)))
+          , Test.test
+                "t stops before"
+                (\_ ->
+                    Test.equal
+                        (Just (pos 0 8))
+                        (Motion.findChar TillNext "a" buf (pos 0 4)))
+          , Test.test
+                "F finds back"
+                (\_ ->
+                    Test.equal
+                        (Just (pos 0 4))
+                        (Motion.findChar FindPrev "a" buf (pos 0 9)))
+          , Test.test
+                "T stops after"
+                (\_ ->
+                    Test.equal
+                        (Just (pos 0 5))
+                        (Motion.findChar TillPrev "a" buf (pos 0 9)))
+          , Test.test
+                "f with no match"
+                (\_ ->
+                    Test.equal
+                        Nothing
+                        (Motion.findChar FindNext "Q" buf (pos 0 0)))
+          , Test.test
+                "paragraph next"
+                (\_ -> Test.equal 3 (Motion.paragraphNext buf 0))
+          , Test.test
+                "paragraph prev"
+                (\_ -> Test.equal 3 (Motion.paragraphPrev buf 5))
+          ]
+    , Test.suite
+          "brackets"
+          [ Test.test
+                "match from an open bracket"
+                (\_ ->
+                    Test.equal
+                        (Just (pos 1 15))
+                        (Motion.matchBracket buf (pos 1 3)))
+          , Test.test
+                "match from a close bracket"
+                (\_ ->
+                    Test.equal
+                        (Just (pos 1 3))
+                        (Motion.matchBracket buf (pos 1 15)))
+          , Test.test
+                "match the first bracket after the cursor"
+                (\_ ->
+                    Test.equal
+                        (Just (pos 1 15))
+                        (Motion.matchBracket buf (pos 1 0)))
+          , Test.test
+                "nested pair"
+                (\_ ->
+                    Test.equal
+                        (Just (pos 1 9))
+                        (Motion.matchBracket buf (pos 1 7)))
+          , Test.test
+                "no bracket"
+                (\_ -> Test.equal Nothing (Motion.matchBracket buf (pos 0 0)))
+          ]
+    , Test.suite
+          "text objects"
+          [ Test.test
+                "inner word"
+                (\_ -> Test.equal "beta_2" (obj True "w" 0 7))
+          , Test.test
+                "around word takes the space after"
+                (\_ -> Test.equal "beta_2 " (obj False "w" 0 7))
+          , Test.test
+                "around the last word takes the space before"
+                (\_ -> Test.equal " gamma" (obj False "w" 0 15))
+          , Test.test "inner WORD" (\_ -> Test.equal "f(x," (obj True "W" 1 4))
+          , Test.test
+                "inner paren"
+                (\_ -> Test.equal "x, [y], {z}" (obj True "(" 1 6))
+          , Test.test
+                "around paren"
+                (\_ -> Test.equal "(x, [y], {z})" (obj False ")" 1 6))
+          , Test.test "inner bracket" (\_ -> Test.equal "y" (obj True "[" 1 8))
+          , Test.test "inner brace" (\_ -> Test.equal "z" (obj True "{" 1 12))
+          , Test.test
+                "the innermost pair wins"
+                (\_ -> Test.equal "x, [y], {z}" (obj True "(" 1 4))
+          , Test.test
+                "inner double quote"
+                (\_ -> Test.equal "hi there" (obj True "\"" 2 6))
+          , Test.test
+                "around double quote"
+                (\_ -> Test.equal "\"hi there\"" (obj False "\"" 2 6))
+          , Test.test
+                "quote after the cursor"
+                (\_ -> Test.equal "q" (obj True "'" 2 0))
+          , Test.test
+                "inner paragraph"
+                (\_ ->
+                    Test.equal
+                        "alpha beta_2 gamma\n  f(x, [y], {z})\nsay \"hi there\" 'q'\n"
+                        (obj True "p" 0 0))
+          , Test.test
+                "around paragraph takes the blank line"
+                (\_ ->
+                    Test.equal
+                        "alpha beta_2 gamma\n  f(x, [y], {z})\nsay \"hi there\" 'q'\n\n"
+                        (obj False "p" 1 0))
+          , Test.test "no pair" (\_ -> Test.equal "<none>" (obj True "<" 0 0))
+          , Test.test
+                "unknown object"
+                (\_ -> Test.equal "<none>" (obj True "z" 0 0))
+          ]
+    , Test.suite
+          "surround"
+          [ Test.test
+                "pair characters"
+                (\_ ->
+                    Test.equal
+                        [ ( "(", ")" )
+                        , ( "[", "]" )
+                        , ( "{", "}" )
+                        , ( "<", ">" )
+                        , ( "*", "*" )
+                        ]
+                        (List.map Motion.pairOf [ ")", "[", "}", "<", "*" ]))
+          , Test.test
+                "find the pair around the head"
+                (\_ ->
+                    Test.equal
+                        (Just ( pos 1 7, pos 1 9 ))
+                        (Motion.surroundPair "[" buf (S.at 1 8)))
+          , Test.test
+                "find the quotes around the head"
+                (\_ ->
+                    Test.equal
+                        (Just ( pos 2 4, pos 2 13 ))
+                        (Motion.surroundPair "\"" buf (S.at 2 6)))
+          ]
     ]

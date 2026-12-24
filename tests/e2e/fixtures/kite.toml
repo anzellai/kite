@@ -9,3 +9,6 @@ jump = 'echo open long.txt:5'
 choose = 'printf "pick\nlong.txt:3\nt.txt:2\n"'
 env = 'echo "message $KITE_FILE $KITE_LINE $KITE_COL $KITE_ARGS $KITE_WORD"'
 fails = 'echo boom >&2; exit 3'
+
+[keys.insert]
+"C-s" = ":w"

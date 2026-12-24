@@ -20,12 +20,10 @@ import Sky.Core.Dict as Dict exposing (Dict)
 import Sky.Core.List as List
 import Sky.Core.String as String
 
-
 type alias Parsed =
     { tables : Dict String (Dict String String)
     , errors : List String
     }
-
 
 type alias State =
     { table : String
@@ -34,7 +32,6 @@ type alias State =
     , multi : Maybe Multi
     , lineNo : Int
     }
-
 
 type alias Multi =
     { key : String
@@ -57,22 +54,38 @@ parse text =
         final =
             List.foldl
                 (\l st -> parseLine l { st | lineNo = st.lineNo + 1 })
-                { table = "", tables = Dict.empty, errors = [], multi = Nothing, lineNo = 0 }
+                { table = ""
+                , tables = Dict.empty
+                , errors = []
+                , multi = Nothing
+                , lineNo = 0
+                }
                 lines
         withUnclosed =
             case final.multi of
+
                 Just m ->
-                    { final | errors = ("line " ++ String.fromInt m.startLine ++ ": unclosed multi-line string") :: final.errors }
+                    { final
+                        | errors =
+                            ("line " ++ String.fromInt m.startLine
+                                ++ ": unclosed multi-line string")
+                                :: final.errors
+                    }
 
                 Nothing ->
                     final
     in
-        { tables = withUnclosed.tables, errors = List.reverse withUnclosed.errors }
+        { tables = withUnclosed.tables
+        , errors = List.reverse withUnclosed.errors
+        }
 
 
 err : String -> State -> State
 err msg st =
-    { st | errors = ("line " ++ String.fromInt st.lineNo ++ ": " ++ msg) :: st.errors }
+    { st
+        | errors =
+            ("line " ++ String.fromInt st.lineNo ++ ": " ++ msg) :: st.errors
+    }
 
 
 setValue : String -> String -> State -> State
@@ -86,14 +99,18 @@ setValue key value st =
             else
                 st
     in
-        { st2 | tables = Dict.insert st.table (Dict.insert key value t) st.tables }
+        { st2
+            | tables = Dict.insert st.table (Dict.insert key value t) st.tables
+        }
 
 
 parseLine : String -> State -> State
 parseLine line st =
     case st.multi of
+
         Just m ->
             case closeIndex m.basic m.delim line of
+
                 i :: _ ->
                     let
                         body = m.acc ++ String.left i line
@@ -104,7 +121,9 @@ parseLine line st =
                             else
                                 body
                         st2 = setValue m.key value { st | multi = Nothing }
-                        rest = String.trim (String.dropLeft (i + String.length m.delim) line)
+                        rest =
+                            String.trim
+                                (String.dropLeft (i + String.length m.delim) line)
                     in
                         if rest == "" || String.startsWith "#" rest then
                             st2
@@ -136,6 +155,7 @@ parseHeader t st =
 
     else
         case splitKey (String.dropLeft 1 t) of
+
             Ok ( name, rest ) ->
                 let
                     r = String.trim rest
@@ -143,7 +163,17 @@ parseHeader t st =
                     if String.startsWith "]" r then
                         let
                             after = String.trim (String.dropLeft 1 r)
-                            st2 = { st | table = name, tables = Dict.insert name (Maybe.withDefault Dict.empty (Dict.get name st.tables)) st.tables }
+                            st2 =
+                                { st
+                                    | table = name
+                                    , tables =
+                                        Dict.insert
+                                            name
+                                            (Maybe.withDefault
+                                                Dict.empty
+                                                (Dict.get name st.tables))
+                                            st.tables
+                                }
                         in
                             if after == "" || String.startsWith "#" after then
                                 st2
@@ -168,6 +198,7 @@ splitKey s =
                 t = String.trimStart text
             in
                 case keyPart t of
+
                     Ok ( part, rest ) ->
                         let
                             r = String.trimStart rest
@@ -176,7 +207,12 @@ splitKey s =
                                 go (String.dropLeft 1 r) (part :: parts)
 
                             else
-                                Ok ( String.join "." (List.reverse (part :: parts)), r )
+                                Ok
+                                    ( String.join
+                                          "."
+                                          (List.reverse (part :: parts))
+                                    , r
+                                    )
 
                     Err e ->
                         Err e
@@ -188,6 +224,7 @@ keyPart : String -> Result String ( String, String )
 keyPart t =
     if String.startsWith "\"" t then
         case readBasic (String.toList (String.dropLeft 1 t)) [] of
+
             Just ( v, rest ) ->
                 Ok ( v, rest )
 
@@ -196,8 +233,12 @@ keyPart t =
 
     else if String.startsWith "'" t then
         case String.indexes "'" (String.dropLeft 1 t) of
+
             i :: _ ->
-                Ok ( String.left i (String.dropLeft 1 t), String.dropLeft (i + 2) t )
+                Ok
+                    ( String.left i (String.dropLeft 1 t)
+                    , String.dropLeft (i + 2) t
+                    )
 
             [] ->
                 Err "unclosed quoted key"
@@ -219,6 +260,7 @@ keyPart t =
 countWhile : (Char -> Bool) -> List Char -> Int -> Int
 countWhile p cs n =
     case cs of
+
         c :: rest ->
             if p c then
                 countWhile p rest (n + 1)
@@ -233,6 +275,7 @@ countWhile p cs n =
 parseKeyValue : String -> State -> State
 parseKeyValue t st =
     case splitKey t of
+
         Err msg ->
             err msg st
 
@@ -266,6 +309,7 @@ parseValue key v st =
 
     else if String.startsWith "\"" v then
         case readBasic (String.toList (String.dropLeft 1 v)) [] of
+
             Just ( s, rest ) ->
                 afterValue rest (setValue key s st)
 
@@ -274,19 +318,25 @@ parseValue key v st =
 
     else if String.startsWith "'" v then
         case String.indexes "'" (String.dropLeft 1 v) of
+
             i :: _ ->
-                afterValue (String.dropLeft (i + 2) v) (setValue key (String.left i (String.dropLeft 1 v)) st)
+                afterValue
+                    (String.dropLeft (i + 2) v)
+                    (setValue key (String.left i (String.dropLeft 1 v)) st)
 
             [] ->
                 err "unclosed string" st
 
     else if String.startsWith "[" v || String.startsWith "{" v then
-        err ("arrays and inline tables are not supported (key \"" ++ key ++ "\")") st
+        err
+            ("arrays and inline tables are not supported (key \"" ++ key ++ "\")")
+            st
 
     else
         let
             bare =
                 case String.indexes "#" v of
+
                     i :: _ ->
                         String.trim (String.left i v)
 
@@ -297,7 +347,10 @@ parseValue key v st =
                 err ("missing value for key \"" ++ key ++ "\"") st
 
             else if String.contains " " bare then
-                err ("a bare value has no spaces; quote it (key \"" ++ key ++ "\")") st
+                err
+                    ("a bare value has no spaces; quote it (key \"" ++ key
+                        ++ "\")")
+                    st
 
             else
                 setValue key bare st
@@ -306,25 +359,39 @@ parseValue key v st =
 openMulti : String -> String -> Bool -> String -> State -> State
 openMulti key delim basic rest st =
     case closeIndex basic delim rest of
+
         i :: _ ->
             let
                 body = String.left i rest
             in
                 afterValue
                     (String.dropLeft (i + 3) rest)
-                    (setValue key
+                    (setValue
+                        key
                         (if basic then
                             unescape body
 
-                         else
-                            body
-                        )
-                        st
-                    )
+                        else
+                            body)
+                        st)
 
         [] ->
             -- A newline right after the opening quotes is not part of the value.
-            { st | multi = Just { key = key, delim = delim, basic = basic, acc = if rest == "" then "" else rest ++ "\n", startLine = st.lineNo } }
+            { st
+                | multi =
+                    Just
+                        { key = key
+                        , delim = delim
+                        , basic = basic
+                        , acc =
+                            if rest == "" then
+                                ""
+
+                            else
+                                rest ++ "\n"
+                        , startLine = st.lineNo
+                        }
+            }
 
 
 {-| Read a basic string body up to its closing quote. Returns the decoded text
@@ -332,6 +399,7 @@ and what follows the quote. -}
 readBasic : List Char -> List String -> Maybe ( String, String )
 readBasic cs acc =
     case cs of
+
         [] ->
             Nothing
 
@@ -340,6 +408,7 @@ readBasic cs acc =
 
         '\\' :: c :: rest ->
             case c of
+
                 'u' ->
                     let
                         hex = String.fromList (List.take 4 rest)
@@ -356,6 +425,7 @@ readBasic cs acc =
 escapeChar : Char -> String
 escapeChar c =
     case c of
+
         'n' ->
             "\n"
 
@@ -396,7 +466,8 @@ codeText hex =
 
                 else
                     0
-        value = List.foldl (\ch acc -> acc * 16 + digit ch) 0 (String.toList hex)
+        value =
+            List.foldl (\ch acc -> acc * 16 + digit ch) 0 (String.toList hex)
     in
         String.fromChar (Char.fromCode value)
 
@@ -407,11 +478,14 @@ unescape body =
     let
         go cs acc =
             case cs of
+
                 [] ->
                     String.concat (List.reverse acc)
 
                 '\\' :: 'u' :: rest ->
-                    go (List.drop 4 rest) (codeText (String.fromList (List.take 4 rest)) :: acc)
+                    go
+                        (List.drop 4 rest)
+                        (codeText (String.fromList (List.take 4 rest)) :: acc)
 
                 '\\' :: c :: rest ->
                     go rest (escapeChar c :: acc)
@@ -432,7 +506,10 @@ closeIndex basic delim text =
                 (\i -> String.slice i (i + String.length delim) text == delim)
                 (String.indexes (String.left 1 delim) text)
         slashesBefore i =
-            countWhile (\c -> c == '\\') (List.reverse (String.toList (String.left i text))) 0
+            countWhile
+                (\c -> c == '\\')
+                (List.reverse (String.toList (String.left i text)))
+                0
     in
         if basic then
             List.filter (\i -> modBy 2 (slashesBefore i) == 0) all

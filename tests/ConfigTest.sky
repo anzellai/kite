@@ -12,7 +12,8 @@ import Kite.Toml as Toml
 
 sample : String
 sample =
-    String.join "\n"
+    String.join
+        "\n"
         [ "# comment"
         , "[theme]"
         , "background = \"#000000\"   # trailing comment"
@@ -47,88 +48,226 @@ parsed =
 
 tests : List Test
 tests =
-    [ Test.suite "toml"
-        [ Test.test "no errors on the sample" (\_ ->
-            Test.equal [] parsed.errors)
-        , Test.test "basic string with trailing comment" (\_ ->
-            Test.equal (Just "#000000") (Dict.get "background" (Toml.table "theme" parsed)))
-        , Test.test "literal string" (\_ ->
-            Test.equal (Just "#ffffff") (Dict.get "text" (Toml.table "theme" parsed)))
-        , Test.test "bare number" (\_ ->
-            Test.equal (Just "2") (Dict.get "tab-width" (Toml.table "editor" parsed)))
-        , Test.test "dotted table and quoted key" (\_ ->
-            Test.equal (Just ":upper") (Dict.get "space x" (Toml.table "keys.normal" parsed)))
-        , Test.test "literal string keeps quotes and $" (\_ ->
-            Test.equal (Just "echo pick; rg --vimgrep -- \"$KITE_ARGS\" .") (Dict.get "grep" (Toml.table "commands" parsed)))
-        , Test.test "escapes" (\_ ->
-            Test.equal (Just "a\tb\n\"q\" A") (Dict.get "esc" (Toml.table "commands" parsed)))
-        , Test.test "multi-line literal string" (\_ ->
-            Test.equal (Just "echo one\necho two") (Dict.get "multi" (Toml.table "commands" parsed)))
-        , Test.test "one-line triple-quoted basic string" (\_ ->
-            Test.equal (Just "x \"y\"") (Dict.get "basic" (Toml.table "commands" parsed)))
-        , Test.test "hash inside a string is not a comment" (\_ ->
-            Test.equal (Just "a # b") (Dict.get "k" (Toml.table "t" (Toml.parse "[t]\nk = \"a # b\""))))
-        , Test.test "error names the line, the rest still loads" (\_ ->
-            let
-                p = Toml.parse "[t]\na = [1, 2]\nb = 'ok'\nc = \"open"
-            in
-                Test.equal ( [ "line 2: arrays and inline tables are not supported (key \"a\")", "line 4: unclosed string" ], Just "ok" ) ( p.errors, Dict.get "b" (Toml.table "t" p) ))
-        , Test.test "duplicate key is an error, last wins" (\_ ->
-            let
-                p = Toml.parse "[t]\na = '1'\na = '2'"
-            in
-                Test.equal ( 1, Just "2" ) ( List.length p.errors, Dict.get "a" (Toml.table "t" p) ))
-        , Test.test "missing = is an error" (\_ ->
-            Test.equal 1 (List.length (Toml.parse "[t]\njunk").errors))
-        , Test.test "unclosed multi-line string is an error" (\_ ->
-            Test.equal [ "line 1: unclosed multi-line string" ] (Toml.parse "a = '''\nnever").errors)
-        , Test.test "CRLF line ends" (\_ ->
-            Test.equal (Just "v") (Dict.get "k" (Toml.table "t" (Toml.parse "[t]\r\nk = \"v\"\r\n"))))
-        ]
-    , Test.suite "keymap"
-        [ Test.test "config: space separated" (\_ ->
-            Test.equal [ "space", "f" ] (Keymap.parseSeq "space f"))
-        , Test.test "config: chars run together" (\_ ->
-            Test.equal [ "g", "g" ] (Keymap.parseSeq "gg"))
-        , Test.test "config: ctrl and alt" (\_ ->
-            Test.equal [ "C-s", "A-x", "C-ret" ] (Keymap.parseSeq "C-s alt-x <ctrl-enter>"))
-        , Test.test "config: aliases" (\_ ->
-            Test.equal [ "ret", "esc", "bs" ] (Keymap.parseSeq "enter escape backspace"))
-        , Test.test "input: plain chars" (\_ ->
-            Test.equal [ "g", "g", "x", "d" ] (Keymap.parseInput "ggxd"))
-        , Test.test "input: named keys" (\_ ->
-            Test.equal [ "esc", ":", "w", "ret" ] (Keymap.parseInput "<esc>:w<ret>"))
-        , Test.test "input: space, ctrl, literal <" (\_ ->
-            Test.equal [ "space", "f", "C-d", "<", "<", "a" ] (Keymap.parseInput " f<C-d><lt><a"))
-        , Test.test "input: newline is ret" (\_ ->
-            Test.equal [ "a", "ret" ] (Keymap.parseInput "a\n"))
-        ]
-    , Test.suite "config"
-        [ Test.test "defaults with no file" (\_ ->
-            Test.equal ( 4, Relative, [] ) ( Config.defaultConfig.editor.tabWidth, Config.defaultConfig.editor.lineNumbers, Config.defaultConfig.warnings ))
-        , Test.test "editor options" (\_ ->
-            let
-                c = Config.fromText sample
-            in
-                Test.equal ( 2, Absolute ) ( c.editor.tabWidth, c.editor.lineNumbers ))
-        , Test.test "theme colour" (\_ ->
-            Test.equal "#000000" (Config.fromText sample).theme.background)
-        , Test.test "user key overrides a default" (\_ ->
-            Test.equal (Just "goto_bottom") (Config.lookupNormal "g g" (Config.fromText sample)))
-        , Test.test "user key added" (\_ ->
-            Test.equal (Just ":upper") (Config.lookupNormal "space x" (Config.fromText sample)))
-        , Test.test "defaults stay" (\_ ->
-            Test.equal (Just "move_down") (Config.lookupNormal "j" (Config.fromText sample)))
-        , Test.test "prefixes" (\_ ->
-            Test.isTrue (Config.isPrefix "space" Config.defaultConfig && Config.isPrefix "g" Config.defaultConfig && not (Config.isPrefix "j" Config.defaultConfig)))
-        , Test.test "insert key" (\_ ->
-            Test.equal (Just ":w") (Config.lookupInsert "C-s" (Config.fromText sample)))
-        , Test.test "bad values warn and keep defaults" (\_ ->
-            let
-                c = Config.fromText "[theme]\ntext = 'red'\n[editor]\ntab-width = 99\nfoo = '1'\n[keys.normal]\nq = 'no_such_action'\n[bogus]\n"
-            in
-                Test.equal ( 5, 4, "#cdd6f4" ) ( List.length c.warnings, c.editor.tabWidth, c.theme.text ))
-        , Test.test "commands table" (\_ ->
-            Test.equal (Just "echo one\necho two") (Dict.get "multi" (Config.fromText sample).commands))
-        ]
+    [ Test.suite
+          "toml"
+          [ Test.test
+                "no errors on the sample"
+                (\_ -> Test.equal [] parsed.errors)
+          , Test.test
+                "basic string with trailing comment"
+                (\_ ->
+                    Test.equal
+                        (Just "#000000")
+                        (Dict.get "background" (Toml.table "theme" parsed)))
+          , Test.test
+                "literal string"
+                (\_ ->
+                    Test.equal
+                        (Just "#ffffff")
+                        (Dict.get "text" (Toml.table "theme" parsed)))
+          , Test.test
+                "bare number"
+                (\_ ->
+                    Test.equal
+                        (Just "2")
+                        (Dict.get "tab-width" (Toml.table "editor" parsed)))
+          , Test.test
+                "dotted table and quoted key"
+                (\_ ->
+                    Test.equal
+                        (Just ":upper")
+                        (Dict.get "space x" (Toml.table "keys.normal" parsed)))
+          , Test.test
+                "literal string keeps quotes and $"
+                (\_ ->
+                    Test.equal
+                        (Just "echo pick; rg --vimgrep -- \"$KITE_ARGS\" .")
+                        (Dict.get "grep" (Toml.table "commands" parsed)))
+          , Test.test
+                "escapes"
+                (\_ ->
+                    Test.equal
+                        (Just "a\tb\n\"q\" A")
+                        (Dict.get "esc" (Toml.table "commands" parsed)))
+          , Test.test
+                "multi-line literal string"
+                (\_ ->
+                    Test.equal
+                        (Just "echo one\necho two")
+                        (Dict.get "multi" (Toml.table "commands" parsed)))
+          , Test.test
+                "one-line triple-quoted basic string"
+                (\_ ->
+                    Test.equal
+                        (Just "x \"y\"")
+                        (Dict.get "basic" (Toml.table "commands" parsed)))
+          , Test.test
+                "hash inside a string is not a comment"
+                (\_ ->
+                    Test.equal
+                        (Just "a # b")
+                        (Dict.get
+                            "k"
+                            (Toml.table "t" (Toml.parse "[t]\nk = \"a # b\""))))
+          , Test.test
+                "error names the line, the rest still loads"
+                (\_ ->
+                    let
+                        p =
+                            Toml.parse "[t]\na = [1, 2]\nb = 'ok'\nc = \"open"
+                    in
+                        Test.equal
+                            ( [ "line 2: arrays and inline tables are not supported (key \"a\")"
+                              , "line 4: unclosed string"
+                              ]
+                            , Just "ok"
+                            )
+                            ( p.errors, Dict.get "b" (Toml.table "t" p) ))
+          , Test.test
+                "duplicate key is an error, last wins"
+                (\_ ->
+                    let
+                        p = Toml.parse "[t]\na = '1'\na = '2'"
+                    in
+                        Test.equal
+                            ( 1, Just "2" )
+                            ( List.length p.errors
+                            , Dict.get "a" (Toml.table "t" p)
+                            ))
+          , Test.test
+                "missing = is an error"
+                (\_ -> Test.equal 1 (List.length (Toml.parse "[t]\njunk").errors))
+          , Test.test
+                "unclosed multi-line string is an error"
+                (\_ ->
+                    Test.equal
+                        [ "line 1: unclosed multi-line string" ]
+                        (Toml.parse "a = '''\nnever").errors)
+          , Test.test
+                "CRLF line ends"
+                (\_ ->
+                    Test.equal
+                        (Just "v")
+                        (Dict.get
+                            "k"
+                            (Toml.table "t" (Toml.parse "[t]\r\nk = \"v\"\r\n"))))
+          ]
+    , Test.suite
+          "keymap"
+          [ Test.test
+                "config: space separated"
+                (\_ -> Test.equal [ "space", "f" ] (Keymap.parseSeq "space f"))
+          , Test.test
+                "config: chars run together"
+                (\_ -> Test.equal [ "g", "g" ] (Keymap.parseSeq "gg"))
+          , Test.test
+                "config: ctrl and alt"
+                (\_ ->
+                    Test.equal
+                        [ "C-s", "A-x", "C-ret" ]
+                        (Keymap.parseSeq "C-s alt-x <ctrl-enter>"))
+          , Test.test
+                "config: aliases"
+                (\_ ->
+                    Test.equal
+                        [ "ret", "esc", "bs" ]
+                        (Keymap.parseSeq "enter escape backspace"))
+          , Test.test
+                "input: plain chars"
+                (\_ ->
+                    Test.equal [ "g", "g", "x", "d" ] (Keymap.parseInput "ggxd"))
+          , Test.test
+                "input: named keys"
+                (\_ ->
+                    Test.equal
+                        [ "esc", ":", "w", "ret" ]
+                        (Keymap.parseInput "<esc>:w<ret>"))
+          , Test.test
+                "input: space, ctrl, literal <"
+                (\_ ->
+                    Test.equal
+                        [ "space", "f", "C-d", "<", "<", "a" ]
+                        (Keymap.parseInput " f<C-d><lt><a"))
+          , Test.test
+                "input: newline is ret"
+                (\_ -> Test.equal [ "a", "ret" ] (Keymap.parseInput "a\n"))
+          ]
+    , Test.suite
+          "config"
+          [ Test.test
+                "defaults with no file"
+                (\_ ->
+                    Test.equal
+                        ( 4, Relative, [] )
+                        ( Config.defaultConfig.editor.tabWidth
+                        , Config.defaultConfig.editor.lineNumbers
+                        , Config.defaultConfig.warnings
+                        ))
+          , Test.test
+                "editor options"
+                (\_ ->
+                    let
+                        c = Config.fromText sample
+                    in
+                        Test.equal
+                            ( 2, Absolute )
+                            ( c.editor.tabWidth, c.editor.lineNumbers ))
+          , Test.test
+                "theme colour"
+                (\_ ->
+                    Test.equal
+                        "#000000"
+                        (Config.fromText sample).theme.background)
+          , Test.test
+                "user key overrides a default"
+                (\_ ->
+                    Test.equal
+                        (Just "goto_bottom")
+                        (Config.lookupNormal "g g" (Config.fromText sample)))
+          , Test.test
+                "user key added"
+                (\_ ->
+                    Test.equal
+                        (Just ":upper")
+                        (Config.lookupNormal "space x" (Config.fromText sample)))
+          , Test.test
+                "defaults stay"
+                (\_ ->
+                    Test.equal
+                        (Just "move_down")
+                        (Config.lookupNormal "j" (Config.fromText sample)))
+          , Test.test
+                "prefixes"
+                (\_ ->
+                    Test.isTrue
+                        (Config.isPrefix "space" Config.defaultConfig
+                            && Config.isPrefix "g" Config.defaultConfig
+                            && not (Config.isPrefix "j" Config.defaultConfig)))
+          , Test.test
+                "insert key"
+                (\_ ->
+                    Test.equal
+                        (Just ":w")
+                        (Config.lookupInsert "C-s" (Config.fromText sample)))
+          , Test.test
+                "bad values warn and keep defaults"
+                (\_ ->
+                    let
+                        c =
+                            Config.fromText
+                                "[theme]\ntext = 'red'\n[editor]\ntab-width = 99\nfoo = '1'\n[keys.normal]\nq = 'no_such_action'\n[bogus]\n"
+                    in
+                        Test.equal
+                            ( 5, 4, "#cdd6f4" )
+                            ( List.length c.warnings
+                            , c.editor.tabWidth
+                            , c.theme.text
+                            ))
+          , Test.test
+                "commands table"
+                (\_ ->
+                    Test.equal
+                        (Just "echo one\necho two")
+                        (Dict.get "multi" (Config.fromText sample).commands))
+          ]
     ]

@@ -20,7 +20,6 @@ import Kite.Keymap as Keymap
 import Kite.Mcp as Mcp
 import Kite.Render as Render
 
-
 type alias KeyEvent =
     { kind : String
     , value : String
@@ -28,7 +27,6 @@ type alias KeyEvent =
     , alt : Bool
     , ctrl : Bool
     }
-
 
 type Msg
     = Booted (Result Error E.Boot)
@@ -39,7 +37,6 @@ type Msg
     | SizeRead ( Int, Int )
     | Ignore
 
-
 type alias Model =
     { editor : Maybe E.Model
     , bootError : String
@@ -49,7 +46,10 @@ type alias Model =
 
 init : () -> ( Model, Cmd Msg )
 init _ =
-    ( { editor = Nothing, bootError = "", watchSize = System.getenvOr "KITE_SIZE" "" == "" }
+    ( { editor = Nothing
+      , bootError = ""
+      , watchSize = System.getenvOr "KITE_SIZE" "" == ""
+      }
     , Cmd.perform (System.args () |> Task.andThen (Boot.load True)) Booted
     )
 
@@ -57,23 +57,27 @@ init _ =
 toCmd : E.Effect -> Cmd Msg
 toCmd effect =
     case effect of
+
         E.Quit code ->
             Cmd.perform
-                (Io.writeStdout "\u{001B}[0 q" |> Task.andThen (\_ -> System.exit code))
+                (Io.writeStdout "\u{001B}[0 q"
+                    |> Task.andThen (\_ -> System.exit code))
                 (\_ -> Ignore)
 
         _ ->
             case Effects.perform effect of
+
                 Just task ->
-                    Cmd.perform task
+                    Cmd.perform
+                        task
                         (\r ->
                             case r of
+
                                 Ok msg ->
                                     Core msg
 
                                 Err e ->
-                                    EffectFailed e
-                        )
+                                    EffectFailed e)
 
                 Nothing ->
                     Cmd.none
@@ -82,11 +86,14 @@ toCmd effect =
 applyCore : E.Msg -> Model -> ( Model, Cmd Msg )
 applyCore msg model =
     case model.editor of
+
         Just ed ->
             let
                 ( next, effects ) = E.update msg ed
             in
-                ( { model | editor = Just next }, Cmd.batch (List.map toCmd effects) )
+                ( { model | editor = Just next }
+                , Cmd.batch (List.map toCmd effects)
+                )
 
         Nothing ->
             ( model, Cmd.none )
@@ -95,11 +102,14 @@ applyCore msg model =
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
+
         Booted (Ok boot) ->
             let
                 ( ed, effects ) = E.init boot
             in
-                ( { model | editor = Just ed }, Cmd.batch (List.map toCmd effects) )
+                ( { model | editor = Just ed }
+                , Cmd.batch (List.map toCmd effects)
+                )
 
         Booted (Err e) ->
             ( { model | bootError = Error.toString e }, Cmd.none )
@@ -110,6 +120,7 @@ update msg model =
 
             else
                 case Keymap.fromEvent ev of
+
                     Just k ->
                         applyCore (E.KeyPress k) model
 
@@ -124,19 +135,21 @@ update msg model =
 
         Tick ->
             ( model
-            , Cmd.perform (Boot.termSize ())
-                (\r ->
-                    case r of
-                        Ok size ->
-                            SizeRead size
+            , Cmd.perform
+                  (Boot.termSize ())
+                  (\r ->
+                      case r of
 
-                        Err _ ->
-                            Ignore
-                )
+                          Ok size ->
+                              SizeRead size
+
+                          Err _ ->
+                              Ignore)
             )
 
         SizeRead ( rows, cols ) ->
             case model.editor of
+
                 Just ed ->
                     if rows /= ed.rows || cols /= ed.cols then
                         applyCore (E.Resized rows cols) model
@@ -154,6 +167,7 @@ update msg model =
 view : Model -> String
 view model =
     case model.editor of
+
         Just ed ->
             Render.ansi ed.config.theme (Render.frame ed)
 
@@ -188,7 +202,8 @@ app =
 
 usage : String
 usage =
-    String.join "\n"
+    String.join
+        "\n"
         [ "kite: a modal text editor"
         , ""
         , "  kite [--config FILE] [FILE[:LINE]...]      edit files in the terminal"
@@ -204,6 +219,7 @@ main =
         args <- System.args ()
     in
         case args of
+
             "mcp" :: rest ->
                 Mcp.serve rest
 

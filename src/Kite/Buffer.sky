@@ -1,4 +1,20 @@
-module Kite.Buffer exposing (Buffer, chunkSizes, chunks, fromLines, fromText, get, lineCount, maxChunk, minChunk, replaceLines, set, slice, targetChunk, toLines, toText)
+module Kite.Buffer exposing
+    ( Buffer
+    , chunkSizes
+    , chunks
+    , fromLines
+    , fromText
+    , get
+    , lineCount
+    , maxChunk
+    , minChunk
+    , replaceLines
+    , set
+    , slice
+    , targetChunk
+    , toLines
+    , toText
+    )
 
 {-| A chunked line buffer.
 
@@ -21,13 +37,8 @@ import Sky.Core.Array as Array exposing (Array)
 import Sky.Core.List as List
 import Sky.Core.String as String
 
-
 type Buffer
-    = Buffer
-        { chunks : Array (Array String)
-        , starts : Array Int
-        , count : Int
-        }
+    = Buffer { chunks : Array (Array String), starts : Array Int, count : Int }
 
 
 targetChunk : Int
@@ -46,11 +57,10 @@ minChunk =
 
 
 -- ── Build ──────────────────────────────────────────────────────────
-
-
 fromLines : List String -> Buffer
 fromLines lines =
     case lines of
+
         [] ->
             build (Array.fromList [ Array.fromList [ "" ] ])
 
@@ -61,6 +71,7 @@ fromLines lines =
 chunkList : List String -> List (Array String) -> List (Array String)
 chunkList lines acc =
     case lines of
+
         [] ->
             List.reverse acc
 
@@ -90,7 +101,10 @@ fromText text =
 
 toLines : Buffer -> List String
 toLines (Buffer b) =
-    Array.foldr (\chunk acc -> Array.foldr (\l xs -> l :: xs) acc chunk) [] b.chunks
+    Array.foldr
+        (\chunk acc -> Array.foldr (\l xs -> l :: xs) acc chunk)
+        []
+        b.chunks
 
 
 toText : Bool -> Buffer -> String
@@ -120,8 +134,6 @@ build chunks =
 
 
 -- ── Read ───────────────────────────────────────────────────────────
-
-
 lineCount : Buffer -> Int
 lineCount (Buffer b) =
     b.count
@@ -174,8 +186,7 @@ get i buf =
             let
                 ( c, off ) = locate i buf
             in
-                Array.get c b.chunks
-                    |> Maybe.andThen (Array.get off)
+                Array.get c b.chunks |> Maybe.andThen (Array.get off)
                     |> Maybe.withDefault ""
 
 
@@ -196,8 +207,6 @@ slice a b buf =
 
 
 -- ── Write ──────────────────────────────────────────────────────────
-
-
 set : Int -> String -> Buffer -> Buffer
 set i text buf =
     let
@@ -211,9 +220,16 @@ set i text buf =
                 ( c, off ) = locate i buf
             in
                 case Array.get c b.chunks of
+
                     Just chunk ->
                         Buffer
-                            { b | chunks = Array.set c (Array.set off text chunk) b.chunks }
+                            { b
+                                | chunks =
+                                    Array.set
+                                        c
+                                        (Array.set off text chunk)
+                                        b.chunks
+                            }
 
                     Nothing ->
                         buf
@@ -274,7 +290,9 @@ split chunk =
                 List.reverse acc
 
             else
-                go (i + targetChunk) (Array.slice i (min n (i + targetChunk)) chunk :: acc)
+                go
+                    (i + targetChunk)
+                    (Array.slice i (min n (i + targetChunk)) chunk :: acc)
     in
         if n == 0 then
             []
@@ -296,16 +314,21 @@ mergeSmall before pieces after =
         na = Array.length after
         prev = Array.get (nb - 1) before
         next = Array.get 0 after
-        plain = Array.append (Array.append before (Array.fromList pieces)) after
+        plain =
+            Array.append (Array.append before (Array.fromList pieces)) after
     in
         case pieces of
+
             [ p ] ->
                 if Array.length p < minChunk then
                     case ( prev, next ) of
+
                         ( Just pc, _ ) ->
                             if Array.length pc + Array.length p <= maxChunk then
                                 Array.append
-                                    (Array.push (Array.append pc p) (Array.slice 0 (nb - 1) before))
+                                    (Array.push
+                                        (Array.append pc p)
+                                        (Array.slice 0 (nb - 1) before))
                                     after
 
                             else
@@ -321,11 +344,14 @@ mergeSmall before pieces after =
                 -- The edit removed whole chunks: try to merge the two
                 -- neighbours that now touch.
                 case ( prev, next ) of
+
                     ( Just pc, Just nc ) ->
                         if (Array.length pc < minChunk || Array.length nc < minChunk)
                             && Array.length pc + Array.length nc <= maxChunk then
                             Array.append
-                                (Array.push (Array.append pc nc) (Array.slice 0 (nb - 1) before))
+                                (Array.push
+                                    (Array.append pc nc)
+                                    (Array.slice 0 (nb - 1) before))
                                 (Array.slice 1 na after)
 
                         else
@@ -341,6 +367,7 @@ mergeSmall before pieces after =
 mergeNext : Array (Array String) -> Array String -> Maybe (Array String) -> Array (Array String) -> Array (Array String) -> Array (Array String)
 mergeNext before p next after plain =
     case next of
+
         Just nc ->
             if Array.length nc + Array.length p <= maxChunk then
                 Array.append

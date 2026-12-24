@@ -1,4 +1,22 @@
-module Kite.Motion exposing (FindKind(..), charAt, findChar, firstNonBlank, lastPos, lineEndCol, longWordUnder, matchBracket, pairOf, paragraphNext, paragraphPrev, surroundPair, textObject, wordEnd, wordNext, wordPrev, wordUnder)
+module Kite.Motion exposing
+    ( FindKind(..)
+    , charAt
+    , findChar
+    , firstNonBlank
+    , lastPos
+    , lineEndCol
+    , longWordUnder
+    , matchBracket
+    , pairOf
+    , paragraphNext
+    , paragraphPrev
+    , surroundPair
+    , textObject
+    , wordEnd
+    , wordNext
+    , wordPrev
+    , wordUnder
+    )
 
 {-| Motions and text objects. Every function is pure: it reads the buffer and
 returns a new selection or position. -}
@@ -10,13 +28,11 @@ import Sky.Core.String as String
 import Kite.Buffer as Buffer exposing (Buffer)
 import Kite.Selection as S exposing (Pos, Sel, pos)
 
-
 type FindKind
     = FindNext
     | TillNext
     | FindPrev
     | TillPrev
-
 
 type Step s
     = Continue s
@@ -24,11 +40,10 @@ type Step s
 
 
 -- ── Characters ─────────────────────────────────────────────────────
-
-
 charAt : Buffer -> Pos -> Char
 charAt buf p =
     case String.toList (String.slice p.col (p.col + 1) (Buffer.get p.line buf)) of
+
         c :: _ ->
             c
 
@@ -76,14 +91,20 @@ scanFwd buf p s0 f =
                 Nothing
 
             else
-                charLoop l col (List.drop col (String.toList (Buffer.get l buf) ++ [ '\n' ])) s
+                charLoop
+                    l
+                    col
+                    (List.drop col (String.toList (Buffer.get l buf) ++ [ '\n' ]))
+                    s
         charLoop l col cs s =
             case cs of
+
                 [] ->
                     lineLoop (l + 1) 0 s
 
                 c :: rest ->
                     case f c s of
+
                         Found ->
                             Just (pos l col)
 
@@ -114,11 +135,13 @@ scanBwd buf p s0 f =
                     charLoop l c0 (List.reverse (List.take (c0 + 1) cs)) s
         charLoop l col cs s =
             case cs of
+
                 [] ->
                     lineLoop (l - 1) (-1) s
 
                 c :: rest ->
                     case f c s of
+
                         Found ->
                             Just (pos l col)
 
@@ -130,29 +153,33 @@ scanBwd buf p s0 f =
 
 findFwd : Buffer -> Pos -> (Char -> Bool) -> Maybe Pos
 findFwd buf p pred =
-    scanFwd buf p () (\c _ ->
-        if pred c then
-            Found
+    scanFwd
+        buf
+        p
+        ()
+        (\c _ ->
+            if pred c then
+                Found
 
-        else
-            Continue ()
-    )
+            else
+                Continue ())
 
 
 findBwd : Buffer -> Pos -> (Char -> Bool) -> Maybe Pos
 findBwd buf p pred =
-    scanBwd buf p () (\c _ ->
-        if pred c then
-            Found
+    scanBwd
+        buf
+        p
+        ()
+        (\c _ ->
+            if pred c then
+                Found
 
-        else
-            Continue ()
-    )
+            else
+                Continue ())
 
 
 -- ── Word motions (Helix style: they select) ────────────────────────
-
-
 {-| The start of the motion: one step on when the head sits on a boundary, so
 that pressing the key again moves to the next word. -}
 motionStart : Bool -> Buffer -> Pos -> Pos -> Pos
@@ -175,8 +202,13 @@ wordNext long buf h =
                 start
 
             else
-                Maybe.withDefault (lastPos buf) (findFwd buf start (\c -> cat c /= c0))
-        wordStart = Maybe.withDefault (lastPos buf) (findFwd buf endOfRun (\c -> cat c /= 0))
+                Maybe.withDefault
+                    (lastPos buf)
+                    (findFwd buf start (\c -> cat c /= c0))
+        wordStart =
+            Maybe.withDefault
+                (lastPos buf)
+                (findFwd buf endOfRun (\c -> cat c /= 0))
         headPos =
             if wordStart == start || S.before wordStart start then
                 start
@@ -195,10 +227,14 @@ wordEnd long buf h =
     let
         cat c = category long c
         start = motionStart long buf h (S.nextPos buf h)
-        p1 = Maybe.withDefault (lastPos buf) (findFwd buf start (\c -> cat c /= 0))
+        p1 =
+            Maybe.withDefault
+                (lastPos buf)
+                (findFwd buf start (\c -> cat c /= 0))
         c1 = cat (charAt buf p1)
         endPos =
             case findFwd buf p1 (\c -> cat c /= c1) of
+
                 Just q ->
                     if q == p1 then
                         p1
@@ -217,10 +253,12 @@ wordPrev long buf h =
     let
         cat c = category long c
         start = motionStart long buf h (S.prevPos buf h)
-        p1 = Maybe.withDefault (pos 0 0) (findBwd buf start (\c -> cat c /= 0))
+        p1 =
+            Maybe.withDefault (pos 0 0) (findBwd buf start (\c -> cat c /= 0))
         c1 = cat (charAt buf p1)
         headPos =
             case findBwd buf p1 (\c -> cat c /= c1) of
+
                 Just q ->
                     S.nextPos buf q
 
@@ -231,8 +269,6 @@ wordPrev long buf h =
 
 
 -- ── Line motions ───────────────────────────────────────────────────
-
-
 firstNonBlank : Buffer -> Int -> Int
 firstNonBlank buf l =
     let
@@ -254,17 +290,23 @@ findChar kind ch buf h =
         idxs = String.indexes ch line
     in
         case kind of
+
             FindNext ->
-                List.head (List.filter (\i -> i > h.col) idxs) |> Maybe.map (\i -> pos h.line i)
+                List.head (List.filter (\i -> i > h.col) idxs)
+                    |> Maybe.map (\i -> pos h.line i)
 
             TillNext ->
-                List.head (List.filter (\i -> i > h.col + 1) idxs) |> Maybe.map (\i -> pos h.line (i - 1))
+                List.head (List.filter (\i -> i > h.col + 1) idxs)
+                    |> Maybe.map (\i -> pos h.line (i - 1))
 
             FindPrev ->
-                List.head (List.reverse (List.filter (\i -> i < h.col) idxs)) |> Maybe.map (\i -> pos h.line i)
+                List.head (List.reverse (List.filter (\i -> i < h.col) idxs))
+                    |> Maybe.map (\i -> pos h.line i)
 
             TillPrev ->
-                List.head (List.reverse (List.filter (\i -> i < h.col - 1) idxs)) |> Maybe.map (\i -> pos h.line (i + 1))
+                List.head
+                    (List.reverse (List.filter (\i -> i < h.col - 1) idxs))
+                    |> Maybe.map (\i -> pos h.line (i + 1))
 
 
 isBlankLine : Buffer -> Int -> Bool
@@ -302,11 +344,10 @@ paragraphPrev buf l =
 
 
 -- ── Brackets ───────────────────────────────────────────────────────
-
-
 pairOf : String -> ( String, String )
 pairOf c =
     case c of
+
         "(" ->
             ( "(", ")" )
 
@@ -347,38 +388,44 @@ toChar s =
 
 matchFwd : Char -> Char -> Buffer -> Pos -> Maybe Pos
 matchFwd open close buf from =
-    scanFwd buf from 0 (\c d ->
-        if c == open then
-            Continue (d + 1)
+    scanFwd
+        buf
+        from
+        0
+        (\c d ->
+            if c == open then
+                Continue (d + 1)
 
-        else if c == close then
-            if d == 0 then
-                Found
+            else if c == close then
+                if d == 0 then
+                    Found
+
+                else
+                    Continue (d - 1)
 
             else
-                Continue (d - 1)
-
-        else
-            Continue d
-    )
+                Continue d)
 
 
 matchBwd : Char -> Char -> Buffer -> Pos -> Maybe Pos
 matchBwd open close buf from =
-    scanBwd buf from 0 (\c d ->
-        if c == close then
-            Continue (d + 1)
+    scanBwd
+        buf
+        from
+        0
+        (\c d ->
+            if c == close then
+                Continue (d + 1)
 
-        else if c == open then
-            if d == 0 then
-                Found
+            else if c == open then
+                if d == 0 then
+                    Found
+
+                else
+                    Continue (d - 1)
 
             else
-                Continue (d - 1)
-
-        else
-            Continue d
-    )
+                Continue d)
 
 
 {-| mm: the bracket matching the one under the head (or the first bracket after
@@ -399,12 +446,11 @@ matchBracket buf h =
                                 Just (pos h.line i)
 
                             else
-                                Nothing
-                        )
-                        (List.indexedMap (\i c -> ( i, c )) (String.toList line))
-                    )
+                                Nothing)
+                        (List.indexedMap (\i c -> ( i, c )) (String.toList line)))
     in
         case onBracket of
+
             Just p ->
                 let
                     c = String.fromChar (charAt buf p)
@@ -449,12 +495,15 @@ enclosing oc cc buf p =
                 matchBwd oc cc buf p
     in
         case openPos of
+
             Just o ->
                 if S.nextPos buf o == o then
                     Nothing
 
                 else
-                    Maybe.map (\cl -> ( o, cl )) (matchFwd oc cc buf (S.nextPos buf o))
+                    Maybe.map
+                        (\cl -> ( o, cl ))
+                        (matchFwd oc cc buf (S.nextPos buf o))
 
             Nothing ->
                 Nothing
@@ -467,6 +516,7 @@ quotePair q buf p =
         idxs = String.indexes q (Buffer.get p.line buf)
         pairs xs =
             case xs of
+
                 a :: b :: rest ->
                     ( a, b ) :: pairs rest
 
@@ -477,6 +527,7 @@ quotePair q buf p =
         later = List.filter (\( a, _ ) -> a > p.col) all
     in
         case around ++ later of
+
             ( a, b ) :: _ ->
                 Just ( pos p.line a, pos p.line b )
 
@@ -498,11 +549,10 @@ surroundPair ch buf sel =
 
 
 -- ── Text objects ───────────────────────────────────────────────────
-
-
 wordUnder : Buffer -> Pos -> String
 wordUnder buf p =
     case wordObject False True buf p of
+
         Just s ->
             if category False (charAt buf s.anchor) == 1 then
                 S.getRange s.anchor s.head buf
@@ -517,6 +567,7 @@ wordUnder buf p =
 longWordUnder : Buffer -> Pos -> String
 longWordUnder buf p =
     case wordObject True True buf p of
+
         Just s ->
             S.getRange s.anchor s.head buf
 
@@ -531,7 +582,7 @@ wordObject long inner buf p =
         chars = String.toList line
         len = List.length chars
         cats = List.map (category long) chars
-        catAt i = Maybe.withDefault -1 (List.head (List.drop i cats))
+        catAt i = Maybe.withDefault (-1) (List.head (List.drop i cats))
         c0 = catAt p.col
         goLeft i =
             if i > 0 && catAt (i - 1) == c0 then
@@ -574,7 +625,10 @@ wordObject long inner buf p =
                     Just { anchor = pos p.line left, head = pos p.line r2 }
 
                 else
-                    Just { anchor = pos p.line (blanksLeft left), head = pos p.line right }
+                    Just
+                        { anchor = pos p.line (blanksLeft left)
+                        , head = pos p.line right
+                        }
 
 
 paragraphObject : Bool -> Buffer -> Int -> Sel
@@ -582,8 +636,7 @@ paragraphObject inner buf l =
     let
         last = Buffer.lineCount buf - 1
         blank = isBlankLine buf l
-        same i =
-            isBlankLine buf i == blank
+        same i = isBlankLine buf i == blank
         up i =
             if i > 0 && same (i - 1) then
                 up (i - 1)
@@ -615,6 +668,7 @@ textObject inner obj buf sel =
         h = sel.head
     in
         case obj of
+
             "w" ->
                 wordObject False inner buf h
 
@@ -634,11 +688,26 @@ textObject inner obj buf sel =
                         else
                             enclosing (toChar o) (toChar cl) buf h
                 in
-                    if not (List.member obj [ "(", ")", "[", "]", "{", "}", "<", ">", "\"", "'", "`" ]) then
+                    if not
+                        (List.member
+                            obj
+                            [ "("
+                            , ")"
+                            , "["
+                            , "]"
+                            , "{"
+                            , "}"
+                            , "<"
+                            , ">"
+                            , "\""
+                            , "'"
+                            , "`"
+                            ]) then
                         Nothing
 
                     else
                         case found of
+
                             Just ( a, b ) ->
                                 if inner then
                                     let

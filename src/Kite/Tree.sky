@@ -1,4 +1,17 @@
-module Kite.Tree exposing (Entry, Row, Tree, closed, collapse, current, expand, isLoaded, moveBy, rows, setChildren, parentOf)
+module Kite.Tree exposing
+    ( Entry
+    , Row
+    , Tree
+    , closed
+    , collapse
+    , current
+    , expand
+    , isLoaded
+    , moveBy
+    , rows
+    , setChildren
+    , parentOf
+    )
 
 {-| The file tree panel. Directories load lazily: the core asks the front end
 to list one directory, and `setChildren` stores the answer. -}
@@ -9,14 +22,17 @@ import Sky.Core.List as List
 import Sky.Core.Set as Set exposing (Set)
 import Sky.Core.String as String
 
-
 type alias Entry =
-    { name : String, path : String, isDir : Bool }
-
+    { name : String
+    , path : String
+    , isDir : Bool
+    }
 
 type alias Row =
-    { depth : Int, entry : Entry, expanded : Bool }
-
+    { depth : Int
+    , entry : Entry
+    , expanded : Bool
+    }
 
 type alias Tree =
     { root : String
@@ -30,7 +46,13 @@ type alias Tree =
 
 closed : String -> Tree
 closed root =
-    { root = root, children = Dict.empty, expanded = Set.empty, index = 0, visible = False, focused = False }
+    { root = root
+    , children = Dict.empty
+    , expanded = Set.empty
+    , index = 0
+    , visible = False
+    , focused = False
+    }
 
 
 isLoaded : String -> Tree -> Bool
@@ -45,11 +67,9 @@ sortEntries es =
             (if e.isDir then
                 "0"
 
-             else
-                "1"
-            )
-                ++ String.toLower e.name
-        )
+            else
+                "1")
+                ++ String.toLower e.name)
         es
 
 
@@ -72,8 +92,7 @@ rows t =
                             row :: walk (depth + 1) e.path
 
                         else
-                            [ row ]
-                )
+                            [ row ])
                 (Maybe.withDefault [] (Dict.get dir t.children))
     in
         walk 0 t.root
@@ -100,6 +119,7 @@ expand path t =
 parentOf : String -> String
 parentOf path =
     case List.reverse (String.split "/" path) of
+
         _ :: rest ->
             String.join "/" (List.reverse rest)
 
@@ -112,6 +132,7 @@ directory and collapse it. -}
 collapse : Tree -> Tree
 collapse t =
     case current t of
+
         Just row ->
             if row.expanded then
                 { t | expanded = Set.remove row.entry.path t.expanded }
@@ -127,14 +148,16 @@ collapse t =
                                         Just i
 
                                     else
-                                        Nothing
-                                )
-                                (List.indexedMap (\i r -> ( i, r )) (rows t))
-                            )
+                                        Nothing)
+                                (List.indexedMap (\i r -> ( i, r )) (rows t)))
                 in
                     case idx of
+
                         Just i ->
-                            { t | index = i, expanded = Set.remove parent t.expanded }
+                            { t
+                                | index = i
+                                , expanded = Set.remove parent t.expanded
+                            }
 
                         Nothing ->
                             t

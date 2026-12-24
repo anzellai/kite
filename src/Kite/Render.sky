@@ -21,7 +21,6 @@ import Kite.Picker as Picker
 import Kite.Selection as S exposing (Pos, pos)
 import Kite.Tree as Tree
 
-
 type Style
     = SText
     | SSelection
@@ -41,10 +40,10 @@ type Style
     | STreeSel
     | STreeBorder
 
-
 type alias Span =
-    { style : Style, text : String }
-
+    { style : Style
+    , text : String
+    }
 
 type alias Frame =
     { rows : List (List Span)
@@ -56,8 +55,6 @@ type alias Frame =
 
 
 -- ── Cells ──────────────────────────────────────────────────────────
-
-
 {-| One display cell per code point: control characters show as `·` so file
 contents can never send escapes to the terminal. -}
 safeChar : Char -> String
@@ -82,11 +79,13 @@ group cells =
     let
         go cs cur acc =
             case cs of
+
                 [] ->
                     List.reverse (flush cur acc)
 
                 ( st, t ) :: rest ->
                     case cur of
+
                         Just ( cst, parts ) ->
                             if cst == st then
                                 go rest (Just ( cst, t :: parts )) acc
@@ -98,8 +97,10 @@ group cells =
                             go rest (Just ( st, [ t ] )) acc
         flush cur acc =
             case cur of
+
                 Just ( st, parts ) ->
-                    { style = st, text = String.concat (List.reverse parts) } :: acc
+                    { style = st, text = String.concat (List.reverse parts) }
+                        :: acc
 
                 Nothing ->
                     acc
@@ -132,6 +133,7 @@ cutSpans a b spans =
     let
         go ss start acc =
             case ss of
+
                 [] ->
                     List.reverse acc
 
@@ -146,7 +148,17 @@ cutSpans a b spans =
                             List.reverse acc
 
                         else if hi > lo then
-                            go rest end ({ s | text = String.slice (lo - start) (hi - start) s.text } :: acc)
+                            go
+                                rest
+                                end
+                                ({ s
+                                    | text =
+                                        String.slice
+                                            (lo - start)
+                                            (hi - start)
+                                            s.text
+                                }
+                                    :: acc)
 
                         else
                             go rest end acc
@@ -160,8 +172,6 @@ text st t =
 
 
 -- ── Frame ──────────────────────────────────────────────────────────
-
-
 frame : Model -> Frame
 frame m =
     let
@@ -185,34 +195,56 @@ frame m =
                     fit (gw + textW) SText []
 
                 else
-                    gutter m gw l h.line ++ lineSpans tabW textW left from to l (Buffer.get l d.buffer)
+                    gutter m gw l h.line
+                        ++ lineSpans
+                               tabW
+                               textW
+                               left
+                               from
+                               to
+                               l
+                               (Buffer.get l d.buffer)
         bodyRows =
-            List.map2 (\tr i -> tr ++ bufferRow i) treeRows (List.range 0 (body - 1))
+            List.map2
+                (\tr i -> tr ++ bufferRow i)
+                treeRows
+                (List.range 0 (body - 1))
         withPicker =
             case ( m.mode, m.picker ) of
+
                 ( Picking, Just p ) ->
                     overlayPicker m p bodyRows
 
                 _ ->
                     bodyRows
-        cursorX = tw + gw + (E.displayCol tabW (Buffer.get h.line d.buffer) h.col - left)
+        cursorX =
+            tw + gw
+                + (E.displayCol tabW (Buffer.get h.line d.buffer) h.col - left)
         promptText = promptLine m
         ( crow, ccol ) =
             case m.mode of
+
                 Prompt _ ->
                     ( m.rows - 1, min (m.cols - 1) (String.length promptText) )
 
                 Picking ->
                     case m.picker of
+
                         Just p ->
-                            ( 1, min (m.cols - 1) (pickerX m + 3 + String.length p.filter) )
+                            ( 1
+                            , min
+                                  (m.cols - 1)
+                                  (pickerX m + 3 + String.length p.filter)
+                            )
 
                         Nothing ->
                             ( 0, 0 )
 
                 _ ->
                     if m.tree.focused then
-                        ( max 0 (min (body - 1) (m.tree.index - treeTop m body)), 0 )
+                        ( max 0 (min (body - 1) (m.tree.index - treeTop m body))
+                        , 0
+                        )
 
                     else
                         ( h.line - top, max 0 (min (m.cols - 1) cursorX) )
@@ -234,6 +266,7 @@ gutter m gw l current =
         let
             n =
                 case m.config.editor.lineNumbers of
+
                     Config.Relative ->
                         if l == current then
                             l + 1
@@ -256,7 +289,9 @@ gutter m gw l current =
 {-| Control characters (tab aside), shown as `·`. -}
 controlChars : Regex
 controlChars =
-    Result.withDefault Regex.never (Regex.fromString "[\\x00-\\x08\\x0a-\\x1f\\x7f]")
+    Result.withDefault
+        Regex.never
+        (Regex.fromString "[\\x00-\\x08\\x0a-\\x1f\\x7f]")
 
 
 {-| A line as spans. Lines without tabs take a fast path: whole slices, no work
@@ -308,7 +343,8 @@ lineSpans tabW width left from to l line =
                             else
                                 []
                     in
-                        List.filter (\sp -> sp.text /= "")
+                        List.filter
+                            (\sp -> sp.text /= "")
                             [ text SText (String.left selA shown)
                             , text SSelection (String.slice selA (b + 1) shown)
                             , text SText (String.dropLeft (b + 1) shown)
@@ -383,7 +419,12 @@ treePanel m body tw =
                         else
                             "  "
                     label =
-                        String.repeat (2 * r.depth) " " ++ marker ++ e.name ++ (if e.isDir then "/" else "")
+                        String.repeat (2 * r.depth) " " ++ marker ++ e.name
+                            ++ (if e.isDir then
+                                   "/"
+
+                               else
+                                   "")
                     st =
                         if start + i == m.tree.index && m.tree.focused then
                             STreeSel
@@ -394,12 +435,15 @@ treePanel m body tw =
                         else
                             STreeFile
                 in
-                    fit (tw - 1) STreeFile [ text st (" " ++ label) ] ++ [ text STreeBorder "│" ]
+                    fit (tw - 1) STreeFile [ text st (" " ++ label) ]
+                        ++ [ text STreeBorder "│" ]
             drawn = List.indexedMap one shown
             emptyRow = fit (tw - 1) STreeFile [] ++ [ text STreeBorder "│" ]
             header =
                 if List.isEmpty rows then
-                    [ fit (tw - 1) STreeFile [ text STreeFile " (loading…)" ] ++ [ text STreeBorder "│" ] ]
+                    [ fit (tw - 1) STreeFile [ text STreeFile " (loading…)" ]
+                          ++ [ text STreeBorder "│" ]
+                    ]
 
                 else
                     []
@@ -427,9 +471,16 @@ overlayPicker m p base =
         n = List.length p.shown
         start = max 0 (p.index - listH + 1)
         items = List.take listH (List.drop start p.shown)
-        title = " " ++ p.title ++ " (" ++ String.fromInt n ++ "/" ++ String.fromInt (List.length p.items) ++ ") "
+        title =
+            " " ++ p.title ++ " (" ++ String.fromInt n ++ "/"
+                ++ String.fromInt (List.length p.items)
+                ++ ") "
         borderRow left right fill label =
-            [ text SBorder (left ++ String.left (w - 2) (label ++ String.repeat w fill) ++ right) ]
+            [ text
+                  SBorder
+                  (left ++ String.left (w - 2) (label ++ String.repeat w fill)
+                      ++ right)
+            ]
         itemRow i item =
             let
                 st =
@@ -439,13 +490,19 @@ overlayPicker m p base =
                     else
                         SPicker
             in
-                [ text SBorder "│" ] ++ fit (w - 2) st [ text st (" " ++ cleanText item.label) ] ++ [ text SBorder "│" ]
-        promptRow = [ text SBorder "│" ] ++ fit (w - 2) SPicker [ text SPicker (" > " ++ p.filter) ] ++ [ text SBorder "│" ]
-        emptyRow = [ text SBorder "│" ] ++ fit (w - 2) SPicker [] ++ [ text SBorder "│" ]
+                [ text SBorder "│" ]
+                    ++ fit (w - 2) st [ text st (" " ++ cleanText item.label) ]
+                    ++ [ text SBorder "│" ]
+        promptRow =
+            [ text SBorder "│" ]
+                ++ fit (w - 2) SPicker [ text SPicker (" > " ++ p.filter) ]
+                ++ [ text SBorder "│" ]
+        emptyRow =
+            [ text SBorder "│" ] ++ fit (w - 2) SPicker []
+                ++ [ text SBorder "│" ]
         listRows = List.indexedMap itemRow items
         box =
-            [ borderRow "┌" "┐" "─" ("─" ++ title), promptRow ]
-                ++ listRows
+            [ borderRow "┌" "┐" "─" ("─" ++ title), promptRow ] ++ listRows
                 ++ List.repeat (listH - List.length listRows) emptyRow
                 ++ [ borderRow "└" "┘" "─" "" ]
         splice baseRow boxRow =
@@ -457,6 +514,7 @@ overlayPicker m p base =
 modeLabel : Model -> ( String, Style )
 modeLabel m =
     case m.mode of
+
         Insert ->
             ( " INS ", SModeInsert )
 
@@ -503,16 +561,29 @@ statusLine m =
         count = List.length m.docs
         bufInfo =
             if count > 1 then
-                "  " ++ String.fromInt (List.length (List.filter (\x -> x.id <= d.id) m.docs)) ++ "/" ++ String.fromInt count
+                "  "
+                    ++ String.fromInt
+                           (List.length (List.filter (\x -> x.id <= d.id) m.docs))
+                    ++ "/"
+                    ++ String.fromInt count
+
             else
                 ""
         h = d.sel.head
         pending = String.join " " m.pending ++ awaitLabel m
-        right = pending ++ "  " ++ String.fromInt (h.line + 1) ++ ":" ++ String.fromInt (h.col + 1) ++ bufInfo ++ " "
+        right =
+            pending ++ "  " ++ String.fromInt (h.line + 1) ++ ":"
+                ++ String.fromInt (h.col + 1)
+                ++ bufInfo
+                ++ " "
         leftText = " " ++ name ++ dirty ++ newMark
-        gap = m.cols - String.length label - String.length leftText - String.length right
+        gap =
+            m.cols - String.length label - String.length leftText
+                - String.length right
     in
-        fit m.cols SStatus
+        fit
+            m.cols
+            SStatus
             [ text st label
             , text SStatus leftText
             , text SStatus (String.repeat (max 1 gap) " ")
@@ -523,6 +594,7 @@ statusLine m =
 awaitLabel : Model -> String
 awaitLabel m =
     case m.await of
+
         E.NoAwait ->
             ""
 
@@ -555,6 +627,7 @@ awaitLabel m =
 promptLine : Model -> String
 promptLine m =
     case m.mode of
+
         Prompt CommandPrompt ->
             ":" ++ m.prompt
 
@@ -574,19 +647,21 @@ promptLine m =
 commandLine : Model -> String -> List Span
 commandLine m promptText =
     case m.mode of
+
         Prompt _ ->
             fit m.cols SText [ text SText promptText ]
 
         _ ->
-            fit m.cols SText
+            fit
+                m.cols
+                SText
                 [ text
-                    (if m.isError then
-                        SError
+                      (if m.isError then
+                          SError
 
-                     else
-                        SMessage
-                    )
-                    (cleanText m.message)
+                      else
+                          SMessage)
+                      (cleanText m.message)
                 ]
 
 
@@ -596,8 +671,6 @@ plainRows f =
 
 
 -- ── ANSI ───────────────────────────────────────────────────────────
-
-
 hexDigit : Char -> Int
 hexDigit c =
     let
@@ -619,9 +692,9 @@ hexDigit c =
 rgb : String -> String
 rgb hex =
     case String.toList (String.dropLeft 1 hex) of
+
         r1 :: r2 :: g1 :: g2 :: b1 :: b2 :: _ ->
-            String.fromInt (hexDigit r1 * 16 + hexDigit r2)
-                ++ ";"
+            String.fromInt (hexDigit r1 * 16 + hexDigit r2) ++ ";"
                 ++ String.fromInt (hexDigit g1 * 16 + hexDigit g2)
                 ++ ";"
                 ++ String.fromInt (hexDigit b1 * 16 + hexDigit b2)
@@ -634,17 +707,15 @@ sgr : String -> String -> Bool -> String
 sgr fg bg bold =
     "\u{001B}[0;"
         ++ (if bold then
-                "1;"
+               "1;"
 
-            else
-                ""
-           )
+           else
+               "")
         ++ "38;2;"
         ++ rgb fg
         ++ ";48;2;"
         ++ rgb bg
         ++ "m"
-
 
 type alias Codes =
     { cSText : String
@@ -693,6 +764,7 @@ codesFor t =
 styleCode : Codes -> Style -> String
 styleCode c st =
     case st of
+
         SText ->
             c.cSText
 
@@ -753,7 +825,9 @@ ansi theme f =
     let
         codes = codesFor theme
         row spans =
-            String.concat (List.map (\s -> styleCode codes s.style ++ s.text) spans) ++ "\u{001B}[0m"
+            String.concat
+                (List.map (\s -> styleCode codes s.style ++ s.text) spans)
+                ++ "\u{001B}[0m"
         shape =
             if f.insertCursor then
                 "\u{001B}[3 q"
@@ -761,8 +835,7 @@ ansi theme f =
             else
                 "\u{001B}[1 q"
     in
-        String.join "\n" (List.map row f.rows)
-            ++ "\u{001B}["
+        String.join "\n" (List.map row f.rows) ++ "\u{001B}["
             ++ String.fromInt (f.cursorRow + 1)
             ++ ";"
             ++ String.fromInt (f.cursorCol + 1)

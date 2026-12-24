@@ -820,6 +820,47 @@ def startup_scratch_buffer():
         eq(open(c.path("named.txt")).read(), "hi\n", "written")
 
 
+@test
+def insert_mode_binding():
+    c = Ctx()
+    with c as k:
+        s = k.keys("ihi<C-s>")
+        eq((s["mode"], s["dirty"]), ("insert", False), "[keys.insert] C-s runs :w and stays in insert")
+        eq(open(c.path("t.txt")).read().split("\n")[0], "hialpha beta gamma", "written")
+
+
+@test
+def example_config_loads_clean():
+    c = Ctx(config=False)
+    c.k.close()
+    root = os.path.dirname(os.path.dirname(HERE))
+    c.k = Kite(BINARY, c.dir, files=["t.txt"], config=os.path.join(root, "kite.toml.example"))
+    with c as k:
+        s = k.state()
+        eq((s["error"], s["message"]), (False, "t.txt (7 lines)"), "kite.toml.example has no warnings")
+        eq(k.keys(":upper<ret>")["message"], "upper: replaced", "its commands work")
+
+
+@test
+def script_pipe_without_handshake():
+    d = tempfile.mkdtemp(prefix="kite-pipe-")
+    try:
+        with open(os.path.join(d, "notes.txt"), "w") as f:
+            f.write("one\ntwo\n")
+        req = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"keys","arguments":{"keys":"xd:w<ret>"}}}'
+        env = dict(os.environ, HOME=d, XDG_CONFIG_HOME=os.path.join(d, "x"))
+        env.pop("KITE_CONFIG", None)
+        t0 = time.time()
+        out = subprocess.run(["sh", "-c", f"printf '%s\\n' '{req}' | {BINARY} mcp notes.txt"], cwd=d, env=env,
+                             capture_output=True, text=True, timeout=20)
+        eq(out.returncode, 0, "exit code")
+        assert time.time() - t0 < 5, "exits soon after stdin closes"
+        assert '"dirty":false' in out.stdout, out.stdout[:300]
+        eq(open(os.path.join(d, "notes.txt")).read(), "two\n", "edited and written")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def main():
     global BINARY
     BINARY = os.path.abspath(sys.argv[1])

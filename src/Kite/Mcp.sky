@@ -35,9 +35,10 @@ protocolVersion : String
 protocolVersion =
     "2025-06-18"
 
-
 type alias Session =
-    { model : Model, emptyReads : Int }
+    { model : Model
+    , emptyReads : Int
+    }
 
 
 serve : List String -> Task Error ()
@@ -64,13 +65,15 @@ loopStep session =
                 Task.succeed (Done ())
 
             else
-                Task.succeed (Loop { session | emptyReads = session.emptyReads + 1 })
+                Task.succeed
+                    (Loop { session | emptyReads = session.emptyReads + 1 })
 
         else
             let
                 ( reply, nextModel ) <- handleLine line session.model
                 _ <-
                     case reply of
+
                         Just text ->
                             Io.writeStdout (text ++ "\n")
 
@@ -81,16 +84,16 @@ loopStep session =
 
 
 -- ── Effects ────────────────────────────────────────────────────────
-
-
 runEffects : List E.Effect -> Model -> Task Error Model
 runEffects effects model =
     case effects of
+
         [] ->
             Task.succeed model
 
         eff :: rest ->
             case Effects.perform eff of
+
                 Just task ->
                     let
                         msg <- task
@@ -105,6 +108,7 @@ runEffects effects model =
 applyMsgs : List E.Msg -> Model -> Task Error Model
 applyMsgs msgs model =
     case msgs of
+
         [] ->
             Task.succeed model
 
@@ -115,10 +119,7 @@ applyMsgs msgs model =
             in
                 applyMsgs rest settled
 
-
 -- ── JSON-RPC ───────────────────────────────────────────────────────
-
-
 type alias Request =
     { id : Maybe Encode.Value
     , method : String
@@ -128,7 +129,8 @@ type alias Request =
 
 requestDecoder : Decoder Request
 requestDecoder =
-    Decode.map3 Request
+    Decode.map3
+        Request
         (Decode.maybe (Decode.field "id" Decode.value))
         (Decode.field "method" Decode.string)
         (Decode.maybe (Decode.field "params" Decode.value))
@@ -136,28 +138,48 @@ requestDecoder =
 
 response : Encode.Value -> Encode.Value -> String
 response id result =
-    Encode.encode 0 (Encode.object [ ( "jsonrpc", Encode.string "2.0" ), ( "id", id ), ( "result", result ) ])
+    Encode.encode
+        0
+        (Encode.object
+            [ ( "jsonrpc", Encode.string "2.0" )
+            , ( "id", id )
+            , ( "result", result )
+            ])
 
 
 errorResponse : Encode.Value -> Int -> String -> String
 errorResponse id code message =
-    Encode.encode 0
+    Encode.encode
+        0
         (Encode.object
             [ ( "jsonrpc", Encode.string "2.0" )
             , ( "id", id )
-            , ( "error", Encode.object [ ( "code", Encode.int code ), ( "message", Encode.string message ) ] )
-            ]
-        )
+            , ( "error"
+              , Encode.object
+                    [ ( "code", Encode.int code )
+                    , ( "message", Encode.string message )
+                    ]
+              )
+            ])
 
 
 handleLine : String -> Model -> Task Error ( Maybe String, Model )
 handleLine line model =
     case Decode.decodeString requestDecoder line of
+
         Err e ->
-            Task.succeed ( Just (errorResponse Encode.null -32700 ("parse error: " ++ Error.toString e)), model )
+            Task.succeed
+                ( Just
+                      (errorResponse
+                          Encode.null
+                          (-32700)
+                          ("parse error: " ++ Error.toString e))
+                , model
+                )
 
         Ok req ->
             case req.id of
+
                 Nothing ->
                     -- A notification (notifications/initialized and others): no answer.
                     Task.succeed ( Nothing, model )
@@ -169,18 +191,31 @@ handleLine line model =
 handleRequest : Encode.Value -> Request -> Model -> Task Error ( Maybe String, Model )
 handleRequest id req model =
     case req.method of
+
         "initialize" ->
             Task.succeed
                 ( Just
-                    (response id
-                        (Encode.object
-                            [ ( "protocolVersion", Encode.string protocolVersion )
-                            , ( "capabilities", Encode.object [ ( "tools", Encode.object [] ) ] )
-                            , ( "serverInfo", Encode.object [ ( "name", Encode.string "kite" ), ( "version", Encode.string "0.1.0" ) ] )
-                            , ( "instructions", Encode.string "Kite is a modal text editor. Call `open` with a path, `keys` with key strings such as \"ggxd\" or \"<esc>:w<ret>\", and read `state`, `buffer` or `screen`. Lines and columns count from 1." )
-                            ]
-                        )
-                    )
+                      (response
+                          id
+                          (Encode.object
+                              [ ( "protocolVersion"
+                                , Encode.string protocolVersion
+                                )
+                              , ( "capabilities"
+                                , Encode.object
+                                      [ ( "tools", Encode.object [] ) ]
+                                )
+                              , ( "serverInfo"
+                                , Encode.object
+                                      [ ( "name", Encode.string "kite" )
+                                      , ( "version", Encode.string "0.1.0" )
+                                      ]
+                                )
+                              , ( "instructions"
+                                , Encode.string
+                                      "Kite is a modal text editor. Call `open` with a path, `keys` with key strings such as \"ggxd\" or \"<esc>:w<ret>\", and read `state`, `buffer` or `screen`. Lines and columns count from 1."
+                                )
+                              ]))
                 , model
                 )
 
@@ -188,25 +223,53 @@ handleRequest id req model =
             Task.succeed ( Just (response id (Encode.object [])), model )
 
         "tools/list" ->
-            Task.succeed ( Just (response id (Encode.object [ ( "tools", Encode.list identity tools ) ])), model )
+            Task.succeed
+                ( Just
+                      (response
+                          id
+                          (Encode.object
+                              [ ( "tools", Encode.list identity tools ) ]))
+                , model
+                )
 
         "tools/call" ->
             let
                 params = Maybe.withDefault Encode.null req.params
-                name = Result.withDefault "" (Decode.decodeValue (Decode.field "name" Decode.string) params)
-                args = Result.withDefault (Encode.object []) (Decode.decodeValue (Decode.field "arguments" Decode.value) params)
+                name =
+                    Result.withDefault
+                        ""
+                        (Decode.decodeValue
+                            (Decode.field "name" Decode.string)
+                            params)
+                args =
+                    Result.withDefault
+                        (Encode.object [])
+                        (Decode.decodeValue
+                            (Decode.field "arguments" Decode.value)
+                            params)
                 result <- Task.toResult (callTool name args model)
             in
                 case result of
+
                     Ok ( outcome, next ) ->
-                        Task.succeed ( Just (response id (toolResult outcome)), next )
+                        Task.succeed
+                            ( Just (response id (toolResult outcome)), next )
 
                     Err e ->
-                        Task.succeed ( Just (response id (toolResult (ToolError (Error.toString e)))), model )
+                        Task.succeed
+                            ( Just
+                                  (response
+                                      id
+                                      (toolResult (ToolError (Error.toString e))))
+                            , model
+                            )
 
         other ->
-            Task.succeed ( Just (errorResponse id -32601 ("method not found: " ++ other)), model )
-
+            Task.succeed
+                ( Just
+                      (errorResponse id (-32601) ("method not found: " ++ other))
+                , model
+                )
 
 type Outcome
     = ToolOk Encode.Value
@@ -216,23 +279,40 @@ type Outcome
 toolResult : Outcome -> Encode.Value
 toolResult outcome =
     case outcome of
+
         ToolOk value ->
             Encode.object
-                [ ( "content", Encode.list identity [ Encode.object [ ( "type", Encode.string "text" ), ( "text", Encode.string (Encode.encode 0 value) ) ] ] )
+                [ ( "content"
+                  , Encode.list
+                        identity
+                        [ Encode.object
+                              [ ( "type", Encode.string "text" )
+                              , ( "text"
+                                , Encode.string (Encode.encode 0 value)
+                                )
+                              ]
+                        ]
+                  )
                 , ( "structuredContent", value )
                 , ( "isError", Encode.bool False )
                 ]
 
         ToolError message ->
             Encode.object
-                [ ( "content", Encode.list identity [ Encode.object [ ( "type", Encode.string "text" ), ( "text", Encode.string message ) ] ] )
+                [ ( "content"
+                  , Encode.list
+                        identity
+                        [ Encode.object
+                              [ ( "type", Encode.string "text" )
+                              , ( "text", Encode.string message )
+                              ]
+                        ]
+                  )
                 , ( "isError", Encode.bool True )
                 ]
 
 
 -- ── Tools ──────────────────────────────────────────────────────────
-
-
 schema : List ( String, String, String ) -> List String -> Encode.Value
 schema props required =
     Encode.object
@@ -240,9 +320,14 @@ schema props required =
         , ( "properties"
           , Encode.object
                 (List.map
-                    (\( n, t, d ) -> ( n, Encode.object [ ( "type", Encode.string t ), ( "description", Encode.string d ) ] ))
-                    props
-                )
+                    (\( n, t, d ) ->
+                        ( n
+                        , Encode.object
+                              [ ( "type", Encode.string t )
+                              , ( "description", Encode.string d )
+                              ]
+                        ))
+                    props)
           )
         , ( "required", Encode.list Encode.string required )
         ]
@@ -250,19 +335,72 @@ schema props required =
 
 tool : String -> String -> Encode.Value -> Encode.Value
 tool name description input =
-    Encode.object [ ( "name", Encode.string name ), ( "description", Encode.string description ), ( "inputSchema", input ) ]
+    Encode.object
+        [ ( "name", Encode.string name )
+        , ( "description", Encode.string description )
+        , ( "inputSchema", input )
+        ]
 
 
 tools : List Encode.Value
 tools =
-    [ tool "open" "Open a file (path, or path:line[:col]) and make it the current buffer. A path that does not exist opens a new, empty buffer." (schema [ ( "path", "string", "file path, relative to the working directory" ) ] [ "path" ])
-    , tool "keys" "Press keys. Each character is a key; <name> is a named key: <esc> <ret> <tab> <bs> <del> <space> <left> <right> <up> <down> <home> <end> <pageup> <pagedown>, <C-x> for Ctrl, <A-x> for Alt, <lt> for a literal <. Returns the state." (schema [ ( "keys", "string", "for example \"ggxd\" or \"<esc>:w<ret>\"" ) ] [ "keys" ])
-    , tool "type" "Type text as in Insert mode (a newline is Enter). From Normal mode it inserts before the cursor and goes back to Normal mode. Returns the state." (schema [ ( "text", "string", "text to insert" ) ] [ "text" ])
-    , tool "state" "The editor state: mode, file, cursor, selection, dirty flag, message, pending keys, picker, tree." (schema [] [])
-    , tool "buffer" "The current buffer text, or lines start..end (from 1, both included)." (schema [ ( "start", "integer", "first line" ), ( "end", "integer", "last line" ) ] [])
-    , tool "screen" "The rendered screen as text rows, exactly what the terminal shows. rows/cols set the screen size (it stays set)." (schema [ ( "rows", "integer", "screen rows" ), ( "cols", "integer", "screen columns" ) ] [])
-    , tool "command" "Run a : command, for example \"w\", \"e src/main.rs:10\" or \"sd foo bar\". Returns the state." (schema [ ( "command", "string", "the command, with or without the leading :" ) ] [ "command" ])
-    , tool "close" "Close the current buffer. Refuses unsaved changes unless force is true." (schema [ ( "force", "boolean", "close even with unsaved changes" ) ] [])
+    [ tool
+          "open"
+          "Open a file (path, or path:line[:col]) and make it the current buffer. A path that does not exist opens a new, empty buffer."
+          (schema
+              [ ( "path"
+                , "string"
+                , "file path, relative to the working directory"
+                )
+              ]
+              [ "path" ])
+    , tool
+          "keys"
+          "Press keys. Each character is a key; <name> is a named key: <esc> <ret> <tab> <bs> <del> <space> <left> <right> <up> <down> <home> <end> <pageup> <pagedown>, <C-x> for Ctrl, <A-x> for Alt, <lt> for a literal <. Returns the state."
+          (schema
+              [ ( "keys", "string", "for example \"ggxd\" or \"<esc>:w<ret>\"" )
+              ]
+              [ "keys" ])
+    , tool
+          "type"
+          "Type text as in Insert mode (a newline is Enter). From Normal mode it inserts before the cursor and goes back to Normal mode. Returns the state."
+          (schema [ ( "text", "string", "text to insert" ) ] [ "text" ])
+    , tool
+          "state"
+          "The editor state: mode, file, cursor, selection, dirty flag, message, pending keys, picker, tree."
+          (schema [] [])
+    , tool
+          "buffer"
+          "The current buffer text, or lines start..end (from 1, both included)."
+          (schema
+              [ ( "start", "integer", "first line" )
+              , ( "end", "integer", "last line" )
+              ]
+              [])
+    , tool
+          "screen"
+          "The rendered screen as text rows, exactly what the terminal shows. rows/cols set the screen size (it stays set)."
+          (schema
+              [ ( "rows", "integer", "screen rows" )
+              , ( "cols", "integer", "screen columns" )
+              ]
+              [])
+    , tool
+          "command"
+          "Run a : command, for example \"w\", \"e src/main.rs:10\" or \"sd foo bar\". Returns the state."
+          (schema
+              [ ( "command"
+                , "string"
+                , "the command, with or without the leading :"
+                )
+              ]
+              [ "command" ])
+    , tool
+          "close"
+          "Close the current buffer. Refuses unsaved changes unless force is true."
+          (schema
+              [ ( "force", "boolean", "close even with unsaved changes" ) ]
+              [])
     ]
 
 
@@ -278,7 +416,9 @@ argInt name args =
 
 argBool : String -> Encode.Value -> Bool
 argBool name args =
-    Result.withDefault False (Decode.decodeValue (Decode.field name Decode.bool) args)
+    Result.withDefault
+        False
+        (Decode.decodeValue (Decode.field name Decode.bool) args)
 
 
 withState : Model -> Task Error ( Outcome, Model )
@@ -294,8 +434,10 @@ missing name m =
 callTool : String -> Encode.Value -> Model -> Task Error ( Outcome, Model )
 callTool name args m =
     case name of
+
         "open" ->
             case argString "path" args of
+
                 Just p ->
                     let
                         opened <- runCommand ("e " ++ p) m
@@ -307,9 +449,13 @@ callTool name args m =
 
         "keys" ->
             case argString "keys" args of
+
                 Just k ->
                     let
-                        next <- applyMsgs (List.map E.KeyPress (Keymap.parseInput k)) m
+                        next <-
+                            applyMsgs
+                                (List.map E.KeyPress (Keymap.parseInput k))
+                                m
                     in
                         withState next
 
@@ -318,6 +464,7 @@ callTool name args m =
 
         "type" ->
             case argString "text" args of
+
                 Just t ->
                     let
                         keys = List.map typedKey (String.toList t)
@@ -338,7 +485,11 @@ callTool name args m =
                             withState next
 
                         else
-                            Task.succeed ( ToolError "type works in Normal or Insert mode; press <esc> first", m )
+                            Task.succeed
+                                ( ToolError
+                                      "type works in Normal or Insert mode; press <esc> first"
+                                , m
+                                )
 
                 Nothing ->
                     missing "text" m
@@ -355,6 +506,7 @@ callTool name args m =
                 lines = Buffer.slice (max 0 (a - 1)) (min count b) d.buffer
                 textValue =
                     case ( argInt "start" args, argInt "end" args ) of
+
                         ( Nothing, Nothing ) ->
                             Buffer.toText d.finalNewline d.buffer
 
@@ -363,14 +515,13 @@ callTool name args m =
             in
                 Task.succeed
                     ( ToolOk
-                        (Encode.object
-                            [ ( "file", Encode.string d.path )
-                            , ( "lineCount", Encode.int count )
-                            , ( "start", Encode.int (max 1 a) )
-                            , ( "end", Encode.int (min count b) )
-                            , ( "text", Encode.string textValue )
-                            ]
-                        )
+                          (Encode.object
+                              [ ( "file", Encode.string d.path )
+                              , ( "lineCount", Encode.int count )
+                              , ( "start", Encode.int (max 1 a) )
+                              , ( "end", Encode.int (min count b) )
+                              , ( "text", Encode.string textValue )
+                              ])
                     , m
                     )
 
@@ -389,19 +540,34 @@ callTool name args m =
             in
                 Task.succeed
                     ( ToolOk
-                        (Encode.object
-                            [ ( "rows", Encode.int sized.rows )
-                            , ( "cols", Encode.int sized.cols )
-                            , ( "lines", Encode.list Encode.string lines )
-                            , ( "text", Encode.string (String.join "\n" lines) )
-                            , ( "cursor", Encode.object [ ( "row", Encode.int (f.cursorRow + 1) ), ( "col", Encode.int (f.cursorCol + 1) ), ( "shape", Encode.string (if f.insertCursor then "underline" else "block") ) ] )
-                            ]
-                        )
+                          (Encode.object
+                              [ ( "rows", Encode.int sized.rows )
+                              , ( "cols", Encode.int sized.cols )
+                              , ( "lines", Encode.list Encode.string lines )
+                              , ( "text"
+                                , Encode.string (String.join "\n" lines)
+                                )
+                              , ( "cursor"
+                                , Encode.object
+                                      [ ( "row", Encode.int (f.cursorRow + 1) )
+                                      , ( "col", Encode.int (f.cursorCol + 1) )
+                                      , ( "shape"
+                                        , Encode.string
+                                              (if f.insertCursor then
+                                                  "underline"
+
+                                              else
+                                                  "block")
+                                        )
+                                      ]
+                                )
+                              ])
                     , sized
                     )
 
         "command" ->
             case argString "command" args of
+
                 Just c ->
                     let
                         cmd =
@@ -424,9 +590,8 @@ callTool name args m =
                         (if argBool "force" args then
                             "bc!"
 
-                         else
-                            "bc"
-                        )
+                        else
+                            "bc")
                         m
             in
                 withState next
@@ -438,6 +603,7 @@ callTool name args m =
 typedKey : Char -> String
 typedKey c =
     case c of
+
         ' ' ->
             "space"
 
@@ -457,27 +623,32 @@ runCommand cmd m =
     let
         leave =
             case m.mode of
+
                 Normal ->
                     []
 
                 _ ->
                     [ "esc" ]
-        keys = leave ++ [ ":" ] ++ List.map typedKey (String.toList cmd) ++ [ "ret" ]
+        keys =
+            leave ++ [ ":" ] ++ List.map typedKey (String.toList cmd)
+                ++ [ "ret" ]
     in
         applyMsgs (List.map E.KeyPress keys) m
 
 
 -- ── State ──────────────────────────────────────────────────────────
-
-
 posJson : S.Pos -> Encode.Value
 posJson p =
-    Encode.object [ ( "line", Encode.int (p.line + 1) ), ( "col", Encode.int (p.col + 1) ) ]
+    Encode.object
+        [ ( "line", Encode.int (p.line + 1) )
+        , ( "col", Encode.int (p.col + 1) )
+        ]
 
 
 modeName : Model -> String
 modeName m =
     case m.mode of
+
         Normal ->
             if m.tree.focused then
                 "tree"
@@ -511,6 +682,7 @@ stateJson m =
         selText = S.getRange d.sel.anchor d.sel.head d.buffer
         pickerJson =
             case m.picker of
+
                 Just p ->
                     Encode.object
                         [ ( "title", Encode.string p.title )
@@ -518,7 +690,11 @@ stateJson m =
                         , ( "index", Encode.int p.index )
                         , ( "count", Encode.int (List.length p.shown) )
                         , ( "total", Encode.int (List.length p.items) )
-                        , ( "items", Encode.list (\i -> Encode.string i.label) (List.take 50 p.shown) )
+                        , ( "items"
+                          , Encode.list
+                                (\i -> Encode.string i.label)
+                                (List.take 50 p.shown)
+                          )
                         ]
 
                 Nothing ->
@@ -529,10 +705,22 @@ stateJson m =
                 [ ( "visible", Encode.bool m.tree.visible )
                 , ( "focused", Encode.bool m.tree.focused )
                 , ( "index", Encode.int m.tree.index )
-                , ( "current", Encode.string (Maybe.withDefault "" (Maybe.map (\r -> r.entry.path) (Tree.current m.tree))) )
+                , ( "current"
+                  , Encode.string
+                        (Maybe.withDefault
+                            ""
+                            (Maybe.map (\r -> r.entry.path) (Tree.current m.tree)))
+                  )
                 , ( "rows"
                   , Encode.list
-                        (\r -> Encode.string (String.repeat (2 * r.depth) " " ++ r.entry.name ++ (if r.entry.isDir then "/" else "")))
+                        (\r ->
+                            Encode.string
+                                (String.repeat (2 * r.depth) " " ++ r.entry.name
+                                    ++ (if r.entry.isDir then
+                                           "/"
+
+                                       else
+                                           "")))
                         (List.take 200 treeRows)
                   )
                 ]
@@ -559,7 +747,13 @@ stateJson m =
             , ( "register", Encode.string (String.left 2000 m.register) )
             , ( "buffers"
               , Encode.list
-                    (\x -> Encode.object [ ( "id", Encode.int x.id ), ( "file", Encode.string x.path ), ( "dirty", Encode.bool (E.isDirty x) ), ( "current", Encode.bool (x.id == d.id) ) ])
+                    (\x ->
+                        Encode.object
+                            [ ( "id", Encode.int x.id )
+                            , ( "file", Encode.string x.path )
+                            , ( "dirty", Encode.bool (E.isDirty x) )
+                            , ( "current", Encode.bool (x.id == d.id) )
+                            ])
                     m.docs
               )
             , ( "picker", pickerJson )

@@ -1,0 +1,137 @@
+# Kite
+
+Kite is a modal text editor for the terminal, written in Sky. It is private
+for now.
+
+- Keys: Helix-style select-then-act, with the Vim motions that read better.
+  The full table is in [docs/keys.md](docs/keys.md).
+- No plugin runtime and no init script. Search, file finding and replace go to
+  fast system tools (`fd`, `rg`, `sd`). A plugin is a shell line in
+  `kite.toml` ([docs/commands.md](docs/commands.md)).
+- One config file, only colours, a few editor options, keys and commands.
+  Everything has a default, so no file is needed.
+- An MCP driver (`kite mcp`) runs the same editor core headless, so an agent or
+  a script can drive it and see exactly what the terminal shows.
+
+LSP support is the next round. The core already has a seam for it (a
+diagnostics list in the model and effect requests to the front end).
+
+## Build and run
+
+All tools are pinned in `flake.nix` (Sky, Go, fd, rg, sd, git, Python), so the
+host's own versions do not matter.
+
+```sh
+nix develop -c ./scripts/run.sh README.md        # build if needed, then edit
+nix develop -c ./scripts/build.sh                # build only: kite-out/kite
+nix develop -c make test                          # every test
+```
+
+`kite --help` prints the usage. Ctrl-C always quits (and drops changes).
+
+## Config
+
+`--config FILE`, else `$KITE_CONFIG`, else `~/.config/kite/kite.toml`, else
+`$XDG_CONFIG_HOME/kite/kite.toml`. [kite.toml.example](kite.toml.example) has
+every option with its default:
+
+```toml
+[theme]
+background = "#1e1e2e"
+
+[editor]
+tab-width = 4
+line-numbers = "relative"   # relative, absolute or off
+scrolloff = 3
+
+[keys.normal]
+"C-s" = ":w"
+"space u" = ":upper"
+
+[commands]
+upper = 'echo replace; tr a-z A-Z'
+```
+
+A bad value shows a warning at start-up and keeps the default.
+
+## Shell command protocol
+
+`:name args` runs a `[commands]` entry with `sh -c`. The command gets
+`KITE_FILE KITE_DIR KITE_LINE KITE_COL KITE_SELECTION KITE_WORD KITE_ARGS`,
+and the selection (or the whole buffer) on standard input. Its first output
+line decides what happens: `pick` (the rest is a picker list of
+`path[:line[:col]]`), `replace` (the rest replaces the selection or buffer), or
+else lines of `open path[:line]` and `message text`. Details:
+[docs/commands.md](docs/commands.md).
+
+## Driving Kite over MCP
+
+`kite mcp [--config FILE] [FILES...]` speaks MCP (JSON-RPC 2.0, one JSON
+message per line on stdin/stdout, protocol version `2025-06-18`). Tools:
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `open` | `path` (`path:line[:col]` works) | state |
+| `keys` | `keys`, e.g. `"ggxd"` or `"<esc>:w<ret>"` | state |
+| `type` | `text` (inserts as Insert mode would) | state |
+| `state` | | mode, file, cursor, selection, dirty, message, pending keys, picker, tree, buffers |
+| `buffer` | optional `start`, `end` (lines from 1) | text |
+| `screen` | optional `rows`, `cols` (the size stays set) | the rendered rows, cursor row/col/shape |
+| `command` | `command`, e.g. `"sd foo bar"` | state |
+| `close` | optional `force` | state (closes the current buffer) |
+
+Key notation for `keys`: each character is a key; `<esc> <ret> <tab> <bs>
+<del> <space> <left> <right> <up> <down> <home> <end> <pageup> <pagedown>`,
+`<C-x>` for Ctrl, `<A-x>` for Alt, `<lt>` for `<`. Lines and columns in
+answers count from 1. Each call performs every effect it starts (file IO,
+shell commands) before it answers.
+
+To use it from an MCP client, register the command `kite mcp` (with the full
+path to `kite-out/kite`) as a stdio server.
+
+From a script, in one line (no handshake needed):
+
+```sh
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"keys","arguments":{"keys":"xd:w<ret>"}}}' | kite-out/kite mcp notes.txt
+```
+
+That deletes the first line of `notes.txt` and writes the file.
+
+## Tests
+
+`nix develop -c make test` runs, one after the other:
+
+1. Sky unit tests: `tests/BufferTest.sky` (chunked buffer, split and merge,
+   undo sharing), `tests/ConfigTest.sky` (TOML subset, key parser, config),
+   `tests/MotionTest.sky` (motions, text objects), `tests/EditorTest.sky`
+   (the pure core).
+2. `tests/e2e/test_kite.py`: end-to-end through `kite mcp`, every key in
+   docs/keys.md, the pickers, grep, the tree, `:sd`, user commands, save and
+   reopen, the screen.
+3. `tests/tui/smoke.py`: the real terminal UI in a pty (start, type, save,
+   cursor shapes, resize, quit).
+
+`make bench FILE=big.txt` measures key latency and memory in a pty
+(`python3 -I tests/bench/bench.py --make big.txt 200000` makes a 10 MB file).
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/Kite/Editor.sky` | the core: model, messages, `update` (no IO; returns effects) |
+| `src/Kite/Buffer.sky` | chunked line buffer |
+| `src/Kite/Selection.sky`, `Motion.sky` | positions, ranges, motions, text objects |
+| `src/Kite/Render.sky` | the screen as a pure function of the model |
+| `src/Kite/Config.sky`, `Toml.sky`, `Keymap.sky` | config, TOML subset, keys |
+| `src/Kite/Picker.sky`, `Tree.sky` | picker and file tree |
+| `src/Kite/Effects.sky` | performs effects (files, shell, directory lists) |
+| `src/Kite/Mcp.sky`, `src/Main.sky` | the MCP front end and the terminal front end |
+
+## Known limits (round 1)
+
+- One selection (no multiple cursors). Search is plain text.
+- Wide (CJK) characters count as one cell.
+- The terminal loop waits 50 ms after Esc before it acts on it (the Sky
+  runtime tells Esc from Alt sequences that way).
+- The size is read with `stty size` once a second, so a resize can take up to
+  a second to redraw at the new size.

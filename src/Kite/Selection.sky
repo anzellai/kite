@@ -1,4 +1,25 @@
-module Kite.Selection exposing (Pos, Sel, at, before, clampNormal, clampPos, collapse, deleteRange, getRange, insertAt, isCollapsed, lineLen, maxPos, minPos, nextPos, pos, prevPos, selFrom, selTo, single)
+module Kite.Selection exposing
+    ( Pos
+    , Sel
+    , at
+    , before
+    , clampNormal
+    , clampPos
+    , collapse
+    , deleteRange
+    , getRange
+    , insertAt
+    , isCollapsed
+    , lineLen
+    , maxPos
+    , minPos
+    , nextPos
+    , pos
+    , prevPos
+    , selFrom
+    , selTo
+    , single
+    )
 
 {-| Positions and selections.
 
@@ -17,13 +38,15 @@ import Sky.Core.List as List
 import Sky.Core.String as String
 import Kite.Buffer as Buffer exposing (Buffer)
 
-
 type alias Pos =
-    { line : Int, col : Int }
-
+    { line : Int
+    , col : Int
+    }
 
 type alias Sel =
-    { anchor : Pos, head : Pos }
+    { anchor : Pos
+    , head : Pos
+    }
 
 
 pos : Int -> Int -> Pos
@@ -132,8 +155,6 @@ prevPos buf p =
 
 
 -- ── Text ───────────────────────────────────────────────────────────
-
-
 {-| The text from `a` to `b`, both included. A column at the end of a line
 takes the newline (none after the last line). -}
 getRange : Pos -> Pos -> Buffer -> String
@@ -165,8 +186,12 @@ getRange a0 b0 buf =
 
         else
             let
-                firstLine = String.dropLeft a.col (Buffer.get a.line buf) ++ "\n"
-                middle = List.map (\t -> t ++ "\n") (Buffer.slice (a.line + 1) b.line buf)
+                firstLine =
+                    String.dropLeft a.col (Buffer.get a.line buf) ++ "\n"
+                middle =
+                    List.map
+                        (\t -> t ++ "\n")
+                        (Buffer.slice (a.line + 1) b.line buf)
                 lastLine = lastPart b.line (Buffer.get b.line buf)
             in
                 String.concat (firstLine :: middle ++ [ lastLine ])
@@ -184,7 +209,11 @@ deleteRange a0 b0 buf =
     in
         if b.col >= String.length lastText then
             if b.line + 1 < count then
-                Buffer.replaceLines a.line (b.line + 2) [ prefix ++ Buffer.get (b.line + 1) buf ] buf
+                Buffer.replaceLines
+                    a.line
+                    (b.line + 2)
+                    [ prefix ++ Buffer.get (b.line + 1) buf ]
+                    buf
 
             else if a.col == 0 && a.line > 0 then
                 -- Whole last lines: remove them with the line break before.
@@ -194,7 +223,11 @@ deleteRange a0 b0 buf =
                 Buffer.replaceLines a.line (b.line + 1) [ prefix ] buf
 
         else
-            Buffer.replaceLines a.line (b.line + 1) [ prefix ++ String.dropLeft (b.col + 1) lastText ] buf
+            Buffer.replaceLines
+                a.line
+                (b.line + 1)
+                [ prefix ++ String.dropLeft (b.col + 1) lastText ]
+                buf
 
 
 {-| Insert `text` before `p`. Returns the new buffer and the position just after
@@ -207,6 +240,7 @@ insertAt p text buf =
         tailPart = String.dropLeft p.col line
     in
         case String.split "\n" text of
+
             [ one ] ->
                 ( Buffer.set p.line (headPart ++ one ++ tailPart) buf
                 , { p | col = p.col + String.length one }
@@ -216,9 +250,14 @@ insertAt p text buf =
                 let
                     n = List.length parts
                     firstPart = Maybe.withDefault "" (List.head parts)
-                    lastPart = Maybe.withDefault "" (List.head (List.drop (n - 1) parts))
+                    lastPart =
+                        Maybe.withDefault
+                            ""
+                            (List.head (List.drop (n - 1) parts))
                     middle = List.take (n - 2) (List.drop 1 parts)
-                    newLines = (headPart ++ firstPart) :: middle ++ [ lastPart ++ tailPart ]
+                    newLines =
+                        (headPart ++ firstPart) :: middle
+                            ++ [ lastPart ++ tailPart ]
                 in
                     ( Buffer.replaceLines p.line (p.line + 1) newLines buf
                     , { line = p.line + n - 1, col = String.length lastPart }
