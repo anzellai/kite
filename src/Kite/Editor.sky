@@ -2836,7 +2836,20 @@ onFileWritten info result m =
                         ("written " ++ info.path ++ " (" ++ String.fromInt lines
                             ++ " lines)")
                         m2
-                ( m4, saved ) = lspDidSave info.docId m3
+                -- A buffer saved under a name with a language (a scratch
+                -- buffer written as x.go) gets its server now.
+                ( m3b, attach ) =
+                    case List.filter
+                             (\d -> d.id == info.docId && d.lang == "")
+                             m3.docs of
+
+                        _ :: _ ->
+                            lspAttach info.docId m3
+
+                        [] ->
+                            ( m3, [] )
+                ( m4, saved0 ) = lspDidSave info.docId m3b
+                saved = attach ++ saved0
             in
                 if info.quitAfter then
                     let
@@ -3527,6 +3540,9 @@ helpPicker m =
                   , "replace a with b (sd) in the selection or buffer"
                   )
                 , ( "<number>", "go to line" )
+                , ( "lsp-info", "list the language servers" )
+                , ( "lsp-restart", "restart this buffer's language server" )
+                , ( "format", "format the buffer (LSP)" )
                 ]
         user =
             List.map

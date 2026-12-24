@@ -331,6 +331,50 @@ def go_two_buffers_share_one_server():
         ok(any("Describe" in x["message"] for x in d["diagnostics"]), d)
 
 
+@test
+def no_config_every_space_tool_on_a_go_file():
+    """No kite.toml at all: a Go file opens with diagnostics and every
+    space-menu entry works."""
+    with Project("go", ["main.go"]) as p:
+        os.system(f"git init -q {p.dir}")
+        ready(p)
+        checks = [
+            ("<space>f", "picker", "files"),
+            ("<space>F", "picker", "files in"),
+            ("<space>b", "picker", "buffers"),
+            ("<space>?", "picker", "keys and commands"),
+            ("<space>s", "picker", "symbols"),
+            ("<space>a", "picker", "code actions"),
+        ]
+        for keys, mode, title in checks:
+            s = p.k.keys(keys)
+            eq(s["mode"], mode, keys)
+            ok(s["picker"]["title"].startswith(title), f"{keys}: {s['picker']['title']}")
+            p.k.keys("<esc>")
+        s = p.k.keys("<space>/")
+        eq(s["mode"], "grep", "SPC / prompt")
+        s = p.k.keys("Describe<ret>")
+        eq(s["picker"]["title"].split(":")[0].startswith("grep"), True, s["picker"]["title"])
+        p.k.keys("<esc>")
+        s = p.k.keys("<space>e")
+        eq(s["tree"]["visible"], True, "SPC e")
+        p.k.keys("q")
+        s = p.k.keys("<space>d")
+        ok(s["message"] == "no diagnostics in this file" or s["mode"] == "picker", s["message"])
+        s = p.k.keys("<space>D")
+        ok(s["message"] == "no diagnostics" or s["mode"] == "picker", s["message"])
+        p.k.keys("<esc>")
+        s = p.k.keys(":12<ret>fD;<space>r")
+        eq(s["mode"], "rename", "SPC r")
+        p.k.keys("<esc>")
+        s = p.k.keys("<space>=")
+        ok(s["message"] in ("already formatted", "formatted"), s["message"])
+        s = p.k.keys("<space>w")
+        ok(s["message"].startswith("written main.go"), s["message"])
+        s = p.k.keys("xY<space>y")
+        eq(s["error"], False, f"SPC y: {s['message']}")
+
+
 # ── sky lsp ───────────────────────────────────────────────────────────
 @test
 def sky_diagnostic_definition_hover():

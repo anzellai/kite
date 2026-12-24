@@ -304,6 +304,37 @@ coreTests =
                       ]
                       (sent effs))
     , Test.test
+          "a scratch buffer written as x.go gets its server"
+          (\_ ->
+              let
+                  ( m0, _ ) =
+                      E.init
+                          { config = Config.defaultConfig
+                          , configPath = ""
+                          , files = []
+                          , cwd = "/proj"
+                          , rows = 10
+                          , cols = 60
+                          }
+                  d = E.currentDoc m0
+                  ( _, effs ) =
+                      feed
+                          [ FileWritten { docId = d.id, path = "x.go", version = 0, quitAfter = False } (Ok ()) ]
+                          m0
+              in
+                  Test.equal
+                      [ "go" ]
+                      (List.filterMap
+                          (\e ->
+                              case e of
+
+                                  FindRoot r ->
+                                      Just r.language
+
+                                  _ ->
+                                      Nothing)
+                          effs))
+    , Test.test
           "save formats first, then writes the formatted text"
           (\_ ->
               let
