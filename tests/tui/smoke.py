@@ -65,6 +65,52 @@ def main():
         check(rows0 == 20 and ok, f"redraws at the new size after a resize ({rows0} -> 30 rows)")
         k.close()
 
+        # Ctrl-C. A terminal with the kitty keyboard protocol sends it as
+        # ESC [ 99 ; 5 u: Insert mode leaves Insert, Normal mode toggles the
+        # line comment. Kite asks for the protocol at start-up.
+        with open(os.path.join(d, "c.py"), "w") as f:
+            f.write("x = 1\ny = 2\n")
+        k = PtyKite(binary, ["c.py"], d, rows=20, cols=70)
+        check(k.wait_frames(1, contains=b"c.py (2 lines)", timeout=20), "starts on c.py")
+        check(b"\x1b[>1u" in k.buf, "asks the terminal for the kitty keyboard protocol (ESC[>1u)")
+        k.key(b"i", contains=b" INS ")
+        k.key(b"\x1b[99;5u", contains=b" NOR ")
+        check(True, "kitty Ctrl-C leaves Insert mode")
+        k.key(b"\x1b[99;5u")
+        check(any(line.startswith("  1 # x = 1") for line in k.screen_text()), "kitty Ctrl-C in Normal mode comments the line (#)")
+        k.key(b"\x1b[27u", contains=b" NOR ")
+        check(True, "kitty Esc is Esc")
+        # A plain 0x03 byte: the Sky runtime takes it and ends the program
+        # (Kite cannot see it). The unsaved change goes to a recovery file.
+        os.write(k.fd, b"\x03")
+        code = k.wait_exit(10.0)
+        rec = os.path.join(d, "c.py.kite-recover")
+        check(code == 1, f"raw Ctrl-C with unsaved changes exits 1 (got {code})")
+        check(os.path.exists(rec) and open(rec).read() == "# x = 1\ny = 2\n", "the unsaved buffer is in c.py.kite-recover")
+        check(open(os.path.join(d, "c.py")).read() == "x = 1\ny = 2\n", "the file itself is untouched")
+        check(b"c.py.kite-recover" in k.buf, "the exit names the recovery file")
+        check(b"\x1b[<u" in k.buf, "the kitty protocol is popped on exit")
+        os.close(k.fd)
+
+        # Raw Ctrl-C with nothing unsaved: a quiet exit 0, no recovery file.
+        k = PtyKite(binary, ["a.txt"], d, rows=20, cols=70)
+        check(k.wait_frames(1, contains=b"a.txt", timeout=20), "starts on a.txt again")
+        os.write(k.fd, b"\x03")
+        code = k.wait_exit(10.0)
+        check(code == 0 and not os.path.exists(os.path.join(d, "a.txt.kite-recover")), f"raw Ctrl-C with nothing unsaved exits 0 and writes nothing (got {code})")
+        os.close(k.fd)
+
+        # Outside a terminal.
+        import subprocess
+        r = subprocess.run([binary, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        check(r.returncode == 0 and r.stdout.startswith("kite "), f"--version works outside a terminal ({r.returncode}, {r.stdout!r})")
+        r = subprocess.run([binary, "--help"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        check(r.returncode == 0 and "kite mcp" in r.stdout, "--help works outside a terminal")
+        r = subprocess.run([binary, "a.txt"], cwd=d, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        check(r.returncode == 2 and r.stderr.strip() == "kite needs a terminal; use `kite mcp` for scripting (kite --help)", f"no terminal: one clear line ({r.returncode}, {r.stderr!r})")
+        r = subprocess.run([binary, "a.txt"], cwd=d, input="x", capture_output=True, text=True, timeout=20)
+        check(r.returncode == 2 and "kite mcp" in r.stderr and "Tui.program" not in r.stderr, f"piped stdin: the same line ({r.returncode}, {r.stderr!r})")
+
         # Language server in the terminal UI (gopls from the dev shell).
         if shutil.which("gopls"):
             g = os.path.join(d, "go")

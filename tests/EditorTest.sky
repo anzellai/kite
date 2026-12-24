@@ -12,6 +12,7 @@ import Kite.Config as Config
 import Kite.Editor as E exposing (Effect(..), Mode(..), Msg(..))
 import Kite.Keymap as Keymap
 import Kite.Render as Render
+import Kite.Width as Width
 
 
 start : String -> E.Model
@@ -56,6 +57,554 @@ run keys m =
 lines : E.Model -> List String
 lines m =
     Buffer.toLines (E.currentDoc m).buffer
+
+
+startAs : String -> String -> E.Model
+startAs path content =
+    let
+        m0 = start ""
+        ( m1, _ ) =
+            E.update
+                (FileRead { path = path, line = 0, col = 0 } (Ok (Just content)))
+                m0
+    in
+        m1
+
+
+withConfig : String -> E.Model -> E.Model
+withConfig text m =
+    { m | config = Config.fromText text }
+
+
+headOf : E.Model -> ( Int, Int )
+headOf m =
+    let
+        h = (E.currentDoc m).sel.head
+    in
+        ( h.line, h.col )
+
+
+selectedOf : E.Doc -> String
+selectedOf d =
+    let
+        from =
+            if before d.sel.anchor d.sel.head then
+                d.sel.anchor
+
+            else
+                d.sel.head
+        to =
+            if before d.sel.anchor d.sel.head then
+                d.sel.head
+
+            else
+                d.sel.anchor
+        ls = Buffer.slice from.line (to.line + 1) d.buffer
+        joined = String.join "\n" ls ++ "\n"
+        startOff = from.col
+        endOff =
+            String.length
+                (String.join "\n" (List.take (to.line - from.line) ls))
+                + (if to.line > from.line then
+                      1
+
+                  else
+                      0)
+                + to.col
+                + 1
+    in
+        String.slice startOff endOff joined
+
+
+before : { line : Int, col : Int } -> { line : Int, col : Int } -> Bool
+before a b =
+    a.line < b.line || (a.line == b.line && a.col <= b.col)
+
+
+isQuit : List Effect -> Bool
+isQuit effs =
+    List.any
+        (\e ->
+            case e of
+
+                Quit _ ->
+                    True
+
+                _ ->
+                    False)
+        effs
+
+
+writes : List Effect -> List ( String, String )
+writes effs =
+    List.filterMap
+        (\e ->
+            case e of
+
+                WriteFile w ->
+                    Just ( w.path, w.text )
+
+                _ ->
+                    Nothing)
+        effs
+
+
+reads : List Effect -> List String
+reads effs =
+    List.filterMap
+        (\e ->
+            case e of
+
+                ReadFile r ->
+                    Just r.path
+
+                _ ->
+                    Nothing)
+        effs
+
+
+statusRow : E.Model -> String
+statusRow m =
+    Maybe.withDefault
+        ""
+        (List.head (List.drop (m.rows - 2) (Render.plainRows (Render.frame m))))
+
+
+tenLines : String
+tenLines =
+    String.join
+        "\n"
+        (List.map (\i -> "l" ++ String.fromInt i) (List.range 1 12))
+        ++ "\n"
+
+
+countTests : List Test
+countTests =
+    [ Test.test
+          "3j moves three lines"
+          (\_ -> Test.equal ( 3, 0 ) (headOf (run "3j" (start tenLines))))
+    , Test.test
+          "12j: a count of two digits"
+          (\_ ->
+              Test.equal 11 (Tuple.first (headOf (run "12j" (start tenLines)))))
+    , Test.test
+          "3k after G moves up three"
+          (\_ -> Test.equal 8 (Tuple.first (headOf (run "G3k" (start tenLines)))))
+    , Test.test
+          "5G goes to line 5"
+          (\_ -> Test.equal ( 4, 0 ) (headOf (run "5G" (start tenLines))))
+    , Test.test
+          "5gg goes to line 5"
+          (\_ -> Test.equal ( 4, 0 ) (headOf (run "G5gg" (start tenLines))))
+    , Test.test
+          "0 with no count is line start"
+          (\_ -> Test.equal ( 0, 0 ) (headOf (run "$0" (start sample))))
+    , Test.test
+          "10G: 0 inside a count is a digit"
+          (\_ -> Test.equal ( 9, 0 ) (headOf (run "10G" (start tenLines))))
+    , Test.test
+          "3l moves three columns"
+          (\_ -> Test.equal ( 0, 3 ) (headOf (run "3l" (start sample))))
+    , Test.test
+          "3x selects three lines"
+          (\_ ->
+              Test.equal
+                  "one two\nthree four\nfive\n"
+                  (selectedOf (E.currentDoc (run "3x" (start sample)))))
+    , Test.test
+          "3xd deletes three lines"
+          (\_ ->
+              Test.equal
+                  [ "l4" ]
+                  (List.take 1 (lines (run "3xd" (start tenLines)))))
+    , Test.test
+          "2w selects two words"
+          (\_ ->
+              Test.equal
+                  "one two "
+                  (selectedOf (E.currentDoc (run "2w" (start "one two three\n")))))
+    , Test.test
+          "2wd deletes two words"
+          (\_ ->
+              Test.equal
+                  [ "three" ]
+                  (lines (run "2wd" (start "one two three\n"))))
+    , Test.test
+          "3fx goes to the third x"
+          (\_ -> Test.equal ( 0, 5 ) (headOf (run "3fx" (start "axbxcxd\n"))))
+    , Test.test
+          "2tx stops before the second x"
+          (\_ -> Test.equal ( 0, 2 ) (headOf (run "2tx" (start "axbxcxd\n"))))
+    , Test.test
+          "2> indents two levels"
+          (\_ -> Test.equal [ "        a" ] (lines (run "2>" (start "a\n"))))
+    , Test.test
+          "3J joins three lines"
+          (\_ ->
+              Test.equal
+                  [ "a b c", "d" ]
+                  (lines (run "3J" (start "a\nb\nc\nd\n"))))
+    , Test.test
+          "3p pastes three times"
+          (\_ -> Test.equal [ "aaaa" ] (lines (run "y3p" (start "a\n"))))
+    , Test.test
+          "2u undoes two changes"
+          (\_ ->
+              Test.equal
+                  [ "a", "b", "c" ]
+                  (lines (run "xdxd2u" (start "a\nb\nc\n"))))
+    , Test.test
+          "2U redoes two changes"
+          (\_ -> Test.equal [ "c" ] (lines (run "xdxd2u2U" (start "a\nb\nc\n"))))
+    , Test.test
+          "3. repeats the last change three times"
+          (\_ ->
+              Test.equal [ "e" ] (lines (run "xd3." (start "a\nb\nc\nd\ne\n"))))
+    , Test.test
+          "2X selects two lines upward"
+          (\_ ->
+              Test.equal
+                  "l2\nl3\n"
+                  (selectedOf (E.currentDoc (run "2j2X" (start tenLines)))))
+    , Test.test
+          "2b goes back two words"
+          (\_ ->
+              Test.equal ( 0, 4 ) (headOf (run "$2b" (start "one two three\n"))))
+    , Test.test
+          "2e goes to the end of the second word"
+          (\_ ->
+              Test.equal ( 0, 6 ) (headOf (run "2e" (start "one two three\n"))))
+    , Test.test
+          "2} is }}"
+          (\_ ->
+              Test.equal
+                  (headOf (run "}}" (start "a\n\nb\n\nc\n\nd\n")))
+                  (headOf (run "2}" (start "a\n\nb\n\nc\n\nd\n"))))
+    , Test.test
+          "3n is nnn"
+          (\_ ->
+              Test.equal
+                  (headOf (run "/x<ret>ggnnn" (start "x\nx\nx\nx\nx\n")))
+                  (headOf (run "/x<ret>gg3n" (start "x\nx\nx\nx\nx\n"))))
+    , Test.test
+          "2; is ;;"
+          (\_ -> Test.equal ( 0, 5 ) (headOf (run "fx2;" (start "axbxcxdx\n"))))
+    , Test.test
+          "2C-d is two half pages"
+          (\_ ->
+              Test.equal
+                  (headOf (run "<C-d><C-d>" (start tenLines)))
+                  (headOf (run "2<C-d>" (start tenLines))))
+    , Test.test
+          "2C-o goes back two jumps"
+          (\_ -> Test.equal ( 0, 0 ) (headOf (run "5G9G2<C-o>" (start tenLines))))
+    , Test.test
+          "esc clears a count"
+          (\_ -> Test.equal ( 1, 0 ) (headOf (run "3<esc>j" (start tenLines))))
+    , Test.test
+          "the count waits in the model"
+          (\_ -> Test.equal 12 (run "12" (start tenLines)).count)
+    , Test.test
+          "the pending count shows in the status line"
+          (\_ ->
+              Test.equal
+                  True
+                  (String.contains " 12 " (statusRow (run "12" (start tenLines)))))
+    , Test.test
+          "a count and a prefix show together"
+          (\_ ->
+              Test.equal
+                  True
+                  (String.contains "5 g" (statusRow (run "5g" (start tenLines)))))
+    , Test.test
+          "the count is gone after the action"
+          (\_ -> Test.equal 0 (run "3j" (start tenLines)).count)
+    ]
+
+
+commentTests : List Test
+commentTests =
+    [ Test.test
+          "C-c comments a Go line"
+          (\_ ->
+              Test.equal
+                  [ "\t// x := 1" ]
+                  (lines (run "<C-c>" (startAs "a.go" "\tx := 1\n"))))
+    , Test.test
+          "C-c again removes it"
+          (\_ ->
+              Test.equal
+                  [ "\tx := 1" ]
+                  (lines (run "<C-c><C-c>" (startAs "a.go" "\tx := 1\n"))))
+    , Test.test
+          "C-c in Normal mode never quits"
+          (\_ ->
+              Test.equal
+                  False
+                  (isQuit
+                      (Tuple.second (press "xd<C-c>" (startAs "a.go" "a\nb\n")))))
+    , Test.test
+          "gcc comments a Python line"
+          (\_ ->
+              Test.equal
+                  [ "# a", "b" ]
+                  (lines (run "gcc" (startAs "a.py" "a\nb\n"))))
+    , Test.test
+          "gc on a selection comments every line at the smallest indent"
+          (\_ ->
+              Test.equal
+                  [ "  -- a", "  --   b", "", "  -- c" ]
+                  (lines (run "%gc" (startAs "a.sky" "  a\n    b\n\n  c\n"))))
+    , Test.test
+          "gc then a key that is not c says what to press"
+          (\_ ->
+              Test.equal
+                  True
+                  (String.contains
+                      "gcc"
+                      (run "gcj" (startAs "a.py" "a\n")).message))
+    , Test.test
+          "a pair token wraps the line (HTML)"
+          (\_ ->
+              Test.equal
+                  [ "<!-- <p>hi</p> -->" ]
+                  (lines (run "<C-c>" (startAs "a.html" "<p>hi</p>\n"))))
+    , Test.test
+          "a pair token comes off again"
+          (\_ ->
+              Test.equal
+                  [ "<p>hi</p>" ]
+                  (lines (run "<C-c><C-c>" (startAs "a.html" "<p>hi</p>\n"))))
+    , Test.test
+          "semicolon for Lisp, percent for TeX"
+          (\_ ->
+              Test.equal
+                  ( [ "; a" ], [ "% a" ] )
+                  ( lines (run "<C-c>" (startAs "a.lisp" "a\n"))
+                  , lines (run "<C-c>" (startAs "a.tex" "a\n"))
+                  ))
+    , Test.test
+          "[languages.go] comment overrides the table"
+          (\_ ->
+              Test.equal
+                  [ "# a" ]
+                  (lines
+                      (run
+                          "<C-c>"
+                          (withConfig
+                              "[languages.go]\ncomment = \"#\"\n"
+                              (startAs "a.go" "a\n")))))
+    , Test.test
+          "[languages.<ext>] works for a file the table does not know"
+          (\_ ->
+              Test.equal
+                  [ "!! a" ]
+                  (lines
+                      (run
+                          "<C-c>"
+                          (withConfig
+                              "[languages.foo]\ncomment = \"!!\"\n"
+                              (startAs "a.foo" "a\n")))))
+    , Test.test
+          "a bad comment value is a warning"
+          (\_ ->
+              Test.equal
+                  1
+                  (List.length
+                      (Config.fromText "[languages.go]\ncomment = \"a b c\"\n").warnings))
+    , Test.test
+          "the comment is one undo step"
+          (\_ -> Test.equal [ "a" ] (lines (run "<C-c>u" (startAs "a.py" "a\n"))))
+    , Test.test
+          ". repeats a comment toggle on the next line"
+          (\_ ->
+              Test.equal
+                  [ "# a", "# b" ]
+                  (lines (run "<C-c>j." (startAs "a.py" "a\nb\n"))))
+    , Test.test
+          "C-c in Insert mode leaves Insert like Esc"
+          (\_ ->
+              Test.equal
+                  ( Normal, [ "xa" ] )
+                  ( (run "ix<C-c>" (start "a\n")).mode
+                  , lines (run "ix<C-c>" (start "a\n"))
+                  ))
+    , Test.test
+          "kitty protocol: ESC [ 99 ; 5 u is C-c"
+          (\_ -> Test.equal (Just "C-c") (Keymap.fromKitty "\u{001B}[99;5u"))
+    , Test.test
+          "kitty protocol: Esc, Alt-x, Ctrl-d, Enter"
+          (\_ ->
+              Test.equal
+                  [ Just "esc", Just "A-x", Just "C-d", Just "ret" ]
+                  (List.map
+                      Keymap.fromKitty
+                      [ "\u{001B}[27u"
+                      , "\u{001B}[120;3u"
+                      , "\u{001B}[100;5u"
+                      , "\u{001B}[13u"
+                      ]))
+    ]
+
+
+miscTests : List Test
+miscTests =
+    [ Test.test
+          ":w new spaced.txt is refused"
+          (\_ ->
+              let
+                  ( m, effs ) =
+                      press ":w new spaced.txt<ret>" (start sample)
+              in
+                  Test.equal
+                      ( [], True, True )
+                      ( writes effs
+                      , m.isError
+                      , String.contains "too many file names" m.message
+                      ))
+    , Test.test
+          ":w with a quoted path writes it"
+          (\_ ->
+              Test.equal
+                  [ "new spaced.txt" ]
+                  (List.map
+                      Tuple.first
+                      (writes
+                          (Tuple.second
+                              (press ":w \"new spaced.txt\"<ret>" (start sample))))))
+    , Test.test
+          ":w with escaped spaces writes it"
+          (\_ ->
+              Test.equal
+                  [ "new spaced.txt" ]
+                  (List.map
+                      Tuple.first
+                      (writes
+                          (Tuple.second
+                              (press
+                                  ":w new\\<space>spaced.txt<ret>"
+                                  (start sample))))))
+    , Test.test
+          ":e with a single-quoted path opens it"
+          (\_ ->
+              Test.equal
+                  [ "dir with space/my file.txt" ]
+                  (reads
+                      (Tuple.second
+                          (press
+                              ":e 'dir with space/my file.txt'<ret>"
+                              (start sample)))))
+    , Test.test
+          ":e a b is refused"
+          (\_ ->
+              Test.equal
+                  []
+                  (reads (Tuple.second (press ":e a b<ret>" (start sample)))))
+    , Test.test
+          "OpenPath takes the path as given"
+          (\_ ->
+              Test.equal
+                  [ "dir with space/my file.txt" ]
+                  (reads
+                      (Tuple.second
+                          (E.update
+                              (OpenPath "dir with space/my file.txt")
+                              (start sample)))))
+    , Test.test
+          ":qa quits when nothing is dirty"
+          (\_ ->
+              Test.equal
+                  True
+                  (isQuit (Tuple.second (press ":qa<ret>" (start sample)))))
+    , Test.test
+          ":qa refuses unsaved changes"
+          (\_ ->
+              Test.equal
+                  False
+                  (isQuit (Tuple.second (press "xd:qa<ret>" (start sample)))))
+    , Test.test
+          ":qa! quits anyway"
+          (\_ ->
+              Test.equal
+                  True
+                  (isQuit (Tuple.second (press "xd:qa!<ret>" (start sample)))))
+    , Test.test
+          "start-up names :messages when there are more warnings"
+          (\_ ->
+              let
+                  ( m, _ ) =
+                      E.init
+                          { config = Config.fromText "[x]\n[y]\n[z]\n"
+                          , configPath = "k"
+                          , files = []
+                          , cwd = "."
+                          , rows = 10
+                          , cols = 40
+                          }
+              in
+                  Test.equal
+                      True
+                      (String.contains "(+2 more: :messages)" m.message))
+    , Test.test
+          ":messages lists every warning"
+          (\_ ->
+              let
+                  ( m0, _ ) =
+                      E.init
+                          { config = Config.fromText "[x]\n[y]\n[z]\n"
+                          , configPath = "k"
+                          , files = []
+                          , cwd = "."
+                          , rows = 10
+                          , cols = 40
+                          }
+                  m = run ":messages<ret>" m0
+              in
+                  Test.equal
+                      (Just 3)
+                      (Maybe.map (\p -> List.length p.items) m.picker))
+    , Test.test
+          "a NUL byte makes a binary, read-only buffer"
+          (\_ ->
+              let
+                  m = startAs "b.bin" "ab\u{0000}cd\nef\n"
+                  m2 = run "xd" m
+              in
+                  Test.equal
+                      ( True, True, lines m )
+                      ( (E.currentDoc m).binary, m2.isError, lines m2 ))
+    , Test.test
+          ":w on a binary buffer writes the same text"
+          (\_ ->
+              Test.equal
+                  [ ( "b.bin", "ab\u{0000}cd\nef\n" ) ]
+                  (writes
+                      (Tuple.second
+                          (press ":w<ret>" (startAs "b.bin" "ab\u{0000}cd\nef\n")))))
+    , Test.test
+          "a wide character is two cells"
+          (\_ -> Test.equal 4 (E.displayCol 4 "中文a" 2))
+    , Test.test
+          "the cursor after CJK text sits two cells per character"
+          (\_ ->
+              let
+                  f = Render.frame (run "ll" (start "中文a\n"))
+              in
+                  Test.equal 8 f.cursorCol)
+    , Test.test
+          "a row with wide characters still fills the width exactly"
+          (\_ ->
+              let
+                  row =
+                      Maybe.withDefault
+                          ""
+                          (List.head
+                              (Render.plainRows
+                                  (Render.frame
+                                      (start "中文中文中文中文中文中文中文中文中文中文中文中文\n"))))
+              in
+                  Test.equal 40 (Width.strWidth row))
+    ]
 
 
 sample : String
@@ -214,4 +763,7 @@ tests =
                     in
                         Test.equal (lines m0) (lines m2))
           ]
+    , Test.suite "counts" countTests
+    , Test.suite "comments and Ctrl-C" commentTests
+    , Test.suite "paths, quit, messages, binary, wide" miscTests
     ]

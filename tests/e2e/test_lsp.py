@@ -165,6 +165,9 @@ def go_definition_references_hover():
         # gy on p goes to the Point type.
         s = p.k.keys(":11<ret>^gy")
         eq(cur(s), (5, 6), "gy: type Point")
+        ok(not s["message"].endswith("…"), f"the 'type definition…' message is gone once the answer is in: {s['message']!r}")
+        s = p.k.keys(":11<ret>^gd")
+        ok(not s["message"].endswith("…"), f"the 'definition…' message is gone once the answer is in: {s['message']!r}")
         # gi on a type with no interface: says so, no crash.
         s = p.k.keys("gi")
         ok(s["mode"] == "normal", "gi answered")

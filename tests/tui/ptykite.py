@@ -90,9 +90,26 @@ class PtyKite:
         os.write(self.fd, data)
         ok = self.wait_frames(frames, contains, timeout)
         dt = (time.perf_counter() - t) * 1000.0
+        # Kite may draw the same frame twice for one key (a second update
+        # stores the editor for the emergency exit); read until the output is
+        # quiet so the next key never sees a frame from this one.
+        self.drain()
         if not ok:
             raise RuntimeError(f"timeout on key {data!r}; tail={self.buf[-300:]!r}")
         return dt
+
+    def drain(self, quiet=0.04):
+        while True:
+            r, _, _ = select.select([self.fd], [], [], quiet)
+            if not r:
+                return
+            try:
+                chunk = os.read(self.fd, 1 << 20)
+            except OSError:
+                return
+            if not chunk:
+                return
+            self.buf += chunk
 
     def typed(self, data, timeout=30.0):
         """Send bytes one key at a time, waiting for a frame after each."""

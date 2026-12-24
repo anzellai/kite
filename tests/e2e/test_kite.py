@@ -91,14 +91,6 @@ def protocol_parse_error():
         eq(k.state()["file"], "t.txt", "still alive")
 
 
-@test
-def protocol_unknown_tool_is_error():
-    c = Ctx()
-    with c as k:
-        r = k.request("tools/call", {"name": "nope", "arguments": {}})["result"]
-        eq(r["isError"], True, "isError")
-
-
 # ── Move ───────────────────────────────────────────────────────────
 
 
@@ -870,6 +862,217 @@ def script_pipe_without_handshake():
         eq(open(os.path.join(d, "notes.txt")).read(), "two\n", "edited and written")
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+# ── Round 3: paths with spaces, Ctrl-C, counts, polish ─────────────
+
+
+def tool_error(k, name, **arguments):
+    r = k.request("tools/call", {"name": name, "arguments": arguments})["result"]
+    assert r.get("isError"), f"{name} should fail: {r}"
+    return r["content"][0]["text"]
+
+
+@test
+def open_path_with_spaces():
+    c = Ctx()
+    os.makedirs(c.path("dir with space"))
+    with open(c.path("dir with space/my file.txt"), "w") as f:
+        f.write("spaced one\nspaced two\n")
+    with c as k:
+        s = k.call("open", path="dir with space/my file.txt")
+        eq((s["file"], s["error"]), ("dir with space/my file.txt", False), "open takes the path as given")
+        eq(k.lines()[:2], ["spaced one", "spaced two"], "the file's text")
+        s = k.call("open", path="dir with space/my file.txt:2")
+        eq(cur(s), (2, 1), "path:line works with spaces")
+        k.keys("<esc>i")
+        s = k.call("open", path="t.txt")
+        eq((s["file"], s["mode"]), ("t.txt", "normal"), "open from Insert mode")
+
+
+@test
+def colon_paths_with_spaces():
+    c = Ctx()
+    with c as k:
+        s = k.keys(":w new spaced.txt<ret>")
+        eq(s["error"], True, "unquoted spaces are refused")
+        assert "too many file names" in s["message"], s["message"]
+        assert not os.path.exists(c.path("new")), "never writes `new`"
+        s = k.keys(':w "new spaced.txt"<ret>')
+        eq((s["file"], s["error"]), ("new spaced.txt", False), ':w "quoted"')
+        assert os.path.exists(c.path("new spaced.txt")), "written"
+        s = k.keys(r":w other\ spaced.txt<ret>")
+        eq(s["file"], "other spaced.txt", ":w with backslash-escaped spaces")
+        s = k.keys(":e 'new spaced.txt'<ret>")
+        eq(s["file"], "new spaced.txt", ":e 'single quoted'")
+        s = k.keys(":e a b<ret>")
+        eq(s["error"], True, ":e a b is refused")
+        s = k.call("command", command=r"o other\ spaced.txt")
+        eq(s["file"], "other spaced.txt", ":o with an escaped space")
+
+
+@test
+def ctrl_c_never_quits():
+    c = Ctx()
+    with c as k:
+        s = k.keys("ihello<C-c>")
+        eq((s["mode"], s["quit"]), ("normal", False), "C-c in Insert leaves Insert")
+        eq(k.lines()[0], "helloalpha beta gamma", "the text stays")
+        s = k.keys("<C-c>")
+        eq((s["quit"], s["dirty"]), (False, True), "C-c in Normal never quits")
+        eq(k.lines()[0], "# helloalpha beta gamma", "it toggles the line comment (# for .txt)")
+        k.keys("<C-c>")
+        eq(k.lines()[0], "helloalpha beta gamma", "and back")
+        s = k.keys(":q<ret>")
+        eq(s["quit"], False, ":q refuses with unsaved changes")
+        s = k.keys(":qa<ret>")
+        eq(s["quit"], False, ":qa refuses with unsaved changes")
+        s = k.keys(":qa!<ret>")
+        eq(s["quit"], True, ":qa! quits")
+
+
+@test
+def comment_tokens_by_language():
+    c = Ctx()
+    with open(c.path("m.go"), "w") as f:
+        f.write("package main\n\nfunc main() {\n\tx := 1\n\ty := 2\n}\n")
+    with open(c.path("k2.toml"), "w") as f:
+        f.write('[languages.go]\ncomment = "#"\n')
+    with c as k:
+        k.call("open", path="m.go")
+        k.keys(":4<ret>xxgc")
+        eq(k.lines()[3:5], ["\t// x := 1", "\t// y := 2"], "gc on two Go lines")
+        k.keys("gc")
+        eq(k.lines()[3:5], ["\tx := 1", "\ty := 2"], "gc again uncomments")
+        k.keys("<esc>gggcc")
+        eq(k.lines()[0], "// package main", "gcc on the first line")
+        k.close()
+        c.k = k = Kite(BINARY, c.dir, files=["m.go"], config=c.path("k2.toml"))
+        k.keys("<C-c>")
+        eq(k.lines()[0], "# package main", "[languages.go] comment overrides")
+
+
+@test
+def counts():
+    with Ctx() as k:
+        s = k.keys("3j")
+        eq(cur(s), (4, 1), "3j")
+        s = k.keys("3")
+        eq((s["count"], s["pending"]), (3, ""), "the count waits")
+        assert " 3 " in k.screen()["lines"][-2], k.screen()["lines"][-2]
+        s = k.keys("<esc>")
+        eq(s["count"], 0, "Esc clears it")
+        s = k.keys("5G")
+        eq(cur(s), (5, 1), "5G")
+        s = k.keys("2gg")
+        eq(cur(s), (2, 1), "2gg")
+        s = k.keys("gg2x")
+        eq(sel(s), ((1, 1), (2, len(k.lines()[1]) + 1)), "2x selects two lines")
+        s = k.keys(";gg2w")
+        eq(seltext(s), "alpha beta ", "2w selects two words")
+        k.keys("d")
+        eq(k.lines()[0], "gamma", "then d deletes them")
+        k.keys("u2>")
+        eq(k.lines()[0], "        alpha beta gamma", "2> indents twice")
+
+
+@test
+def type_inserts_exactly():
+    with Ctx() as k:
+        s = k.call("type", text="if x:\n\tpass\n  end")
+        eq(k.lines()[:3], ["if x:", "\tpass", "  endalpha beta gamma"], "no auto-indent, a tab stays a tab")
+        eq(s["mode"], "normal", "type from Normal returns to Normal")
+        k.keys("j0A<ret>z<esc>")
+        line = k.lines()[4]
+        eq(line, "  z", "typed Enter in Insert mode still keeps the indent")
+
+
+@test
+def diagnostics_for_a_file_not_open():
+    with Ctx() as k:
+        msg = tool_error(k, "diagnostics", path="long.txt")
+        assert "open" in msg and "long.txt" in msg, msg
+        r = k.call("diagnostics", path="t.txt")
+        eq(r["file"], "t.txt", "an open file works")
+        r = k.call("diagnostics", path="./t.txt")
+        eq(r["file"], "t.txt", "./ is the same file")
+
+
+@test
+def unknown_tool_is_invalid_params():
+    with Ctx() as k:
+        r = k.request("tools/call", {"name": "nope", "arguments": {}})
+        eq(r["error"]["code"], -32602, "invalid params")
+        assert "nope" in r["error"]["message"], r
+
+
+@test
+def all_config_warnings():
+    c = Ctx(config=False)
+    c.k.close()
+    with open(c.path("bad.toml"), "w") as f:
+        f.write("[editor]\ntab-width = 'wide'\n[nope]\n[languages.go]\ncomment = 'a b c'\n")
+    c.k = Kite(BINARY, c.dir, files=["t.txt"], config=c.path("bad.toml"))
+    with c as k:
+        s = k.state()
+        eq(len(s["warnings"]), 3, "state has every warning")
+        assert "(+2 more: :messages)" in s["message"], s["message"]
+        s = k.keys(":messages<ret>")
+        eq(s["picker"]["total"], 3, ":messages lists them all")
+
+
+@test
+def config_search_order_xdg_first():
+    c = Ctx(config=False)
+    c.k.close()
+    os.makedirs(c.path("xdg/kite"))
+    os.makedirs(c.path(".config/kite"))
+    with open(c.path("xdg/kite/kite.toml"), "w") as f:
+        f.write("[nope-xdg]\n")
+    with open(c.path(".config/kite/kite.toml"), "w") as f:
+        f.write("[nope-home]\n")
+    c.k = Kite(BINARY, c.dir, files=["t.txt"], env={"XDG_CONFIG_HOME": c.path("xdg")})
+    with c as k:
+        assert "nope-xdg" in k.state()["message"], k.state()["message"]
+        k.close()
+        os.remove(c.path("xdg/kite/kite.toml"))
+        c.k = k = Kite(BINARY, c.dir, files=["t.txt"], env={"XDG_CONFIG_HOME": c.path("xdg")})
+        assert "nope-home" in k.state()["message"], k.state()["message"]
+
+
+@test
+def binary_file_read_only_and_saved_byte_for_byte():
+    c = Ctx()
+    data = bytes([0x7F, 0x45, 0x4C, 0x46, 0, 1, 2, 0xFF, 0xFE, 0x0A, 0x80, 0x00, 0x0A]) + b"tail"
+    with open(c.path("b.bin"), "wb") as f:
+        f.write(data)
+    with c as k:
+        s = k.call("open", path="b.bin")
+        eq(s["error"], True, "a warning")
+        assert "binary" in s["message"], s["message"]
+        s = k.keys("xd")
+        eq(s["dirty"], False, "edits are refused")
+        assert "read-only" in s["message"], s["message"]
+        k.keys(":w copy.bin<ret>")
+        eq(open(c.path("copy.bin"), "rb").read(), data, "saving keeps every byte")
+
+
+@test
+def wide_characters_take_two_cells():
+    c = Ctx()
+    with open(c.path("w.txt"), "w") as f:
+        f.write("中文ab😀c\n")
+    with c as k:
+        k.call("open", path="w.txt")
+        scr = k.screen(rows=6, cols=30)
+        s = k.keys("4l")
+        scr = k.screen()
+        eq(scr["cursor"]["col"], 4 + 2 + 2 + 1 + 1 + 1, "cursor after 中文ab: 4 gutter + 2 + 2 + 1 + 1, from 1")
+        s = k.keys("l")
+        eq(k.screen()["cursor"]["col"], 4 + 6 + 1 + 2, "the emoji is two cells too")
+        row = k.screen()["lines"][0]
+        width = sum(2 if (0x4E00 <= ord(ch) <= 0x9FFF or ord(ch) >= 0x1F300) else 1 for ch in row)
+        eq(width, 30, "the row is exactly the screen width")
 
 
 def main():
