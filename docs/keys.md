@@ -7,6 +7,33 @@ from Vim where they read better (`0`, `^`, `$`, `G`, `C-d`, `{ }`, `;`).
 `SPC` is the space bar. `C-x` is Ctrl-x. In `kite.toml` every key here can be
 rebound (see `kite.toml.example`). `SPC ?` lists every binding in a picker.
 
+## Counts
+
+A number before a key repeats it or gives it a line, as in Vim. The status
+line shows the count while you type it; Esc clears it. `0` is a digit only
+inside a count (`10j`); alone it is "line start".
+
+| Count + key | Meaning |
+|---|---|
+| `3j` `3k` `3h` `3l`, arrows | move 3 times |
+| `2w` `2b` `2e` `2W` `2B` `2E` | select 2 words (from the first word's start to the last word's end) |
+| `3f` `3t` `3F` `3T` + char | the 3rd match on the line (`3t` stops before the 3rd) |
+| `2;` `2,` | repeat the find 2 times |
+| `5G`, `5gg` | go to line 5 |
+| `2}` `2{`, `2C-d` `2C-u` `2C-f` `2C-b` | 2 paragraphs, half pages, pages |
+| `3n` `3N` | the 3rd next / previous match |
+| `2]d` `2[d`, `2gn` `2gp`, `2C-o` `2C-i` | 2 diagnostics, buffers, jumps |
+| `3x`, `3X` | select 3 lines (down / up); `3xd` deletes them |
+| `2>` `2<` | indent / unindent 2 levels |
+| `3J` | join 3 lines into one |
+| `3p` `3P` | paste 3 copies (one undo step) |
+| `3u` `3U` | undo / redo 3 steps |
+| `3.` | repeat the last change 3 times |
+
+Every other key ignores a count. `d`, `c`, `y` act on the selection, so the
+count goes on the motion that makes it: `3xd`, `2wd`, `2wc`. `o`, `O`, `i`,
+`a` take no count.
+
 ## Normal mode
 
 ### Move
@@ -60,6 +87,9 @@ rebound (see `kite.toml.example`). `SPC ?` lists every binding in a picker.
 | `>` / `<` | indent / unindent the selected lines by `tab-width` spaces |
 | `u` / `U` | undo / redo (an Insert session is one step) |
 | `.` | repeat the last change; when the change acted on a selection made just before it (`wd`, `xd`, `miwc`), the selection keys repeat too |
+| `C-c` | toggle the line comment of the selected lines (or the cursor line) |
+| `gcc` | toggle the comment of the cursor line (Vim style) |
+| `gc` | with a selection: toggle the comment of its lines (`xxgc`, `3xgc`) |
 | `ms` + char | surround the selection with a pair: `(` `[` `{` `<` or the same char on both sides |
 | `md` + char | delete the pair around the cursor |
 | `mr` + from + to | replace the pair around the cursor |
@@ -74,7 +104,8 @@ rebound (see `kite.toml.example`). `SPC ?` lists every binding in a picker.
 
 In Insert mode: text, Backspace, Delete, Enter (keeps the indent), Tab
 (`tab-width` spaces), arrows, Home, End, `C-w` (delete a word back), `C-u`
-(delete to the line start), `Esc` (back to Normal, the cursor steps back one).
+(delete to the line start), `Esc` or `C-c` (back to Normal, the cursor steps
+back one).
 
 ### Search
 
@@ -140,9 +171,10 @@ Tab gives the focus back to the editor, `q` or Esc closes the tree. `SPC` and
 |---|---|
 | `:w [path]` | write (to `path`, which renames the buffer) |
 | `:wq [path]`, `:x` | write and quit |
-| `:q` | quit; refuses while a buffer has unsaved changes |
-| `:q!` | quit, dropping changes |
-| `:e path[:line[:col]]` | open a file (a missing file opens as a new buffer) |
+| `:q`, `:qa` | quit Kite; refuses while any buffer has unsaved changes |
+| `:q!`, `:qa!` | quit, dropping changes |
+| `:e path[:line[:col]]`, `:o path` | open a file (a missing file opens as a new buffer) |
+| `:messages` | every kite.toml warning in a picker (`:config-warnings` too) |
 | `:bn` / `:bp` | next / previous buffer |
 | `:bc` / `:bc!` | close the buffer (`:bd` works too) |
 | `:buffers`, `:help` | the buffer picker, the key list |
@@ -152,3 +184,30 @@ Tab gives the focus back to the editor, `q` or Esc closes the tree. `SPC` and
 | `:sd find replace` | run `sd` on the selection, or on the whole buffer with no selection; quote words with spaces; flags such as `-F` pass through |
 | `:<number>` | go to a line |
 | `:<name> [args]` | run a `[commands]` entry from `kite.toml` (see `commands.md`) |
+
+A path with spaces is quoted, `:w "my notes.txt"` or `:e 'dir with space/a.txt'`,
+or each space is escaped, `:w my\ notes.txt`. An unquoted `:w new name.txt` is
+refused ("too many file names"), so it never writes a file called `new`.
+
+## Comments
+
+`C-c`, `gc` and `gcc` use the comment token of the file's language, found from
+its extension: `//` (Go, Rust, C, C++, JavaScript, TypeScript, Java, Kotlin,
+Swift, Zig, …), `#` (Python, shell, Ruby, YAML, TOML, Nix, Makefile, …), `--`
+(Sky, Elm, Haskell, Lua, SQL), `;` (Lisp, Scheme, assembly), `;;` (Clojure),
+`%` (TeX, Erlang), `"` (Vim), `<!-- -->` (HTML, XML, Markdown) and `/* */`
+(CSS). An unknown file gets `#`. When every selected line is commented, the
+toggle takes the comment off; else each non-blank line gets one at the
+smallest indent of the lines. `[languages.<name>] comment = "..."` in
+kite.toml changes the token for a language name or a bare extension
+(`[languages.ini] comment = ";"`).
+
+## Ctrl-C and quitting
+
+Ctrl-C never quits. Quit with `:q` (refuses unsaved changes), `:q!`, `:qa`,
+`:qa!`, `:wq` or `:x`. Kite asks the terminal for the kitty keyboard protocol,
+so Ctrl-C is a key in terminals that have it (kitty, Ghostty, WezTerm, foot,
+iTerm2, recent Alacritty). In a terminal without it the Sky runtime ends the
+program on the Ctrl-C byte before Kite sees the key; Kite then saves every
+unsaved buffer to `<file>.kite-recover` (or `~/.cache/kite/recover/`), prints
+the paths and exits with status 1.

@@ -70,3 +70,17 @@ esac
 #
 # [lsp.rust]
 # enabled = false
+
+# Comment tokens for C-c / gc / gcc. Nothing to set: Kite knows the usual
+# token by file extension (// # -- ; % <!-- --> and more). A table here
+# changes it for a language name or a bare extension. One word is a line
+# token; two words are a pair written round each line.
+#
+# [languages.python]
+# comment = "#"
+#
+# [languages.ini]
+# comment = ";"
+#
+# [languages.html]
+# comment = "<!-- -->"

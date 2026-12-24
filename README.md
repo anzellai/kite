@@ -27,7 +27,8 @@ nix develop -c ./scripts/run.sh src/Main.sky
 nix develop -c ./scripts/install.sh     # then: kite file.go (~/.local/bin/kite)
 ```
 
-`SPC ?` lists every key. `:q` quits, Ctrl-C always quits.
+`SPC ?` lists every key. `:q` quits (it refuses while a buffer has unsaved
+changes; `:q!` drops them). Ctrl-C never drops changes: see below.
 
 ## Build and run
 
@@ -48,12 +49,30 @@ that binary with the pinned tools (fd, rg, sd, gopls) first on `PATH`.
 `scripts/install.sh` builds and copies the binary to `~/.local/bin/kite`
 (`$KITE_INSTALL_DIR` changes the directory).
 
-`kite --help` prints the usage. Ctrl-C always quits (and drops changes).
+`kite --help` and `kite --version` print and exit, with or without a terminal.
+Without a terminal (stdin a pipe or a file) `kite FILE` says to use
+`kite mcp`.
+
+## Ctrl-C
+
+Ctrl-C never quits and never drops changes. In Insert mode it leaves Insert,
+like Esc (the Vim habit). In Normal mode it toggles the line comment of the
+selected lines (the Helix habit; `gcc` and `gc` do the same, Vim style).
+Quitting is `:q`, `:q!`, `:qa`, `:qa!`, `:wq` or `:x`.
+
+Kite asks the terminal for the kitty keyboard protocol, so in kitty, Ghostty,
+WezTerm, foot, iTerm2 and other terminals that have it, Ctrl-C reaches Kite
+as a key. In a terminal without the protocol the Sky runtime takes the Ctrl-C
+byte itself and ends the program before Kite sees it. Kite then writes every
+buffer with unsaved changes to `<file>.kite-recover` beside the file (a
+scratch buffer, or a file in a directory it cannot write, goes to
+`~/.cache/kite/recover/`), prints where, and exits with status 1. Nothing is
+lost.
 
 ## Config
 
-`--config FILE`, else `$KITE_CONFIG`, else `~/.config/kite/kite.toml`, else
-`$XDG_CONFIG_HOME/kite/kite.toml`. [kite.toml.example](kite.toml.example) has
+`--config FILE`, else `$KITE_CONFIG`, else `$XDG_CONFIG_HOME/kite/kite.toml`,
+else `~/.config/kite/kite.toml`. [kite.toml.example](kite.toml.example) has
 every option with its default:
 
 ```toml
@@ -75,9 +94,16 @@ command = "pylsp"
 
 [commands]
 upper = 'echo replace; tr a-z A-Z'
+
+[languages.ini]             # only to change a comment token (C-c, gc)
+comment = ";"
 ```
 
-A bad value shows a warning at start-up and keeps the default.
+A bad value shows a warning at start-up and keeps the default. Start-up
+shows the first warning; `:messages` lists every one.
+
+A file with a NUL byte in its first 8 KB opens as binary: read-only, with a
+warning. `:w` still writes it, byte for byte.
 
 ## Shell command protocol
 
@@ -96,15 +122,18 @@ message per line on stdin/stdout, protocol version `2025-06-18`). Tools:
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `open` | `path` (`path:line[:col]` works) | state |
+| `open` | `path` (`path:line[:col]` works; spaces and quotes are part of the path) | state |
 | `keys` | `keys`, e.g. `"ggxd"` or `"<esc>:w<ret>"` | state |
-| `type` | `text` (inserts as Insert mode would) | state |
-| `state` | | mode, file, cursor, selection, dirty, message, pending keys, picker, tree, buffers |
+| `type` | `text` (inserted exactly: a newline is a line break with no auto-indent, a tab is a tab) | state |
+| `state` | | mode, file, cursor, selection, dirty, message, pending keys, count, warnings, picker, tree, buffers |
 | `buffer` | optional `start`, `end` (lines from 1) | text |
 | `screen` | optional `rows`, `cols` (the size stays set) | the rendered rows, cursor row/col/shape |
 | `command` | `command`, e.g. `"sd foo bar"` | state |
 | `close` | optional `force` | state (closes the current buffer) |
-| `diagnostics` | optional `path`, `wait` (ms), `min`, `all` | the file's LSP diagnostics; `wait` waits for fresh ones |
+| `diagnostics` | optional `path`, `wait` (ms), `min`, `all` | the file's LSP diagnostics; `wait` waits for fresh ones; a `path` that is not open is an error (open it first) |
+
+An unknown tool name is the JSON-RPC error -32602 (invalid params), naming the
+tool.
 
 The state also has `language`, `lsp` (status, requests in flight, servers),
 the current file's `diagnostics`, `popup` (hover or signature help) and
@@ -147,10 +176,12 @@ That deletes the first line of `notes.txt` and writes the file.
    code actions, restart) and `sky lsp` on a small Sky project (a type error,
    `gd`, `K`); a missing server, a broken override.
 4. `tests/tui/smoke.py`: the real terminal UI in a pty (start, type, save,
-   cursor shapes, resize, a gopls diagnostic and `gd`, quit).
+   cursor shapes, resize, Ctrl-C as a kitty-protocol key and as the raw
+   byte with the recovery file, no terminal, a gopls diagnostic and `gd`,
+   quit).
 
 `make bench FILE=big.txt` measures key latency and memory in a pty
-(`python3 -I tests/bench/bench.py --make big.txt 200000` makes a 10 MB file).
+(`python3 -B -I tests/bench/bench.py --make big.txt 200000` makes a 10 MB file).
 
 ## Layout
 
