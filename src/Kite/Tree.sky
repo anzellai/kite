@@ -1,0 +1,143 @@
+module Kite.Tree exposing (Entry, Row, Tree, closed, collapse, current, expand, isLoaded, moveBy, rows, setChildren, parentOf)
+
+{-| The file tree panel. Directories load lazily: the core asks the front end
+to list one directory, and `setChildren` stores the answer. -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Dict as Dict exposing (Dict)
+import Sky.Core.List as List
+import Sky.Core.Set as Set exposing (Set)
+import Sky.Core.String as String
+
+
+type alias Entry =
+    { name : String, path : String, isDir : Bool }
+
+
+type alias Row =
+    { depth : Int, entry : Entry, expanded : Bool }
+
+
+type alias Tree =
+    { root : String
+    , children : Dict String (List Entry)
+    , expanded : Set String
+    , index : Int
+    , visible : Bool
+    , focused : Bool
+    }
+
+
+closed : String -> Tree
+closed root =
+    { root = root, children = Dict.empty, expanded = Set.empty, index = 0, visible = False, focused = False }
+
+
+isLoaded : String -> Tree -> Bool
+isLoaded dir t =
+    Dict.member dir t.children
+
+
+sortEntries : List Entry -> List Entry
+sortEntries es =
+    List.sortBy
+        (\e ->
+            (if e.isDir then
+                "0"
+
+             else
+                "1"
+            )
+                ++ String.toLower e.name
+        )
+        es
+
+
+setChildren : String -> List Entry -> Tree -> Tree
+setChildren dir es t =
+    { t | children = Dict.insert dir (sortEntries es) t.children }
+
+
+rows : Tree -> List Row
+rows t =
+    let
+        walk depth dir =
+            List.concatMap
+                (\e ->
+                    let
+                        open = e.isDir && Set.member e.path t.expanded
+                        row = { depth = depth, entry = e, expanded = open }
+                    in
+                        if open then
+                            row :: walk (depth + 1) e.path
+
+                        else
+                            [ row ]
+                )
+                (Maybe.withDefault [] (Dict.get dir t.children))
+    in
+        walk 0 t.root
+
+
+current : Tree -> Maybe Row
+current t =
+    List.head (List.drop t.index (rows t))
+
+
+moveBy : Int -> Tree -> Tree
+moveBy d t =
+    let
+        n = List.length (rows t)
+    in
+        { t | index = max 0 (min (n - 1) (t.index + d)) }
+
+
+expand : String -> Tree -> Tree
+expand path t =
+    { t | expanded = Set.insert path t.expanded }
+
+
+parentOf : String -> String
+parentOf path =
+    case List.reverse (String.split "/" path) of
+        _ :: rest ->
+            String.join "/" (List.reverse rest)
+
+        [] ->
+            ""
+
+
+{-| `h`: collapse the directory under the cursor, or else jump to the parent
+directory and collapse it. -}
+collapse : Tree -> Tree
+collapse t =
+    case current t of
+        Just row ->
+            if row.expanded then
+                { t | expanded = Set.remove row.entry.path t.expanded }
+
+            else
+                let
+                    parent = parentOf row.entry.path
+                    idx =
+                        List.head
+                            (List.filterMap
+                                (\( i, r ) ->
+                                    if r.entry.path == parent then
+                                        Just i
+
+                                    else
+                                        Nothing
+                                )
+                                (List.indexedMap (\i r -> ( i, r )) (rows t))
+                            )
+                in
+                    case idx of
+                        Just i ->
+                            { t | index = i, expanded = Set.remove parent t.expanded }
+
+                        Nothing ->
+                            t
+
+        Nothing ->
+            t

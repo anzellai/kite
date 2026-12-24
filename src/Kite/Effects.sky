@@ -1,0 +1,145 @@
+module Kite.Effects exposing (perform)
+
+{-| Perform an editor effect. This is the only module that does IO for the
+core, and both front ends (terminal and MCP) use it. `Quit` is left to the
+front end, so `perform` gives Nothing for it. -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Error as Error
+import Sky.Core.File as File
+import Sky.Core.List as List
+import Sky.Core.Process as Process
+import Sky.Core.String as String
+import Sky.Core.Task as Task
+import Kite.Editor as E exposing (Effect(..), Msg(..))
+import Kite.Tree as Tree
+
+
+perform : Effect -> Maybe (Task Error Msg)
+perform effect =
+    case effect of
+        ReadFile t ->
+            Just (readFile t.path |> Task.toResult |> Task.map (FileRead t))
+
+        WriteFile w ->
+            Just
+                (writeFile w.path w.text
+                    |> Task.toResult
+                    |> Task.map (FileWritten { docId = w.docId, path = w.path, version = w.version, quitAfter = w.quitAfter })
+                )
+
+        RunShell r ->
+            Just
+                (Process.command r.program
+                    |> Process.withArgs r.args
+                    |> Process.withEnv r.env
+                    |> Process.withStdin r.stdin
+                    |> Process.runCommand
+                    |> Task.toResult
+                    |> Task.map (ShellDone r.purpose)
+                )
+
+        ListDir dir ->
+            Just (listDir dir |> Task.toResult |> Task.map (DirListed dir))
+
+        Quit _ ->
+            Nothing
+
+
+readFile : String -> Task Error (Maybe String)
+readFile path =
+    let
+        exists <- File.exists path |> Task.onError (\_ -> Task.succeed False)
+    in
+        if exists then
+            File.readFile path |> Task.map Just
+
+        else
+            Task.succeed Nothing
+
+
+writeFile : String -> String -> Task Error ()
+writeFile path text =
+    let
+        parent = Tree.parentOf path
+        _ <-
+            if parent == "" || parent == "." then
+                Task.succeed ()
+
+            else
+                File.mkdirAll parent |> Task.onError (\_ -> Task.succeed ())
+    in
+        File.writeFile path text
+
+
+joinPath : String -> String -> String
+joinPath dir name =
+    if dir == "." || dir == "" then
+        name
+
+    else
+        dir ++ "/" ++ name
+
+
+{-| One level of a directory. `fd` respects .gitignore; without it, read the
+directory itself. Directories come first. -}
+listDir : String -> Task Error (List Tree.Entry)
+listDir dir =
+    let
+        viaFd =
+            Process.command "fd"
+                |> Process.withArgs [ "--max-depth", "1", "--hidden", "--exclude", ".git", "--type", "d", "--type", "f", "--base-directory", dir ]
+                |> Process.withStdin ""
+                |> Process.runCommand
+                |> Task.andThen
+                    (\out ->
+                        if out.code == 0 then
+                            Task.succeed (List.filterMap (fdEntry dir) (String.lines out.stdout))
+
+                        else
+                            Task.fail (Error.io out.stderr)
+                    )
+    in
+        viaFd |> Task.onError (\_ -> readDirEntries dir)
+
+
+fdEntry : String -> String -> Maybe Tree.Entry
+fdEntry dir line =
+    let
+        l = String.trim line
+        clean =
+            if String.startsWith "./" l then
+                String.dropLeft 2 l
+
+            else
+                l
+    in
+        if clean == "" then
+            Nothing
+
+        else if String.endsWith "/" clean then
+            let
+                name = String.dropRight 1 clean
+            in
+                Just { name = name, path = joinPath dir name, isDir = True }
+
+        else
+            Just { name = clean, path = joinPath dir clean, isDir = False }
+
+
+readDirEntries : String -> Task Error (List Tree.Entry)
+readDirEntries dir =
+    let
+        names <- File.readDir dir
+        entries <-
+            Task.sequence
+                (List.map
+                    (\n ->
+                        File.isDir (joinPath dir n)
+                            |> Task.onError (\_ -> Task.succeed False)
+                            |> Task.map (\isDir -> { name = n, path = joinPath dir n, isDir = isDir })
+                    )
+                    (List.filter (\n -> n /= ".git") names)
+                )
+    in
+        Task.succeed entries

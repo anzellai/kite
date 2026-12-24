@@ -1,60 +1,217 @@
 module Main exposing (main)
 
-import Sky.Core.Prelude exposing (..)
-import Std.App as App
-import Std.Ui as Ui exposing (Element)
+{-| Kite: `kite [--config path] [files...]` runs the terminal editor;
+`kite mcp [--config path] [files...]` runs the MCP driver on stdio. -}
 
-type alias Model =
-    { count : Int }
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Error as Error
+import Sky.Core.Io as Io
+import Sky.Core.List as List
+import Sky.Core.String as String
+import Sky.Core.System as System
+import Sky.Core.Task as Task
+import Std.App as App
+import Std.Cmd as Cmd
+import Std.Sub as Sub
+import Kite.Boot as Boot
+import Kite.Editor as E
+import Kite.Effects as Effects
+import Kite.Keymap as Keymap
+import Kite.Mcp as Mcp
+import Kite.Render as Render
+
+
+type alias KeyEvent =
+    { kind : String
+    , value : String
+    , shift : Bool
+    , alt : Bool
+    , ctrl : Bool
+    }
+
 
 type Msg
-    = Increment
-    | Decrement
+    = Booted (Result Error E.Boot)
+    | Key KeyEvent
+    | Core E.Msg
+    | EffectFailed Error
+    | Tick
+    | SizeRead ( Int, Int )
+    | Ignore
 
-type Page
-    = Home
-    | NotFound
+
+type alias Model =
+    { editor : Maybe E.Model
+    , bootError : String
+    , watchSize : Bool
+    }
 
 
-init : a -> ( Model, Cmd Msg )
+init : () -> ( Model, Cmd Msg )
 init _ =
-    ( { count = 0 }, Cmd.none )
+    ( { editor = Nothing, bootError = "", watchSize = System.getenvOr "KITE_SIZE" "" == "" }
+    , Cmd.perform (System.args () |> Task.andThen (Boot.load True)) Booted
+    )
+
+
+toCmd : E.Effect -> Cmd Msg
+toCmd effect =
+    case effect of
+        E.Quit code ->
+            Cmd.perform
+                (Io.writeStdout "\u{001B}[0 q" |> Task.andThen (\_ -> System.exit code))
+                (\_ -> Ignore)
+
+        _ ->
+            case Effects.perform effect of
+                Just task ->
+                    Cmd.perform task
+                        (\r ->
+                            case r of
+                                Ok msg ->
+                                    Core msg
+
+                                Err e ->
+                                    EffectFailed e
+                        )
+
+                Nothing ->
+                    Cmd.none
+
+
+applyCore : E.Msg -> Model -> ( Model, Cmd Msg )
+applyCore msg model =
+    case model.editor of
+        Just ed ->
+            let
+                ( next, effects ) = E.update msg ed
+            in
+                ( { model | editor = Just next }, Cmd.batch (List.map toCmd effects) )
+
+        Nothing ->
+            ( model, Cmd.none )
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
+        Booted (Ok boot) ->
+            let
+                ( ed, effects ) = E.init boot
+            in
+                ( { model | editor = Just ed }, Cmd.batch (List.map toCmd effects) )
 
-        Increment ->
-            ( { model | count = model.count + 1 }, Cmd.none )
+        Booted (Err e) ->
+            ( { model | bootError = Error.toString e }, Cmd.none )
 
-        Decrement ->
-            ( { model | count = model.count - 1 }, Cmd.none )
+        Key ev ->
+            if ev.kind == "paste" then
+                applyCore (E.Pasted ev.value) model
+
+            else
+                case Keymap.fromEvent ev of
+                    Just k ->
+                        applyCore (E.KeyPress k) model
+
+                    Nothing ->
+                        ( model, Cmd.none )
+
+        Core m ->
+            applyCore m model
+
+        EffectFailed _ ->
+            ( model, Cmd.none )
+
+        Tick ->
+            ( model
+            , Cmd.perform (Boot.termSize ())
+                (\r ->
+                    case r of
+                        Ok size ->
+                            SizeRead size
+
+                        Err _ ->
+                            Ignore
+                )
+            )
+
+        SizeRead ( rows, cols ) ->
+            case model.editor of
+                Just ed ->
+                    if rows /= ed.rows || cols /= ed.cols then
+                        applyCore (E.Resized rows cols) model
+
+                    else
+                        ( model, Cmd.none )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        Ignore ->
+            ( model, Cmd.none )
 
 
-view : Model -> Element Msg
+view : Model -> String
 view model =
-    Ui.column
-        []
-        [ Ui.text "Hello from kite!"
-        , Ui.text ("Count: " ++ String.fromInt model.count)
-        , Ui.row
-              []
-              [ Ui.el [ Ui.onClick Decrement ] (Ui.text "[ - ]")
-              , Ui.el [ Ui.onClick Increment ] (Ui.text "[ + ]")
-              ]
-        ]
+    case model.editor of
+        Just ed ->
+            Render.ansi ed.config.theme (Render.frame ed)
+
+        Nothing ->
+            if model.bootError /= "" then
+                "kite: " ++ model.bootError ++ "\nCtrl-C quits."
+
+            else
+                "kite: loading…"
+
+
+{-| The string-view terminal loop sends no resize message, so the size is read
+again once a second (`stty size`). -}
+subscriptions : Model -> Sub Msg
+subscriptions model =
+    if model.watchSize then
+        Sub.every 1000 Tick
+
+    else
+        Sub.none
 
 
 app =
-    App.app
+    App.tui
         { init = init
         , update = update
         , view = view
-        , subscriptions = \_ -> Sub.none
+        , subscriptions = subscriptions
         }
-        |> App.withNotFound NotFound
+        |> App.withOnKey Key
+
+
+usage : String
+usage =
+    String.join "\n"
+        [ "kite: a modal text editor"
+        , ""
+        , "  kite [--config FILE] [FILE[:LINE]...]      edit files in the terminal"
+        , "  kite mcp [--config FILE] [FILE...]         serve the editor over MCP on stdio"
+        , ""
+        , "Config: --config, $KITE_CONFIG, ~/.config/kite/kite.toml, $XDG_CONFIG_HOME/kite/kite.toml"
+        , ""
+        ]
 
 
 main =
-    App.run app
+    let
+        args <- System.args ()
+    in
+        case args of
+            "mcp" :: rest ->
+                Mcp.serve rest
+
+            "--help" :: _ ->
+                Io.writeStdout usage
+
+            "-h" :: _ ->
+                Io.writeStdout usage
+
+            _ ->
+                App.run app

@@ -1,0 +1,83 @@
+module Kite.Picker exposing (Action(..), Item, Picker, filterKey, matches, move, new, selected, setFilter)
+
+{-| A list to pick from, with a typed filter. Each word of the filter must
+appear in the item (case does not matter). -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.List as List
+import Sky.Core.String as String
+
+
+type Action
+    = OpenTarget String
+    | SwitchBuffer Int
+    | RunAction String
+    | NoAction
+
+
+type alias Item =
+    { label : String, action : Action }
+
+
+type alias Picker =
+    { title : String
+    , items : List Item
+    , filter : String
+    , shown : List Item
+    , index : Int
+    }
+
+
+new : String -> List Item -> Picker
+new title items =
+    { title = title, items = items, filter = "", shown = items, index = 0 }
+
+
+matches : String -> String -> Bool
+matches filter label =
+    let
+        l = String.toLower label
+    in
+        List.all (\w -> String.contains w l) (String.words (String.toLower filter))
+
+
+setFilter : String -> Picker -> Picker
+setFilter f p =
+    { p | filter = f, shown = List.filter (\i -> matches f i.label) p.items, index = 0 }
+
+
+move : Int -> Picker -> Picker
+move d p =
+    let
+        n = List.length p.shown
+    in
+        if n == 0 then
+            p
+
+        else
+            { p | index = modBy n (p.index + d) }
+
+
+selected : Picker -> Maybe Item
+selected p =
+    List.head (List.drop p.index p.shown)
+
+
+{-| Apply a typed key to the filter. Returns Nothing for keys the filter does
+not take. -}
+filterKey : String -> Picker -> Maybe Picker
+filterKey key p =
+    if key == "bs" then
+        Just (setFilter (String.dropRight 1 p.filter) p)
+
+    else if key == "C-w" then
+        Just (setFilter "" p)
+
+    else if key == "space" then
+        Just (setFilter (p.filter ++ " ") p)
+
+    else if String.length key == 1 then
+        Just (setFilter (p.filter ++ key) p)
+
+    else
+        Nothing

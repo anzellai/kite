@@ -1,0 +1,163 @@
+module Kite.Boot exposing (Args, load, parseArgs, termSize)
+
+{-| Start-up shared by both front ends: arguments, the config file, the working
+directory and the screen size. -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Error as Error
+import Sky.Core.File as File
+import Sky.Core.List as List
+import Sky.Core.Process as Process
+import Sky.Core.String as String
+import Sky.Core.System as System
+import Sky.Core.Task as Task
+import Sky.Core.Tuple as Tuple
+import Kite.Config as Config
+import Kite.Editor as E
+
+
+type alias Args =
+    { files : List String, config : String }
+
+
+parseArgs : List String -> Args -> Args
+parseArgs args acc =
+    case args of
+        "--config" :: p :: rest ->
+            parseArgs rest { acc | config = p }
+
+        "--" :: rest ->
+            { acc | files = acc.files ++ rest }
+
+        a :: rest ->
+            if String.startsWith "-" a then
+                parseArgs rest acc
+
+            else
+                parseArgs rest { acc | files = acc.files ++ [ a ] }
+
+        [] ->
+            acc
+
+
+firstExisting : List String -> Task Error String
+firstExisting paths =
+    case paths of
+        [] ->
+            Task.succeed ""
+
+        p :: rest ->
+            let
+                ok <- File.exists p |> Task.onError (\_ -> Task.succeed False)
+            in
+                if ok then
+                    Task.succeed p
+
+                else
+                    firstExisting rest
+
+
+{-| `--config`, then `$KITE_CONFIG`, then `~/.config/kite/kite.toml`, then
+`$XDG_CONFIG_HOME/kite/kite.toml`. An explicit path that does not exist is an
+error; a missing default file just means the defaults. -}
+configPath : String -> Task Error String
+configPath explicit =
+    let
+        fromEnv = System.getenvOr "KITE_CONFIG" ""
+        home = System.getenvOr "HOME" ""
+        xdg = System.getenvOr "XDG_CONFIG_HOME" ""
+        under base =
+            if base == "" then
+                ""
+
+            else
+                base ++ "/kite/kite.toml"
+        chosen =
+            if explicit /= "" then
+                explicit
+
+            else
+                fromEnv
+    in
+        if chosen /= "" then
+            let
+                ok <- File.exists chosen |> Task.onError (\_ -> Task.succeed False)
+            in
+                if ok then
+                    Task.succeed chosen
+
+                else
+                    Task.fail (Error.io ("config file not found: " ++ chosen))
+
+        else
+            firstExisting
+                (List.filter (\p -> p /= "")
+                    [ under
+                        (if home == "" then
+                            ""
+
+                         else
+                            home ++ "/.config"
+                        )
+                    , under xdg
+                    ]
+                )
+
+
+parseSize : String -> Maybe ( Int, Int )
+parseSize out =
+    case List.filterMap String.toInt (String.words (String.replace "x" " " out)) of
+        r :: c :: _ ->
+            if r > 0 && c > 0 then
+                Just ( r, c )
+
+            else
+                Nothing
+
+        _ ->
+            Nothing
+
+
+{-| The terminal size. `$KITE_SIZE` (`ROWSxCOLS`) wins; else `stty size` on
+the controlling terminal; else 24x80. -}
+termSize : () -> Task Error ( Int, Int )
+termSize _ =
+    case parseSize (System.getenvOr "KITE_SIZE" "") of
+        Just s ->
+            Task.succeed s
+
+        Nothing ->
+            Process.command "sh"
+                |> Process.withArgs [ "-c", "stty size < /dev/tty" ]
+                |> Process.runCommand
+                |> Task.map (\c -> Maybe.withDefault ( 24, 80 ) (parseSize c.stdout))
+                |> Task.onError (\_ -> Task.succeed ( 24, 80 ))
+
+
+load : Bool -> List String -> Task Error E.Boot
+load askTerminal argv =
+    let
+        args = parseArgs argv { files = [], config = "" }
+        path <- configPath args.config
+        text <-
+            if path == "" then
+                Task.succeed ""
+
+            else
+                File.readFile path
+        cwd <- System.cwd () |> Task.onError (\_ -> Task.succeed ".")
+        size <-
+            if askTerminal then
+                termSize ()
+
+            else
+                Task.succeed (Maybe.withDefault ( 24, 80 ) (parseSize (System.getenvOr "KITE_SIZE" "")))
+    in
+        Task.succeed
+            { config = Config.fromText text
+            , configPath = path
+            , files = args.files
+            , cwd = cwd
+            , rows = Tuple.first size
+            , cols = Tuple.second size
+            }

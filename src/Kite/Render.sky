@@ -1,0 +1,660 @@
+module Kite.Render exposing (Frame, Span, Style(..), ansi, frame, plainRows)
+
+{-| Rendering: a pure function of the model (which holds the screen size).
+
+`frame` gives rows of styled spans and the cursor. `plainRows` is the text the
+terminal shows, one string per row; `ansi` is the same frame with colour
+escapes, for the terminal. The MCP `screen` tool returns `plainRows`, so it is
+the text the terminal shows.
+
+-}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Char as Char
+import Sky.Core.List as List
+import Sky.Core.String as String
+import Kite.Buffer as Buffer
+import Kite.Config as Config exposing (Theme)
+import Kite.Editor as E exposing (Mode(..), Model, PromptKind(..))
+import Kite.Picker as Picker
+import Kite.Selection as S exposing (Pos, pos)
+import Kite.Tree as Tree
+
+
+type Style
+    = SText
+    | SSelection
+    | SLineNr
+    | SLineNrCur
+    | SStatus
+    | SModeNormal
+    | SModeInsert
+    | SModeSelect
+    | SMessage
+    | SError
+    | SPicker
+    | SPickerSel
+    | SBorder
+    | STreeDir
+    | STreeFile
+    | STreeSel
+    | STreeBorder
+
+
+type alias Span =
+    { style : Style, text : String }
+
+
+type alias Frame =
+    { rows : List (List Span)
+    , cursorRow : Int
+    , cursorCol : Int
+    , insertCursor : Bool
+    , width : Int
+    }
+
+
+-- ── Cells ──────────────────────────────────────────────────────────
+
+
+{-| One display cell per code point: control characters show as `·` so file
+contents can never send escapes to the terminal. -}
+safeChar : Char -> String
+safeChar c =
+    let
+        n = Char.toCode c
+    in
+        if n < 32 || n == 127 then
+            "·"
+
+        else
+            String.fromChar c
+
+
+cleanText : String -> String
+cleanText s =
+    String.concat (List.map safeChar (String.toList s))
+
+
+group : List ( Style, String ) -> List Span
+group cells =
+    let
+        go cs cur acc =
+            case cs of
+                [] ->
+                    List.reverse (flush cur acc)
+
+                ( st, t ) :: rest ->
+                    case cur of
+                        Just ( cst, parts ) ->
+                            if cst == st then
+                                go rest (Just ( cst, t :: parts )) acc
+
+                            else
+                                go rest (Just ( st, [ t ] )) (flush cur acc)
+
+                        Nothing ->
+                            go rest (Just ( st, [ t ] )) acc
+        flush cur acc =
+            case cur of
+                Just ( st, parts ) ->
+                    { style = st, text = String.concat (List.reverse parts) } :: acc
+
+                Nothing ->
+                    acc
+    in
+        go cells Nothing []
+
+
+spanWidth : List Span -> Int
+spanWidth spans =
+    List.foldl (\s n -> n + String.length s.text) 0 spans
+
+
+{-| Make a row exactly `w` cells: cut, or pad with `pad`. -}
+fit : Int -> Style -> List Span -> List Span
+fit w pad spans =
+    let
+        cut = cutSpans 0 w spans
+        n = spanWidth cut
+    in
+        if n < w then
+            cut ++ [ { style = pad, text = String.repeat (w - n) " " } ]
+
+        else
+            cut
+
+
+{-| The cells from `a` up to (not including) `b`. -}
+cutSpans : Int -> Int -> List Span -> List Span
+cutSpans a b spans =
+    let
+        go ss start acc =
+            case ss of
+                [] ->
+                    List.reverse acc
+
+                s :: rest ->
+                    let
+                        len = String.length s.text
+                        end = start + len
+                        lo = max a start
+                        hi = min b end
+                    in
+                        if start >= b then
+                            List.reverse acc
+
+                        else if hi > lo then
+                            go rest end ({ s | text = String.slice (lo - start) (hi - start) s.text } :: acc)
+
+                        else
+                            go rest end acc
+    in
+        go spans 0 []
+
+
+text : Style -> String -> Span
+text st t =
+    { style = st, text = t }
+
+
+-- ── Frame ──────────────────────────────────────────────────────────
+
+
+frame : Model -> Frame
+frame m =
+    let
+        d = E.currentDoc m
+        body = E.bodyRows m
+        tw = E.treeWidth m
+        gw = E.gutterWidth m d
+        textW = max 1 (m.cols - tw - gw)
+        tabW = m.config.editor.tabWidth
+        h = d.sel.head
+        top = d.top
+        left = d.left
+        from = S.selFrom d.sel
+        to = S.selTo d.sel
+        treeRows = treePanel m body tw
+        bufferRow i =
+            let
+                l = top + i
+            in
+                if l >= Buffer.lineCount d.buffer then
+                    fit (gw + textW) SText []
+
+                else
+                    gutter m gw l h.line ++ lineSpans tabW textW left from to l (Buffer.get l d.buffer)
+        bodyRows =
+            List.map2 (\tr i -> tr ++ bufferRow i) treeRows (List.range 0 (body - 1))
+        withPicker =
+            case ( m.mode, m.picker ) of
+                ( Picking, Just p ) ->
+                    overlayPicker m p bodyRows
+
+                _ ->
+                    bodyRows
+        cursorX = tw + gw + (E.displayCol tabW (Buffer.get h.line d.buffer) h.col - left)
+        promptText = promptLine m
+        ( crow, ccol ) =
+            case m.mode of
+                Prompt _ ->
+                    ( m.rows - 1, min (m.cols - 1) (String.length promptText) )
+
+                Picking ->
+                    case m.picker of
+                        Just p ->
+                            ( 1, min (m.cols - 1) (pickerX m + 3 + String.length p.filter) )
+
+                        Nothing ->
+                            ( 0, 0 )
+
+                _ ->
+                    if m.tree.focused then
+                        ( max 0 (min (body - 1) (m.tree.index - treeTop m body)), 0 )
+
+                    else
+                        ( h.line - top, max 0 (min (m.cols - 1) cursorX) )
+    in
+        { rows = withPicker ++ [ statusLine m, commandLine m promptText ]
+        , cursorRow = crow
+        , cursorCol = ccol
+        , insertCursor = m.mode == Insert
+        , width = m.cols
+        }
+
+
+gutter : Model -> Int -> Int -> Int -> List Span
+gutter m gw l current =
+    if gw == 0 then
+        []
+
+    else
+        let
+            n =
+                case m.config.editor.lineNumbers of
+                    Config.Relative ->
+                        if l == current then
+                            l + 1
+
+                        else
+                            abs (l - current)
+
+                    _ ->
+                        l + 1
+            st =
+                if l == current then
+                    SLineNrCur
+
+                else
+                    SLineNr
+        in
+            [ text st (String.padLeft (gw - 1) ' ' (String.fromInt n) ++ " ") ]
+
+
+lineSpans : Int -> Int -> Int -> Pos -> Pos -> Int -> String -> List Span
+lineSpans tabW width left from to l line =
+    let
+        chars = String.toList line
+        len = List.length chars
+        inSel col =
+            (l > from.line || (l == from.line && col >= from.col))
+                && (l < to.line || (l == to.line && col <= to.col))
+        step c ( col, x, acc ) =
+            let
+                st =
+                    if inSel col then
+                        SSelection
+
+                    else
+                        SText
+                cell =
+                    if c == '\t' then
+                        String.repeat (tabW - modBy tabW x) " "
+
+                    else
+                        safeChar c
+            in
+                ( col + 1, x + String.length cell, ( st, cell ) :: acc )
+        ( _, _, cellsRev ) = List.foldl step ( 0, 0, [] ) chars
+        newlineCell =
+            if inSel len then
+                [ ( SSelection, " " ) ]
+
+            else
+                []
+        spans = group (List.reverse cellsRev ++ newlineCell)
+    in
+        fit width SText (cutSpans left (left + width) spans)
+
+
+treeTop : Model -> Int -> Int
+treeTop m body =
+    max 0 (m.tree.index - body + 1)
+
+
+treePanel : Model -> Int -> Int -> List (List Span)
+treePanel m body tw =
+    if tw == 0 then
+        List.repeat body []
+
+    else
+        let
+            rows = Tree.rows m.tree
+            start = treeTop m body
+            shown = List.take body (List.drop start rows)
+            one i r =
+                let
+                    e = r.entry
+                    marker =
+                        if e.isDir then
+                            if r.expanded then
+                                "▾ "
+
+                            else
+                                "▸ "
+
+                        else
+                            "  "
+                    label =
+                        String.repeat (2 * r.depth) " " ++ marker ++ e.name ++ (if e.isDir then "/" else "")
+                    st =
+                        if start + i == m.tree.index && m.tree.focused then
+                            STreeSel
+
+                        else if e.isDir then
+                            STreeDir
+
+                        else
+                            STreeFile
+                in
+                    fit (tw - 1) STreeFile [ text st (" " ++ label) ] ++ [ text STreeBorder "│" ]
+            drawn = List.indexedMap one shown
+            emptyRow = fit (tw - 1) STreeFile [] ++ [ text STreeBorder "│" ]
+            header =
+                if List.isEmpty rows then
+                    [ fit (tw - 1) STreeFile [ text STreeFile " (loading…)" ] ++ [ text STreeBorder "│" ] ]
+
+                else
+                    []
+            all = header ++ drawn
+        in
+            all ++ List.repeat (body - List.length all) emptyRow
+
+
+pickerX : Model -> Int
+pickerX m =
+    if m.cols > 40 then
+        2
+
+    else
+        0
+
+
+overlayPicker : Model -> Picker.Picker -> List (List Span) -> List (List Span)
+overlayPicker m p base =
+    let
+        body = E.bodyRows m
+        x0 = pickerX m
+        w = m.cols - 2 * x0
+        listH = max 1 (body - 3)
+        n = List.length p.shown
+        start = max 0 (p.index - listH + 1)
+        items = List.take listH (List.drop start p.shown)
+        title = " " ++ p.title ++ " (" ++ String.fromInt n ++ "/" ++ String.fromInt (List.length p.items) ++ ") "
+        borderRow left right fill label =
+            [ text SBorder (left ++ String.left (w - 2) (label ++ String.repeat w fill) ++ right) ]
+        itemRow i item =
+            let
+                st =
+                    if start + i == p.index then
+                        SPickerSel
+
+                    else
+                        SPicker
+            in
+                [ text SBorder "│" ] ++ fit (w - 2) st [ text st (" " ++ cleanText item.label) ] ++ [ text SBorder "│" ]
+        promptRow = [ text SBorder "│" ] ++ fit (w - 2) SPicker [ text SPicker (" > " ++ p.filter) ] ++ [ text SBorder "│" ]
+        emptyRow = [ text SBorder "│" ] ++ fit (w - 2) SPicker [] ++ [ text SBorder "│" ]
+        listRows = List.indexedMap itemRow items
+        box =
+            [ borderRow "┌" "┐" "─" ("─" ++ title), promptRow ]
+                ++ listRows
+                ++ List.repeat (listH - List.length listRows) emptyRow
+                ++ [ borderRow "└" "┘" "─" "" ]
+        splice baseRow boxRow =
+            cutSpans 0 x0 baseRow ++ boxRow ++ cutSpans (x0 + w) m.cols baseRow
+    in
+        List.map2 splice base box ++ List.drop (List.length box) base
+
+
+modeLabel : Model -> ( String, Style )
+modeLabel m =
+    case m.mode of
+        Insert ->
+            ( " INS ", SModeInsert )
+
+        Prompt _ ->
+            ( " CMD ", SModeNormal )
+
+        Picking ->
+            ( " PCK ", SModeSelect )
+
+        Normal ->
+            if m.tree.focused then
+                ( " TREE ", SModeSelect )
+
+            else if m.extend then
+                ( " SEL ", SModeSelect )
+
+            else
+                ( " NOR ", SModeNormal )
+
+
+statusLine : Model -> List Span
+statusLine m =
+    let
+        d = E.currentDoc m
+        ( label, st ) = modeLabel m
+        name =
+            if d.path == "" then
+                "[scratch]"
+
+            else
+                d.path
+        dirty =
+            if E.isDirty d then
+                " [+]"
+
+            else
+                ""
+        newMark =
+            if d.isNew && d.path /= "" then
+                " [new]"
+
+            else
+                ""
+        count = List.length m.docs
+        bufInfo =
+            if count > 1 then
+                "  " ++ String.fromInt (List.length (List.filter (\x -> x.id <= d.id) m.docs)) ++ "/" ++ String.fromInt count
+            else
+                ""
+        h = d.sel.head
+        pending = String.join " " m.pending ++ awaitLabel m
+        right = pending ++ "  " ++ String.fromInt (h.line + 1) ++ ":" ++ String.fromInt (h.col + 1) ++ bufInfo ++ " "
+        leftText = " " ++ name ++ dirty ++ newMark
+        gap = m.cols - String.length label - String.length leftText - String.length right
+    in
+        fit m.cols SStatus
+            [ text st label
+            , text SStatus leftText
+            , text SStatus (String.repeat (max 1 gap) " ")
+            , text SStatus right
+            ]
+
+
+awaitLabel : Model -> String
+awaitLabel m =
+    case m.await of
+        E.NoAwait ->
+            ""
+
+        E.AwaitFind _ ->
+            " (char)"
+
+        E.AwaitReplace ->
+            " r (char)"
+
+        E.AwaitObject inner ->
+            if inner then
+                " mi (object)"
+
+            else
+                " ma (object)"
+
+        E.AwaitSurroundAdd ->
+            " ms (char)"
+
+        E.AwaitSurroundDelete ->
+            " md (char)"
+
+        E.AwaitSurroundFrom ->
+            " mr (from)"
+
+        E.AwaitSurroundTo f ->
+            " mr " ++ f ++ " (to)"
+
+
+promptLine : Model -> String
+promptLine m =
+    case m.mode of
+        Prompt CommandPrompt ->
+            ":" ++ m.prompt
+
+        Prompt (SearchPrompt True) ->
+            "/" ++ m.prompt
+
+        Prompt (SearchPrompt False) ->
+            "?" ++ m.prompt
+
+        Prompt GrepPrompt ->
+            "grep: " ++ m.prompt
+
+        _ ->
+            ""
+
+
+commandLine : Model -> String -> List Span
+commandLine m promptText =
+    case m.mode of
+        Prompt _ ->
+            fit m.cols SText [ text SText promptText ]
+
+        _ ->
+            fit m.cols SText
+                [ text
+                    (if m.isError then
+                        SError
+
+                     else
+                        SMessage
+                    )
+                    (cleanText m.message)
+                ]
+
+
+plainRows : Frame -> List String
+plainRows f =
+    List.map (\row -> String.concat (List.map .text row)) f.rows
+
+
+-- ── ANSI ───────────────────────────────────────────────────────────
+
+
+hexDigit : Char -> Int
+hexDigit c =
+    let
+        n = Char.toCode c
+    in
+        if n >= 48 && n <= 57 then
+            n - 48
+
+        else if n >= 97 && n <= 102 then
+            n - 87
+
+        else if n >= 65 && n <= 70 then
+            n - 55
+
+        else
+            0
+
+
+rgb : String -> String
+rgb hex =
+    case String.toList (String.dropLeft 1 hex) of
+        r1 :: r2 :: g1 :: g2 :: b1 :: b2 :: _ ->
+            String.fromInt (hexDigit r1 * 16 + hexDigit r2)
+                ++ ";"
+                ++ String.fromInt (hexDigit g1 * 16 + hexDigit g2)
+                ++ ";"
+                ++ String.fromInt (hexDigit b1 * 16 + hexDigit b2)
+
+        _ ->
+            "0;0;0"
+
+
+sgr : String -> String -> Bool -> String
+sgr fg bg bold =
+    "\u{001B}[0;"
+        ++ (if bold then
+                "1;"
+
+            else
+                ""
+           )
+        ++ "38;2;"
+        ++ rgb fg
+        ++ ";48;2;"
+        ++ rgb bg
+        ++ "m"
+
+
+styleCode : Theme -> Style -> String
+styleCode t st =
+    case st of
+        SText ->
+            sgr t.text t.background False
+
+        SSelection ->
+            sgr t.text t.selection False
+
+        SLineNr ->
+            sgr t.lineNumber t.background False
+
+        SLineNrCur ->
+            sgr t.lineNumberCurrent t.background True
+
+        SStatus ->
+            sgr t.statusText t.status False
+
+        SModeNormal ->
+            sgr t.background t.modeNormal True
+
+        SModeInsert ->
+            sgr t.background t.modeInsert True
+
+        SModeSelect ->
+            sgr t.background t.modeSelect True
+
+        SMessage ->
+            sgr t.message t.background False
+
+        SError ->
+            sgr t.error t.background True
+
+        SPicker ->
+            sgr t.text t.picker False
+
+        SPickerSel ->
+            sgr t.text t.pickerSelected True
+
+        SBorder ->
+            sgr t.border t.picker False
+
+        STreeDir ->
+            sgr t.treeDir t.background False
+
+        STreeFile ->
+            sgr t.treeFile t.background False
+
+        STreeSel ->
+            sgr t.text t.selection True
+
+        STreeBorder ->
+            sgr t.border t.background False
+
+
+{-| The frame for a terminal. It ends with the cursor placed and shown:
+`ESC[1 q` is a blinking block (Normal), `ESC[3 q` a blinking underline
+(Insert). The last bytes of every frame are `ESC[?25h`. -}
+ansi : Theme -> Frame -> String
+ansi theme f =
+    let
+        row spans =
+            String.concat (List.map (\s -> styleCode theme s.style ++ s.text) spans) ++ "\u{001B}[0m"
+        shape =
+            if f.insertCursor then
+                "\u{001B}[3 q"
+
+            else
+                "\u{001B}[1 q"
+    in
+        String.join "\n" (List.map row f.rows)
+            ++ "\u{001B}["
+            ++ String.fromInt (f.cursorRow + 1)
+            ++ ";"
+            ++ String.fromInt (f.cursorCol + 1)
+            ++ "H"
+            ++ shape
+            ++ "\u{001B}[?25h"
