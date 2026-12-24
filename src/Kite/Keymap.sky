@@ -1,0 +1,470 @@
+module Kite.Keymap exposing (Binding, actionNames, defaultInsert, defaultNormal, describe, fromEvent, isKnownAction, keyChar, parseInput, parseSeq, seqString)
+
+{-| Key names, key sequences and the default bindings.
+
+A key is a string: one printable character (`"a"`, `"G"`, `"%"`), a named key
+(`space ret esc tab bs del left right up down home end pageup pagedown`), or a
+modified key (`C-d` for Ctrl-d, `A-x` for Alt-x). A sequence is keys joined by
+one space: `"g g"`, `"space f"`.
+
+Two notations parse into keys:
+
+  - `parseSeq`, for kite.toml keys: words split on spaces. A word that is a key
+    name (or `<name>`) is that key; any other word is one key per character. So
+    `"gg"`, `"g g"` and `"space f"` all work.
+  - `parseInput`, for typed input (the MCP `keys` tool): each character is a
+    key, `<name>` is a named key (`<esc>`, `<ret>`, `<C-d>`), a space is
+    `space`, and `<lt>` is a literal `<`.
+
+-}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Dict as Dict exposing (Dict)
+import Sky.Core.List as List
+import Sky.Core.String as String
+
+
+type alias Binding =
+    ( String, String )
+
+
+names : List String
+names =
+    [ "space", "ret", "esc", "tab", "bs", "del", "left", "right", "up", "down", "home", "end", "pageup", "pagedown" ]
+
+
+aliases : Dict String String
+aliases =
+    Dict.fromList
+        [ ( "enter", "ret" )
+        , ( "cr", "ret" )
+        , ( "return", "ret" )
+        , ( "escape", "esc" )
+        , ( "backspace", "bs" )
+        , ( "delete", "del" )
+        , ( "lt", "<" )
+        , ( "gt", ">" )
+        , ( "spc", "space" )
+        ]
+
+
+{-| A single key name in any accepted spelling, or Nothing. -}
+normalName : String -> Maybe String
+normalName raw =
+    let
+        lower = String.toLower raw
+    in
+        if List.member lower names then
+            Just lower
+
+        else
+            case Dict.get lower aliases of
+                Just n ->
+                    Just n
+
+                Nothing ->
+                    modified raw
+
+
+modified : String -> Maybe String
+modified raw =
+    let
+        lower = String.toLower raw
+        rest = String.dropLeft 2 raw
+        prefixed p =
+            if String.length rest == 1 then
+                Just (p ++ rest)
+
+            else
+                Maybe.map (\n -> p ++ n) (normalName rest)
+    in
+        if String.length raw > 2 && (String.startsWith "c-" lower) then
+            prefixed "C-"
+
+        else if String.length raw > 2 && (String.startsWith "a-" lower || String.startsWith "m-" lower) then
+            prefixed "A-"
+
+        else if String.startsWith "ctrl-" lower && String.length raw > 5 then
+            modified ("C-" ++ String.dropLeft 5 raw)
+
+        else if String.startsWith "alt-" lower && String.length raw > 4 then
+            modified ("A-" ++ String.dropLeft 4 raw)
+
+        else
+            Nothing
+
+
+parseSeq : String -> List String
+parseSeq text =
+    List.concatMap parseWord (String.words text)
+
+
+parseWord : String -> List String
+parseWord w =
+    let
+        inner =
+            if String.startsWith "<" w && String.endsWith ">" w && String.length w > 2 then
+                String.dropRight 1 (String.dropLeft 1 w)
+
+            else
+                w
+    in
+        if String.length w == 1 then
+            [ w ]
+
+        else
+            case normalName inner of
+                Just n ->
+                    [ n ]
+
+                Nothing ->
+                    List.map String.fromChar (String.toList w)
+
+
+parseInput : String -> List String
+parseInput text =
+    let
+        go cs acc =
+            case cs of
+                [] ->
+                    List.reverse acc
+
+                '<' :: rest ->
+                    let
+                        nameChars = takeUntil '>' rest []
+                    in
+                        case nameChars of
+                            Just ( name, after ) ->
+                                case normalName name of
+                                    Just n ->
+                                        go after (n :: acc)
+
+                                    Nothing ->
+                                        go rest ("<" :: acc)
+
+                            Nothing ->
+                                go rest ("<" :: acc)
+
+                ' ' :: rest ->
+                    go rest ("space" :: acc)
+
+                '\n' :: rest ->
+                    go rest ("ret" :: acc)
+
+                '\t' :: rest ->
+                    go rest ("tab" :: acc)
+
+                c :: rest ->
+                    go rest (String.fromChar c :: acc)
+    in
+        go (String.toList text) []
+
+
+takeUntil : Char -> List Char -> List Char -> Maybe ( String, List Char )
+takeUntil stop cs acc =
+    case cs of
+        [] ->
+            Nothing
+
+        c :: rest ->
+            if c == stop then
+                if List.isEmpty acc then
+                    Nothing
+
+                else
+                    Just ( String.fromList (List.reverse acc), rest )
+
+            else if List.length acc > 12 then
+                Nothing
+
+            else
+                takeUntil stop rest (c :: acc)
+
+
+seqString : List String -> String
+seqString keys =
+    String.join " " keys
+
+
+{-| The character a key types, if it types one. -}
+keyChar : String -> Maybe String
+keyChar key =
+    if key == "space" then
+        Just " "
+
+    else if String.length key == 1 then
+        Just key
+
+    else
+        Nothing
+
+
+{-| A runtime key event to a key name. -}
+fromEvent : { kind : String, value : String, shift : Bool, alt : Bool, ctrl : Bool } -> Maybe String
+fromEvent ev =
+    case ev.kind of
+        "char" ->
+            if ev.alt then
+                Just ("A-" ++ ev.value)
+
+            else
+                Just ev.value
+
+        "ctrl" ->
+            Just ("C-" ++ String.toLower ev.value)
+
+        "escape" ->
+            Just "esc"
+
+        "enter" ->
+            Just "ret"
+
+        "backspace" ->
+            Just "bs"
+
+        "delete" ->
+            Just "del"
+
+        "space" ->
+            Just "space"
+
+        "tab" ->
+            Just "tab"
+
+        "left" ->
+            Just "left"
+
+        "right" ->
+            Just "right"
+
+        "up" ->
+            Just "up"
+
+        "down" ->
+            Just "down"
+
+        "home" ->
+            Just "home"
+
+        "end" ->
+            Just "end"
+
+        "pageup" ->
+            Just "pageup"
+
+        "pagedown" ->
+            Just "pagedown"
+
+        _ ->
+            Nothing
+
+
+-- ── Bindings ───────────────────────────────────────────────────────
+
+
+defaultNormal : List Binding
+defaultNormal =
+    [ ( "h", "move_left" )
+    , ( "j", "move_down" )
+    , ( "k", "move_up" )
+    , ( "l", "move_right" )
+    , ( "left", "move_left" )
+    , ( "down", "move_down" )
+    , ( "up", "move_up" )
+    , ( "right", "move_right" )
+    , ( "w", "word_next" )
+    , ( "b", "word_prev" )
+    , ( "e", "word_end" )
+    , ( "W", "long_word_next" )
+    , ( "B", "long_word_prev" )
+    , ( "E", "long_word_end" )
+    , ( "0", "line_start" )
+    , ( "^", "line_first_non_blank" )
+    , ( "$", "line_end" )
+    , ( "home", "line_start" )
+    , ( "end", "line_end" )
+    , ( "g h", "line_start" )
+    , ( "g l", "line_end" )
+    , ( "g s", "line_first_non_blank" )
+    , ( "g g", "goto_top" )
+    , ( "G", "goto_bottom" )
+    , ( "g e", "goto_bottom" )
+    , ( "g n", "buffer_next" )
+    , ( "g p", "buffer_prev" )
+    , ( "C-d", "half_page_down" )
+    , ( "C-u", "half_page_up" )
+    , ( "C-f", "page_down" )
+    , ( "C-b", "page_up" )
+    , ( "pagedown", "page_down" )
+    , ( "pageup", "page_up" )
+    , ( "f", "find_next_char" )
+    , ( "t", "till_next_char" )
+    , ( "F", "find_prev_char" )
+    , ( "T", "till_prev_char" )
+    , ( ";", "repeat_find_or_collapse" )
+    , ( ",", "repeat_find_reverse" )
+    , ( "}", "paragraph_next" )
+    , ( "{", "paragraph_prev" )
+    , ( "m m", "match_bracket" )
+    , ( "C-o", "jump_back" )
+    , ( "C-i", "jump_forward" )
+    , ( "tab", "jump_forward" )
+    , ( "v", "extend_mode" )
+    , ( "x", "select_line" )
+    , ( "X", "extend_line_up" )
+    , ( "%", "select_all" )
+    , ( "esc", "normal_escape" )
+    , ( "m i", "select_inside" )
+    , ( "m a", "select_around" )
+    , ( "d", "delete" )
+    , ( "c", "change" )
+    , ( "y", "yank" )
+    , ( "p", "paste_after" )
+    , ( "P", "paste_before" )
+    , ( "r", "replace_char" )
+    , ( "D", "delete_to_line_end" )
+    , ( "C", "change_to_line_end" )
+    , ( "Y", "yank_line" )
+    , ( "J", "join_lines" )
+    , ( "~", "toggle_case" )
+    , ( ">", "indent" )
+    , ( "<", "unindent" )
+    , ( "u", "undo" )
+    , ( "U", "redo" )
+    , ( ".", "repeat_change" )
+    , ( "m s", "surround_add" )
+    , ( "m d", "surround_delete" )
+    , ( "m r", "surround_replace" )
+    , ( "i", "insert" )
+    , ( "a", "append" )
+    , ( "I", "insert_line_start" )
+    , ( "A", "append_line_end" )
+    , ( "o", "open_below" )
+    , ( "O", "open_above" )
+    , ( "/", "search_forward" )
+    , ( "?", "search_backward" )
+    , ( "n", "search_next" )
+    , ( "N", "search_prev" )
+    , ( "*", "search_word" )
+    , ( ":", "command_mode" )
+    , ( "space f", "file_picker" )
+    , ( "space F", "file_picker_dir" )
+    , ( "space /", "grep" )
+    , ( "space b", "buffer_picker" )
+    , ( "space e", "file_tree" )
+    , ( "space y", "clipboard_yank" )
+    , ( "space p", "clipboard_paste" )
+    , ( "space ?", "help" )
+    , ( "space w", "save" )
+    ]
+
+
+defaultInsert : List Binding
+defaultInsert =
+    []
+
+
+{-| Every built-in action with a one-line description. -}
+actionNames : List ( String, String )
+actionNames =
+    [ ( "move_left", "move left" )
+    , ( "move_down", "move down" )
+    , ( "move_up", "move up" )
+    , ( "move_right", "move right" )
+    , ( "word_next", "select to the next word start" )
+    , ( "word_prev", "select to the previous word start" )
+    , ( "word_end", "select to the word end" )
+    , ( "long_word_next", "select to the next WORD start" )
+    , ( "long_word_prev", "select to the previous WORD start" )
+    , ( "long_word_end", "select to the WORD end" )
+    , ( "line_start", "go to the line start" )
+    , ( "line_first_non_blank", "go to the first non-blank character" )
+    , ( "line_end", "go to the line end" )
+    , ( "goto_top", "go to the first line" )
+    , ( "goto_bottom", "go to the last line" )
+    , ( "buffer_next", "next buffer" )
+    , ( "buffer_prev", "previous buffer" )
+    , ( "half_page_down", "half a page down" )
+    , ( "half_page_up", "half a page up" )
+    , ( "page_down", "a page down" )
+    , ( "page_up", "a page up" )
+    , ( "find_next_char", "select to the next <char>" )
+    , ( "till_next_char", "select till the next <char>" )
+    , ( "find_prev_char", "select back to the previous <char>" )
+    , ( "till_prev_char", "select back till the previous <char>" )
+    , ( "repeat_find_or_collapse", "repeat the last find (right after a find), else collapse the selection" )
+    , ( "repeat_find_reverse", "repeat the last find the other way" )
+    , ( "paragraph_next", "go to the next paragraph" )
+    , ( "paragraph_prev", "go to the previous paragraph" )
+    , ( "match_bracket", "go to the matching bracket" )
+    , ( "jump_back", "jump back in the jump list" )
+    , ( "jump_forward", "jump forward in the jump list" )
+    , ( "extend_mode", "toggle extend (select) mode" )
+    , ( "select_line", "select the line; again extends down" )
+    , ( "extend_line_up", "select the line; again extends up" )
+    , ( "select_all", "select the whole buffer" )
+    , ( "collapse_selection", "collapse the selection to the cursor" )
+    , ( "normal_escape", "collapse the selection and leave extend mode" )
+    , ( "select_inside", "select inside <object>: w W p ( [ { < \" ' `" )
+    , ( "select_around", "select around <object>" )
+    , ( "delete", "delete the selection" )
+    , ( "change", "delete the selection and insert" )
+    , ( "yank", "yank the selection" )
+    , ( "paste_after", "paste after the selection" )
+    , ( "paste_before", "paste before the selection" )
+    , ( "replace_char", "replace each selected character with <char>" )
+    , ( "delete_to_line_end", "delete to the line end" )
+    , ( "change_to_line_end", "change to the line end" )
+    , ( "yank_line", "yank the whole line" )
+    , ( "join_lines", "join the selected lines (or this and the next)" )
+    , ( "toggle_case", "toggle the case of the selection" )
+    , ( "indent", "indent the selected lines" )
+    , ( "unindent", "unindent the selected lines" )
+    , ( "undo", "undo" )
+    , ( "redo", "redo" )
+    , ( "repeat_change", "repeat the last change" )
+    , ( "surround_add", "surround the selection with <char>" )
+    , ( "surround_delete", "delete the surrounding <char> pair" )
+    , ( "surround_replace", "replace the surrounding <char> pair with <char>" )
+    , ( "insert", "insert before the selection" )
+    , ( "append", "insert after the selection" )
+    , ( "insert_line_start", "insert at the first non-blank" )
+    , ( "append_line_end", "insert at the line end" )
+    , ( "open_below", "open a line below" )
+    , ( "open_above", "open a line above" )
+    , ( "search_forward", "search forward" )
+    , ( "search_backward", "search backward" )
+    , ( "search_next", "next match" )
+    , ( "search_prev", "previous match" )
+    , ( "search_word", "search the word under the cursor" )
+    , ( "command_mode", "enter a : command" )
+    , ( "file_picker", "pick a file (fd)" )
+    , ( "file_picker_dir", "pick a file in the current file's directory" )
+    , ( "grep", "search the project (rg) into a picker" )
+    , ( "buffer_picker", "pick an open buffer" )
+    , ( "file_tree", "open or focus the file tree" )
+    , ( "clipboard_yank", "copy the selection to the system clipboard" )
+    , ( "clipboard_paste", "paste from the system clipboard" )
+    , ( "help", "list every key and command" )
+    , ( "save", "write the buffer" )
+    , ( "normal_mode", "leave insert mode" )
+    ]
+
+
+isKnownAction : String -> Bool
+isKnownAction name =
+    String.startsWith ":" name || List.any (\( n, _ ) -> n == name) actionNames
+
+
+describe : String -> String
+describe action =
+    if String.startsWith ":" action then
+        "run " ++ action
+
+    else
+        case List.filter (\( n, _ ) -> n == action) actionNames of
+            ( _, d ) :: _ ->
+                d
+
+            [] ->
+                action

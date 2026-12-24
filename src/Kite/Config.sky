@@ -1,0 +1,310 @@
+module Kite.Config exposing (Config, EditorOptions, LineNumbers(..), Theme, defaultConfig, defaultTheme, fromText, isPrefix, lookupInsert, lookupNormal)
+
+{-| kite.toml: `[theme]`, `[editor]`, `[keys.normal]`, `[keys.insert]` and
+`[commands]`. Every option has a default, so no file is needed. -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Dict as Dict exposing (Dict)
+import Sky.Core.List as List
+import Sky.Core.Set as Set exposing (Set)
+import Sky.Core.String as String
+import Kite.Keymap as Keymap
+import Kite.Toml as Toml
+
+
+type LineNumbers
+    = Relative
+    | Absolute
+    | NoNumbers
+
+
+type alias EditorOptions =
+    { tabWidth : Int
+    , lineNumbers : LineNumbers
+    , scrolloff : Int
+    }
+
+
+{-| Colours are `#rrggbb` strings. -}
+type alias Theme =
+    { background : String
+    , text : String
+    , selection : String
+    , cursorLine : String
+    , lineNumber : String
+    , lineNumberCurrent : String
+    , status : String
+    , statusText : String
+    , modeNormal : String
+    , modeInsert : String
+    , modeSelect : String
+    , message : String
+    , error : String
+    , picker : String
+    , pickerSelected : String
+    , treeDir : String
+    , treeFile : String
+    , border : String
+    }
+
+
+type alias Config =
+    { theme : Theme
+    , editor : EditorOptions
+    , normal : Dict String String
+    , normalPrefixes : Set String
+    , insert : Dict String String
+    , commands : Dict String String
+    , warnings : List String
+    }
+
+
+defaultTheme : Theme
+defaultTheme =
+    { background = "#1e1e2e"
+    , text = "#cdd6f4"
+    , selection = "#45475a"
+    , cursorLine = "#24273a"
+    , lineNumber = "#6c7086"
+    , lineNumberCurrent = "#f9e2af"
+    , status = "#313244"
+    , statusText = "#cdd6f4"
+    , modeNormal = "#89b4fa"
+    , modeInsert = "#a6e3a1"
+    , modeSelect = "#f5c2e7"
+    , message = "#bac2de"
+    , error = "#f38ba8"
+    , picker = "#181825"
+    , pickerSelected = "#45475a"
+    , treeDir = "#89b4fa"
+    , treeFile = "#cdd6f4"
+    , border = "#585b70"
+    }
+
+
+defaultEditor : EditorOptions
+defaultEditor =
+    { tabWidth = 4, lineNumbers = Relative, scrolloff = 3 }
+
+
+defaultConfig : Config
+defaultConfig =
+    fromText ""
+
+
+fromText : String -> Config
+fromText text =
+    let
+        parsed = Toml.parse text
+        ( theme, themeWarn ) = buildTheme (Toml.table "theme" parsed)
+        ( editor, editorWarn ) = buildEditor (Toml.table "editor" parsed)
+        ( normalUser, normalWarn ) = buildKeys "keys.normal" (Toml.table "keys.normal" parsed)
+        ( insertUser, insertWarn ) = buildKeys "keys.insert" (Toml.table "keys.insert" parsed)
+        normal = Dict.union normalUser (Dict.fromList (List.map normKey Keymap.defaultNormal))
+        insert = Dict.union insertUser (Dict.fromList Keymap.defaultInsert)
+        known = [ "", "theme", "editor", "keys.normal", "keys.insert", "commands" ]
+        tableWarn =
+            List.filterMap
+                (\name ->
+                    if List.member name known then
+                        Nothing
+
+                    else
+                        Just ("unknown table [" ++ name ++ "]")
+                )
+                (Dict.keys parsed.tables)
+        topWarn =
+            List.map (\k -> "key \"" ++ k ++ "\" outside a table is ignored") (Dict.keys (Toml.table "" parsed))
+    in
+        { theme = theme
+        , editor = editor
+        , normal = normal
+        , normalPrefixes = prefixesOf normal
+        , insert = insert
+        , commands = Toml.table "commands" parsed
+        , warnings = parsed.errors ++ tableWarn ++ topWarn ++ themeWarn ++ editorWarn ++ normalWarn ++ insertWarn
+        }
+
+
+normKey : ( String, String ) -> ( String, String )
+normKey ( k, v ) =
+    ( Keymap.seqString (Keymap.parseSeq k), v )
+
+
+prefixesOf : Dict String String -> Set String
+prefixesOf bindings =
+    let
+        addPrefixes seq acc =
+            let
+                keys = String.split " " seq
+                n = List.length keys
+            in
+                List.foldl
+                    (\i s -> Set.insert (String.join " " (List.take i keys)) s)
+                    acc
+                    (List.range 1 (n - 1))
+    in
+        List.foldl addPrefixes Set.empty (Dict.keys bindings)
+
+
+isPrefix : String -> Config -> Bool
+isPrefix seq config =
+    Set.member seq config.normalPrefixes
+
+
+lookupNormal : String -> Config -> Maybe String
+lookupNormal seq config =
+    Dict.get seq config.normal
+
+
+lookupInsert : String -> Config -> Maybe String
+lookupInsert key config =
+    Dict.get key config.insert
+
+
+buildKeys : String -> Dict String String -> ( Dict String String, List String )
+buildKeys table raw =
+    Dict.foldl
+        (\k v ( acc, warns ) ->
+            let
+                seq = Keymap.parseSeq k
+            in
+                if List.isEmpty seq then
+                    ( acc, ("[" ++ table ++ "] empty key") :: warns )
+
+                else if not (Keymap.isKnownAction v) then
+                    ( acc, ("[" ++ table ++ "] \"" ++ k ++ "\": unknown action \"" ++ v ++ "\" (an action name, or \":command\")") :: warns )
+
+                else
+                    ( Dict.insert (Keymap.seqString seq) v acc, warns )
+        )
+        ( Dict.empty, [] )
+        raw
+
+
+isHex : String -> Bool
+isHex s =
+    String.length s == 7
+        && String.startsWith "#" s
+        && List.all (\c -> String.contains (String.fromChar c) "0123456789abcdefABCDEF") (String.toList (String.dropLeft 1 s))
+
+
+buildTheme : Dict String String -> ( Theme, List String )
+buildTheme raw =
+    let
+        d = defaultTheme
+        pick name def ( warns ) =
+            case Dict.get name raw of
+                Just v ->
+                    if isHex v then
+                        ( v, warns )
+
+                    else
+                        ( def, ("[theme] " ++ name ++ ": \"" ++ v ++ "\" is not #rrggbb") :: warns )
+
+                Nothing ->
+                    ( def, warns )
+        names =
+            [ "background", "text", "selection", "cursor-line", "line-number", "line-number-current", "status", "status-text", "mode-normal", "mode-insert", "mode-select", "message", "error", "picker", "picker-selected", "tree-dir", "tree-file", "border" ]
+        unknown =
+            List.filterMap
+                (\k ->
+                    if List.member k names then
+                        Nothing
+
+                    else
+                        Just ("[theme] unknown colour \"" ++ k ++ "\"")
+                )
+                (Dict.keys raw)
+        ( background, w1 ) = pick "background" d.background unknown
+        ( text, w2 ) = pick "text" d.text w1
+        ( selection, w3 ) = pick "selection" d.selection w2
+        ( cursorLine, w4 ) = pick "cursor-line" d.cursorLine w3
+        ( lineNumber, w5 ) = pick "line-number" d.lineNumber w4
+        ( lineNumberCurrent, w6 ) = pick "line-number-current" d.lineNumberCurrent w5
+        ( status, w7 ) = pick "status" d.status w6
+        ( statusText, w8 ) = pick "status-text" d.statusText w7
+        ( modeNormal, w9 ) = pick "mode-normal" d.modeNormal w8
+        ( modeInsert, w10 ) = pick "mode-insert" d.modeInsert w9
+        ( modeSelect, w11 ) = pick "mode-select" d.modeSelect w10
+        ( message, w12 ) = pick "message" d.message w11
+        ( error, w13 ) = pick "error" d.error w12
+        ( picker, w14 ) = pick "picker" d.picker w13
+        ( pickerSelected, w15 ) = pick "picker-selected" d.pickerSelected w14
+        ( treeDir, w16 ) = pick "tree-dir" d.treeDir w15
+        ( treeFile, w17 ) = pick "tree-file" d.treeFile w16
+        ( border, w18 ) = pick "border" d.border w17
+    in
+        ( { background = background
+          , text = text
+          , selection = selection
+          , cursorLine = cursorLine
+          , lineNumber = lineNumber
+          , lineNumberCurrent = lineNumberCurrent
+          , status = status
+          , statusText = statusText
+          , modeNormal = modeNormal
+          , modeInsert = modeInsert
+          , modeSelect = modeSelect
+          , message = message
+          , error = error
+          , picker = picker
+          , pickerSelected = pickerSelected
+          , treeDir = treeDir
+          , treeFile = treeFile
+          , border = border
+          }
+        , List.reverse w18
+        )
+
+
+buildEditor : Dict String String -> ( EditorOptions, List String )
+buildEditor raw =
+    let
+        d = defaultEditor
+        intOpt name def lo hi warns =
+            case Dict.get name raw of
+                Just v ->
+                    case String.toInt v of
+                        Just n ->
+                            if n >= lo && n <= hi then
+                                ( n, warns )
+
+                            else
+                                ( def, ("[editor] " ++ name ++ " must be " ++ String.fromInt lo ++ " to " ++ String.fromInt hi) :: warns )
+
+                        Nothing ->
+                            ( def, ("[editor] " ++ name ++ " must be a number") :: warns )
+
+                Nothing ->
+                    ( def, warns )
+        ( tabWidth, w1 ) = intOpt "tab-width" d.tabWidth 1 16 []
+        ( scrolloff, w2 ) = intOpt "scrolloff" d.scrolloff 0 50 w1
+        ( lineNumbers, w3 ) =
+            case Dict.get "line-numbers" raw of
+                Just "relative" ->
+                    ( Relative, w2 )
+
+                Just "absolute" ->
+                    ( Absolute, w2 )
+
+                Just "off" ->
+                    ( NoNumbers, w2 )
+
+                Just other ->
+                    ( d.lineNumbers, ("[editor] line-numbers must be relative, absolute or off, not \"" ++ other ++ "\"") :: w2 )
+
+                Nothing ->
+                    ( d.lineNumbers, w2 )
+        unknown =
+            List.filterMap
+                (\k ->
+                    if List.member k [ "tab-width", "scrolloff", "line-numbers" ] then
+                        Nothing
+
+                    else
+                        Just ("[editor] unknown option \"" ++ k ++ "\"")
+                )
+                (Dict.keys raw)
+    in
+        ( { tabWidth = tabWidth, lineNumbers = lineNumbers, scrolloff = scrolloff }, List.reverse w3 ++ unknown )

@@ -1,0 +1,354 @@
+module Kite.Buffer exposing (Buffer, chunkSizes, chunks, fromLines, fromText, get, lineCount, maxChunk, minChunk, replaceLines, set, slice, targetChunk, toLines, toText)
+
+{-| A chunked line buffer.
+
+The text is an `Array` of chunks, and each chunk is an `Array String` of lines.
+A chunk holds at most `maxChunk` lines. A new chunk is cut at `targetChunk`
+lines. A chunk smaller than `minChunk` merges with a neighbour when an edit
+touches it.
+
+Insert or delete of a line copies one chunk (at most `maxChunk` lines) and the
+outer array of chunks, never the whole text. The chunks an edit does not touch
+are the same values in the old and the new buffer, so an undo snapshot shares
+them.
+
+A buffer always holds at least one line (an empty text is one empty line).
+
+-}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Array as Array exposing (Array)
+import Sky.Core.List as List
+import Sky.Core.String as String
+
+
+type Buffer
+    = Buffer
+        { chunks : Array (Array String)
+        , starts : Array Int
+        , count : Int
+        }
+
+
+targetChunk : Int
+targetChunk =
+    512
+
+
+maxChunk : Int
+maxChunk =
+    1024
+
+
+minChunk : Int
+minChunk =
+    128
+
+
+-- ── Build ──────────────────────────────────────────────────────────
+
+
+fromLines : List String -> Buffer
+fromLines lines =
+    case lines of
+        [] ->
+            build (Array.fromList [ Array.fromList [ "" ] ])
+
+        _ ->
+            build (Array.fromList (chunkList lines []))
+
+
+chunkList : List String -> List (Array String) -> List (Array String)
+chunkList lines acc =
+    case lines of
+        [] ->
+            List.reverse acc
+
+        _ ->
+            chunkList
+                (List.drop targetChunk lines)
+                (Array.fromList (List.take targetChunk lines) :: acc)
+
+
+{-| Split a text on "\n". A final "\n" ends the last line and does not add an
+empty line; `toText` puts it back when asked to. -}
+fromText : String -> Buffer
+fromText text =
+    if text == "" then
+        fromLines [ "" ]
+
+    else
+        let
+            parts = String.split "\n" text
+        in
+            if String.endsWith "\n" text then
+                fromLines (List.take (List.length parts - 1) parts)
+
+            else
+                fromLines parts
+
+
+toLines : Buffer -> List String
+toLines (Buffer b) =
+    Array.foldr (\chunk acc -> Array.foldr (\l xs -> l :: xs) acc chunk) [] b.chunks
+
+
+toText : Bool -> Buffer -> String
+toText finalNewline buf =
+    let
+        body = String.join "\n" (toLines buf)
+    in
+        if finalNewline then
+            body ++ "\n"
+
+        else
+            body
+
+
+build : Array (Array String) -> Buffer
+build chunks =
+    let
+        step chunk ( acc, total ) =
+            ( total :: acc, total + Array.length chunk )
+        ( startsRev, count ) = Array.foldl step ( [], 0 ) chunks
+    in
+        Buffer
+            { chunks = chunks
+            , starts = Array.fromList (List.reverse startsRev)
+            , count = count
+            }
+
+
+-- ── Read ───────────────────────────────────────────────────────────
+
+
+lineCount : Buffer -> Int
+lineCount (Buffer b) =
+    b.count
+
+
+chunks : Buffer -> List (Array String)
+chunks (Buffer b) =
+    Array.toList b.chunks
+
+
+chunkSizes : Buffer -> List Int
+chunkSizes (Buffer b) =
+    List.map Array.length (Array.toList b.chunks)
+
+
+{-| The chunk that holds line `i` (0 <= i < count), found by binary search on
+the chunk start lines. -}
+locate : Int -> Buffer -> ( Int, Int )
+locate i (Buffer b) =
+    let
+        n = Array.length b.starts
+        startOf c = Maybe.withDefault 0 (Array.get c b.starts)
+        search lo hi =
+            if lo >= hi then
+                lo
+
+            else
+                let
+                    mid = (lo + hi + 1) // 2
+                in
+                    if startOf mid <= i then
+                        search mid hi
+
+                    else
+                        search lo (mid - 1)
+        c = search 0 (n - 1)
+    in
+        ( c, i - startOf c )
+
+
+get : Int -> Buffer -> String
+get i buf =
+    let
+        (Buffer b) = buf
+    in
+        if i < 0 || i >= b.count then
+            ""
+
+        else
+            let
+                ( c, off ) = locate i buf
+            in
+                Array.get c b.chunks
+                    |> Maybe.andThen (Array.get off)
+                    |> Maybe.withDefault ""
+
+
+{-| Lines `a` up to (not including) `b`. -}
+slice : Int -> Int -> Buffer -> List String
+slice a b buf =
+    let
+        lo = max 0 a
+        hi = min (lineCount buf) b
+        go i acc =
+            if i < lo then
+                acc
+
+            else
+                go (i - 1) (get i buf :: acc)
+    in
+        go (hi - 1) []
+
+
+-- ── Write ──────────────────────────────────────────────────────────
+
+
+set : Int -> String -> Buffer -> Buffer
+set i text buf =
+    let
+        (Buffer b) = buf
+    in
+        if i < 0 || i >= b.count then
+            buf
+
+        else
+            let
+                ( c, off ) = locate i buf
+            in
+                case Array.get c b.chunks of
+                    Just chunk ->
+                        Buffer
+                            { b | chunks = Array.set c (Array.set off text chunk) b.chunks }
+
+                    Nothing ->
+                        buf
+
+
+{-| `replaceLines a b new buf` replaces lines `a` up to (not including) `b`
+with `new`. `a == b` inserts before line `a`; `new == []` deletes. Indexes are
+clamped to the buffer. -}
+replaceLines : Int -> Int -> List String -> Buffer -> Buffer
+replaceLines a0 b0 new buf =
+    let
+        (Buffer b) = buf
+        a = max 0 (min a0 b.count)
+        bEnd = max a (min b0 b.count)
+        lastChunk = Array.length b.chunks - 1
+        chunkAt c = Maybe.withDefault Array.empty (Array.get c b.chunks)
+        ( ca, oa ) =
+            if a >= b.count then
+                ( lastChunk, Array.length (chunkAt lastChunk) )
+
+            else
+                locate a buf
+        ( cb, ob ) =
+            if bEnd == a then
+                ( ca, oa )
+
+            else
+                let
+                    ( c, o ) = locate (bEnd - 1) buf
+                in
+                    ( c, o + 1 )
+        first = chunkAt ca
+        lastC = chunkAt cb
+        middle =
+            Array.append
+                (Array.append (Array.slice 0 oa first) (Array.fromList new))
+                (Array.slice ob (Array.length lastC) lastC)
+        pieces = split middle
+        before = Array.slice 0 ca b.chunks
+        after = Array.slice (cb + 1) (Array.length b.chunks) b.chunks
+        merged = mergeSmall before pieces after
+    in
+        if Array.isEmpty merged then
+            build (Array.fromList [ Array.fromList [ "" ] ])
+
+        else
+            build merged
+
+
+{-| Cut an over-full chunk into pieces of `targetChunk` lines. An empty chunk
+gives no pieces. -}
+split : Array String -> List (Array String)
+split chunk =
+    let
+        n = Array.length chunk
+        go i acc =
+            if i >= n then
+                List.reverse acc
+
+            else
+                go (i + targetChunk) (Array.slice i (min n (i + targetChunk)) chunk :: acc)
+    in
+        if n == 0 then
+            []
+
+        else if n <= maxChunk then
+            [ chunk ]
+
+        else
+            go 0 []
+
+
+{-| Join the new pieces between `before` and `after`. A lone piece smaller than
+`minChunk` merges into the previous chunk, or else the next one, when the result
+stays within `maxChunk`. -}
+mergeSmall : Array (Array String) -> List (Array String) -> Array (Array String) -> Array (Array String)
+mergeSmall before pieces after =
+    let
+        nb = Array.length before
+        na = Array.length after
+        prev = Array.get (nb - 1) before
+        next = Array.get 0 after
+        plain = Array.append (Array.append before (Array.fromList pieces)) after
+    in
+        case pieces of
+            [ p ] ->
+                if Array.length p < minChunk then
+                    case ( prev, next ) of
+                        ( Just pc, _ ) ->
+                            if Array.length pc + Array.length p <= maxChunk then
+                                Array.append
+                                    (Array.push (Array.append pc p) (Array.slice 0 (nb - 1) before))
+                                    after
+
+                            else
+                                mergeNext before p next after plain
+
+                        ( Nothing, _ ) ->
+                            mergeNext before p next after plain
+
+                else
+                    plain
+
+            [] ->
+                -- The edit removed whole chunks: try to merge the two
+                -- neighbours that now touch.
+                case ( prev, next ) of
+                    ( Just pc, Just nc ) ->
+                        if (Array.length pc < minChunk || Array.length nc < minChunk)
+                            && Array.length pc + Array.length nc <= maxChunk then
+                            Array.append
+                                (Array.push (Array.append pc nc) (Array.slice 0 (nb - 1) before))
+                                (Array.slice 1 na after)
+
+                        else
+                            plain
+
+                    _ ->
+                        plain
+
+            _ ->
+                plain
+
+
+mergeNext : Array (Array String) -> Array String -> Maybe (Array String) -> Array (Array String) -> Array (Array String) -> Array (Array String)
+mergeNext before p next after plain =
+    case next of
+        Just nc ->
+            if Array.length nc + Array.length p <= maxChunk then
+                Array.append
+                    (Array.push (Array.append p nc) before)
+                    (Array.slice 1 (Array.length after) after)
+
+            else
+                plain
+
+        Nothing ->
+            plain

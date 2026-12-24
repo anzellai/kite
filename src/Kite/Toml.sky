@@ -1,0 +1,441 @@
+module Kite.Toml exposing (Parsed, parse, table)
+
+{-| A small TOML subset, enough for kite.toml.
+
+Supported: `[table]` and `[a.b]` headers (parts may be quoted), `key = value`
+lines with bare or quoted keys, basic strings `"..."` (escapes `\" \\ \n \t
+\r \e \uXXXX`), literal strings `'...'`, multi-line strings `"""..."""` and
+`'''...'''`, bare values (numbers, booleans; kept as their text), `#` comments.
+Not supported: arrays, inline tables, dates. Such a value is an error on its
+line, and the rest of the file still loads.
+
+Every table is a `Dict String String` from key to value text. A key defined two
+times keeps the last value and adds an error.
+
+-}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Char as Char
+import Sky.Core.Dict as Dict exposing (Dict)
+import Sky.Core.List as List
+import Sky.Core.String as String
+
+
+type alias Parsed =
+    { tables : Dict String (Dict String String)
+    , errors : List String
+    }
+
+
+type alias State =
+    { table : String
+    , tables : Dict String (Dict String String)
+    , errors : List String
+    , multi : Maybe Multi
+    , lineNo : Int
+    }
+
+
+type alias Multi =
+    { key : String
+    , delim : String
+    , basic : Bool
+    , acc : String
+    , startLine : Int
+    }
+
+
+table : String -> Parsed -> Dict String String
+table name parsed =
+    Maybe.withDefault Dict.empty (Dict.get name parsed.tables)
+
+
+parse : String -> Parsed
+parse text =
+    let
+        lines = String.split "\n" (String.replace "\r\n" "\n" text)
+        final =
+            List.foldl
+                (\l st -> parseLine l { st | lineNo = st.lineNo + 1 })
+                { table = "", tables = Dict.empty, errors = [], multi = Nothing, lineNo = 0 }
+                lines
+        withUnclosed =
+            case final.multi of
+                Just m ->
+                    { final | errors = ("line " ++ String.fromInt m.startLine ++ ": unclosed multi-line string") :: final.errors }
+
+                Nothing ->
+                    final
+    in
+        { tables = withUnclosed.tables, errors = List.reverse withUnclosed.errors }
+
+
+err : String -> State -> State
+err msg st =
+    { st | errors = ("line " ++ String.fromInt st.lineNo ++ ": " ++ msg) :: st.errors }
+
+
+setValue : String -> String -> State -> State
+setValue key value st =
+    let
+        t = Maybe.withDefault Dict.empty (Dict.get st.table st.tables)
+        st2 =
+            if Dict.member key t then
+                err ("key \"" ++ key ++ "\" defined two times") st
+
+            else
+                st
+    in
+        { st2 | tables = Dict.insert st.table (Dict.insert key value t) st.tables }
+
+
+parseLine : String -> State -> State
+parseLine line st =
+    case st.multi of
+        Just m ->
+            case closeIndex m.basic m.delim line of
+                i :: _ ->
+                    let
+                        body = m.acc ++ String.left i line
+                        value =
+                            if m.basic then
+                                unescape body
+
+                            else
+                                body
+                        st2 = setValue m.key value { st | multi = Nothing }
+                        rest = String.trim (String.dropLeft (i + String.length m.delim) line)
+                    in
+                        if rest == "" || String.startsWith "#" rest then
+                            st2
+
+                        else
+                            err "text after the closing quotes" st2
+
+                [] ->
+                    { st | multi = Just { m | acc = m.acc ++ line ++ "\n" } }
+
+        Nothing ->
+            let
+                t = String.trim line
+            in
+                if t == "" || String.startsWith "#" t then
+                    st
+
+                else if String.startsWith "[" t then
+                    parseHeader t st
+
+                else
+                    parseKeyValue t st
+
+
+parseHeader : String -> State -> State
+parseHeader t st =
+    if String.startsWith "[[" t then
+        err "arrays of tables are not supported" st
+
+    else
+        case splitKey (String.dropLeft 1 t) of
+            Ok ( name, rest ) ->
+                let
+                    r = String.trim rest
+                in
+                    if String.startsWith "]" r then
+                        let
+                            after = String.trim (String.dropLeft 1 r)
+                            st2 = { st | table = name, tables = Dict.insert name (Maybe.withDefault Dict.empty (Dict.get name st.tables)) st.tables }
+                        in
+                            if after == "" || String.startsWith "#" after then
+                                st2
+
+                            else
+                                err "text after the table header" st2
+
+                    else
+                        err "missing ] in table header" st
+
+            Err msg ->
+                err msg st
+
+
+{-| Read a key, maybe dotted, maybe quoted. Returns the key (parts joined with
+".") and the text after it. -}
+splitKey : String -> Result String ( String, String )
+splitKey s =
+    let
+        go text parts =
+            let
+                t = String.trimStart text
+            in
+                case keyPart t of
+                    Ok ( part, rest ) ->
+                        let
+                            r = String.trimStart rest
+                        in
+                            if String.startsWith "." r then
+                                go (String.dropLeft 1 r) (part :: parts)
+
+                            else
+                                Ok ( String.join "." (List.reverse (part :: parts)), r )
+
+                    Err e ->
+                        Err e
+    in
+        go s []
+
+
+keyPart : String -> Result String ( String, String )
+keyPart t =
+    if String.startsWith "\"" t then
+        case readBasic (String.toList (String.dropLeft 1 t)) [] of
+            Just ( v, rest ) ->
+                Ok ( v, rest )
+
+            Nothing ->
+                Err "unclosed quoted key"
+
+    else if String.startsWith "'" t then
+        case String.indexes "'" (String.dropLeft 1 t) of
+            i :: _ ->
+                Ok ( String.left i (String.dropLeft 1 t), String.dropLeft (i + 2) t )
+
+            [] ->
+                Err "unclosed quoted key"
+
+    else
+        let
+            chars = String.toList t
+            isBare c =
+                Char.isAlpha c || Char.isDigit c || c == '_' || c == '-'
+            n = countWhile isBare chars 0
+        in
+            if n == 0 then
+                Err "expected a key"
+
+            else
+                Ok ( String.left n t, String.dropLeft n t )
+
+
+countWhile : (Char -> Bool) -> List Char -> Int -> Int
+countWhile p cs n =
+    case cs of
+        c :: rest ->
+            if p c then
+                countWhile p rest (n + 1)
+
+            else
+                n
+
+        [] ->
+            n
+
+
+parseKeyValue : String -> State -> State
+parseKeyValue t st =
+    case splitKey t of
+        Err msg ->
+            err msg st
+
+        Ok ( key, rest ) ->
+            if not (String.startsWith "=" rest) then
+                err ("expected = after key \"" ++ key ++ "\"") st
+
+            else
+                parseValue key (String.trim (String.dropLeft 1 rest)) st
+
+
+afterValue : String -> State -> State
+afterValue rest st =
+    let
+        r = String.trim rest
+    in
+        if r == "" || String.startsWith "#" r then
+            st
+
+        else
+            err "text after the value" st
+
+
+parseValue : String -> String -> State -> State
+parseValue key v st =
+    if String.startsWith "\"\"\"" v then
+        openMulti key "\"\"\"" True (String.dropLeft 3 v) st
+
+    else if String.startsWith "'''" v then
+        openMulti key "'''" False (String.dropLeft 3 v) st
+
+    else if String.startsWith "\"" v then
+        case readBasic (String.toList (String.dropLeft 1 v)) [] of
+            Just ( s, rest ) ->
+                afterValue rest (setValue key s st)
+
+            Nothing ->
+                err "unclosed string" st
+
+    else if String.startsWith "'" v then
+        case String.indexes "'" (String.dropLeft 1 v) of
+            i :: _ ->
+                afterValue (String.dropLeft (i + 2) v) (setValue key (String.left i (String.dropLeft 1 v)) st)
+
+            [] ->
+                err "unclosed string" st
+
+    else if String.startsWith "[" v || String.startsWith "{" v then
+        err ("arrays and inline tables are not supported (key \"" ++ key ++ "\")") st
+
+    else
+        let
+            bare =
+                case String.indexes "#" v of
+                    i :: _ ->
+                        String.trim (String.left i v)
+
+                    [] ->
+                        String.trim v
+        in
+            if bare == "" then
+                err ("missing value for key \"" ++ key ++ "\"") st
+
+            else if String.contains " " bare then
+                err ("a bare value has no spaces; quote it (key \"" ++ key ++ "\")") st
+
+            else
+                setValue key bare st
+
+
+openMulti : String -> String -> Bool -> String -> State -> State
+openMulti key delim basic rest st =
+    case closeIndex basic delim rest of
+        i :: _ ->
+            let
+                body = String.left i rest
+            in
+                afterValue
+                    (String.dropLeft (i + 3) rest)
+                    (setValue key
+                        (if basic then
+                            unescape body
+
+                         else
+                            body
+                        )
+                        st
+                    )
+
+        [] ->
+            -- A newline right after the opening quotes is not part of the value.
+            { st | multi = Just { key = key, delim = delim, basic = basic, acc = if rest == "" then "" else rest ++ "\n", startLine = st.lineNo } }
+
+
+{-| Read a basic string body up to its closing quote. Returns the decoded text
+and what follows the quote. -}
+readBasic : List Char -> List String -> Maybe ( String, String )
+readBasic cs acc =
+    case cs of
+        [] ->
+            Nothing
+
+        '"' :: rest ->
+            Just ( String.concat (List.reverse acc), String.fromList rest )
+
+        '\\' :: c :: rest ->
+            case c of
+                'u' ->
+                    let
+                        hex = String.fromList (List.take 4 rest)
+                    in
+                        readBasic (List.drop 4 rest) (codeText hex :: acc)
+
+                _ ->
+                    readBasic rest (escapeChar c :: acc)
+
+        c :: rest ->
+            readBasic rest (String.fromChar c :: acc)
+
+
+escapeChar : Char -> String
+escapeChar c =
+    case c of
+        'n' ->
+            "\n"
+
+        't' ->
+            "\t"
+
+        'r' ->
+            "\r"
+
+        'e' ->
+            "\u{001B}"
+
+        '"' ->
+            "\""
+
+        '\\' ->
+            "\\"
+
+        other ->
+            "\\" ++ String.fromChar other
+
+
+codeText : String -> String
+codeText hex =
+    let
+        digit ch =
+            let
+                n = Char.toCode ch
+            in
+                if n >= 48 && n <= 57 then
+                    n - 48
+
+                else if n >= 97 && n <= 102 then
+                    n - 87
+
+                else if n >= 65 && n <= 70 then
+                    n - 55
+
+                else
+                    0
+        value = List.foldl (\ch acc -> acc * 16 + digit ch) 0 (String.toList hex)
+    in
+        String.fromChar (Char.fromCode value)
+
+
+{-| Decode escapes in a multi-line basic string. -}
+unescape : String -> String
+unescape body =
+    let
+        go cs acc =
+            case cs of
+                [] ->
+                    String.concat (List.reverse acc)
+
+                '\\' :: 'u' :: rest ->
+                    go (List.drop 4 rest) (codeText (String.fromList (List.take 4 rest)) :: acc)
+
+                '\\' :: c :: rest ->
+                    go rest (escapeChar c :: acc)
+
+                c :: rest ->
+                    go rest (String.fromChar c :: acc)
+    in
+        go (String.toList body) []
+
+
+{-| Where the closing delimiter can be: for a basic string, a quote after an odd
+number of backslashes is escaped and does not close. -}
+closeIndex : Bool -> String -> String -> List Int
+closeIndex basic delim text =
+    let
+        all =
+            List.filter
+                (\i -> String.slice i (i + String.length delim) text == delim)
+                (String.indexes (String.left 1 delim) text)
+        slashesBefore i =
+            countWhile (\c -> c == '\\') (List.reverse (String.toList (String.left i text))) 0
+    in
+        if basic then
+            List.filter (\i -> modBy 2 (slashesBefore i) == 0) all
+
+        else
+            all

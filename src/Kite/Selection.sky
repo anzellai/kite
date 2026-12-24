@@ -1,0 +1,219 @@
+module Kite.Selection exposing (Pos, Sel, at, before, clampNormal, clampPos, collapse, deleteRange, getRange, insertAt, isCollapsed, lineLen, maxPos, minPos, nextPos, pos, prevPos, selFrom, selTo, single)
+
+{-| Positions and selections.
+
+A `Pos` is a line and a column, both from 0. The column counts code points.
+Column `lineLen` is the line's newline (the last line has a virtual one), so a
+selection can take in the line break.
+
+A `Sel` is inclusive at both ends: the cell under the anchor and the cell under
+the head are both selected. A collapsed selection (anchor == head) is one cell:
+the cursor.
+
+-}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.List as List
+import Sky.Core.String as String
+import Kite.Buffer as Buffer exposing (Buffer)
+
+
+type alias Pos =
+    { line : Int, col : Int }
+
+
+type alias Sel =
+    { anchor : Pos, head : Pos }
+
+
+pos : Int -> Int -> Pos
+pos l c =
+    { line = l, col = c }
+
+
+single : Pos -> Sel
+single p =
+    { anchor = p, head = p }
+
+
+at : Int -> Int -> Sel
+at l c =
+    single (pos l c)
+
+
+before : Pos -> Pos -> Bool
+before a b =
+    a.line < b.line || (a.line == b.line && a.col < b.col)
+
+
+minPos : Pos -> Pos -> Pos
+minPos a b =
+    if before b a then
+        b
+
+    else
+        a
+
+
+maxPos : Pos -> Pos -> Pos
+maxPos a b =
+    if before a b then
+        b
+
+    else
+        a
+
+
+selFrom : Sel -> Pos
+selFrom s =
+    minPos s.anchor s.head
+
+
+selTo : Sel -> Pos
+selTo s =
+    maxPos s.anchor s.head
+
+
+isCollapsed : Sel -> Bool
+isCollapsed s =
+    s.anchor == s.head
+
+
+collapse : Sel -> Sel
+collapse s =
+    single s.head
+
+
+lineLen : Int -> Buffer -> Int
+lineLen l buf =
+    String.length (Buffer.get l buf)
+
+
+{-| Keep a position inside the buffer; the column may sit on the newline. -}
+clampPos : Buffer -> Pos -> Pos
+clampPos buf p =
+    let
+        l = max 0 (min p.line (Buffer.lineCount buf - 1))
+    in
+        { line = l, col = max 0 (min p.col (lineLen l buf)) }
+
+
+{-| Normal-mode cursor: on a character, not past the last one. -}
+clampNormal : Buffer -> Pos -> Pos
+clampNormal buf p =
+    let
+        l = max 0 (min p.line (Buffer.lineCount buf - 1))
+    in
+        { line = l, col = max 0 (min p.col (lineLen l buf - 1)) }
+
+
+nextPos : Buffer -> Pos -> Pos
+nextPos buf p =
+    if p.col < lineLen p.line buf then
+        { p | col = p.col + 1 }
+
+    else if p.line + 1 < Buffer.lineCount buf then
+        { line = p.line + 1, col = 0 }
+
+    else
+        p
+
+
+prevPos : Buffer -> Pos -> Pos
+prevPos buf p =
+    if p.col > 0 then
+        { p | col = p.col - 1 }
+
+    else if p.line > 0 then
+        { line = p.line - 1, col = lineLen (p.line - 1) buf }
+
+    else
+        p
+
+
+-- ── Text ───────────────────────────────────────────────────────────
+
+
+{-| The text from `a` to `b`, both included. A column at the end of a line
+takes the newline (none after the last line). -}
+getRange : Pos -> Pos -> Buffer -> String
+getRange a0 b0 buf =
+    let
+        a = minPos a0 b0
+        b = maxPos a0 b0
+        last = Buffer.lineCount buf - 1
+        nl l =
+            if l < last then
+                "\n"
+
+            else
+                ""
+        lastPart l text =
+            if b.col >= String.length text then
+                text ++ nl l
+
+            else
+                String.left (b.col + 1) text
+    in
+        if a.line == b.line then
+            let
+                text = Buffer.get a.line buf
+            in
+                String.dropLeft a.col (lastPart a.line text)
+
+        else
+            let
+                firstLine = String.dropLeft a.col (Buffer.get a.line buf) ++ "\n"
+                middle = List.map (\t -> t ++ "\n") (Buffer.slice (a.line + 1) b.line buf)
+                lastLine = lastPart b.line (Buffer.get b.line buf)
+            in
+                String.concat (firstLine :: middle ++ [ lastLine ])
+
+
+{-| Delete from `a` to `b`, both included. -}
+deleteRange : Pos -> Pos -> Buffer -> Buffer
+deleteRange a0 b0 buf =
+    let
+        a = minPos a0 b0
+        b = maxPos a0 b0
+        count = Buffer.lineCount buf
+        prefix = String.left a.col (Buffer.get a.line buf)
+        lastText = Buffer.get b.line buf
+    in
+        if b.col >= String.length lastText then
+            if b.line + 1 < count then
+                Buffer.replaceLines a.line (b.line + 2) [ prefix ++ Buffer.get (b.line + 1) buf ] buf
+
+            else
+                Buffer.replaceLines a.line (b.line + 1) [ prefix ] buf
+
+        else
+            Buffer.replaceLines a.line (b.line + 1) [ prefix ++ String.dropLeft (b.col + 1) lastText ] buf
+
+
+{-| Insert `text` before `p`. Returns the new buffer and the position just after
+the inserted text. -}
+insertAt : Pos -> String -> Buffer -> ( Buffer, Pos )
+insertAt p text buf =
+    let
+        line = Buffer.get p.line buf
+        headPart = String.left p.col line
+        tailPart = String.dropLeft p.col line
+    in
+        case String.split "\n" text of
+            [ one ] ->
+                ( Buffer.set p.line (headPart ++ one ++ tailPart) buf
+                , { p | col = p.col + String.length one }
+                )
+
+            parts ->
+                let
+                    n = List.length parts
+                    firstPart = Maybe.withDefault "" (List.head parts)
+                    lastPart = Maybe.withDefault "" (List.head (List.drop (n - 1) parts))
+                    middle = List.take (n - 2) (List.drop 1 parts)
+                    newLines = (headPart ++ firstPart) :: middle ++ [ lastPart ++ tailPart ]
+                in
+                    ( Buffer.replaceLines p.line (p.line + 1) newLines buf
+                    , { line = p.line + n - 1, col = String.length lastPart }
+                    )
