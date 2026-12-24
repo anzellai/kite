@@ -12,6 +12,7 @@ the text the terminal shows.
 import Sky.Core.Prelude exposing (..)
 import Sky.Core.Char as Char
 import Sky.Core.List as List
+import Sky.Core.Regex as Regex exposing (Regex)
 import Sky.Core.String as String
 import Kite.Buffer as Buffer
 import Kite.Config as Config exposing (Theme)
@@ -252,8 +253,73 @@ gutter m gw l current =
             [ text st (String.padLeft (gw - 1) ' ' (String.fromInt n) ++ " ") ]
 
 
+{-| Control characters (tab aside), shown as `·`. -}
+controlChars : Regex
+controlChars =
+    Result.withDefault Regex.never (Regex.fromString "[\\x00-\\x08\\x0a-\\x1f\\x7f]")
+
+
+{-| A line as spans. Lines without tabs take a fast path: whole slices, no work
+per character. -}
 lineSpans : Int -> Int -> Int -> Pos -> Pos -> Int -> String -> List Span
 lineSpans tabW width left from to l line =
+    if String.contains "\t" line then
+        lineSpansSlow tabW width left from to l line
+
+    else
+        let
+            shown =
+                if Regex.contains controlChars line then
+                    Regex.replace controlChars "·" line
+
+                else
+                    line
+            len = String.length shown
+            selA =
+                if l > from.line then
+                    0
+
+                else if l == from.line then
+                    from.col
+
+                else
+                    len + 1
+            selB =
+                if l < to.line then
+                    len
+
+                else if l == to.line then
+                    to.col
+
+                else
+                    -1
+            inRange = selA <= selB && selA <= len && selB >= 0
+            spans =
+                if not inRange then
+                    [ text SText shown ]
+
+                else
+                    let
+                        b = min selB (len - 1)
+                        newline =
+                            if selB >= len then
+                                [ text SSelection " " ]
+
+                            else
+                                []
+                    in
+                        List.filter (\sp -> sp.text /= "")
+                            [ text SText (String.left selA shown)
+                            , text SSelection (String.slice selA (b + 1) shown)
+                            , text SText (String.dropLeft (b + 1) shown)
+                            ]
+                            ++ newline
+        in
+            fit width SText (cutSpans left (left + width) spans)
+
+
+lineSpansSlow : Int -> Int -> Int -> Pos -> Pos -> Int -> String -> List Span
+lineSpansSlow tabW width left from to l line =
     let
         chars = String.toList line
         len = List.length chars
@@ -580,59 +646,103 @@ sgr fg bg bold =
         ++ "m"
 
 
-styleCode : Theme -> Style -> String
-styleCode t st =
+type alias Codes =
+    { cSText : String
+    , cSSelection : String
+    , cSLineNr : String
+    , cSLineNrCur : String
+    , cSStatus : String
+    , cSModeNormal : String
+    , cSModeInsert : String
+    , cSModeSelect : String
+    , cSMessage : String
+    , cSError : String
+    , cSPicker : String
+    , cSPickerSel : String
+    , cSBorder : String
+    , cSTreeDir : String
+    , cSTreeFile : String
+    , cSTreeSel : String
+    , cSTreeBorder : String
+    }
+
+
+{-| The escape for every style, made once per frame. -}
+codesFor : Theme -> Codes
+codesFor t =
+    { cSText = sgr t.text t.background False
+    , cSSelection = sgr t.text t.selection False
+    , cSLineNr = sgr t.lineNumber t.background False
+    , cSLineNrCur = sgr t.lineNumberCurrent t.background True
+    , cSStatus = sgr t.statusText t.status False
+    , cSModeNormal = sgr t.background t.modeNormal True
+    , cSModeInsert = sgr t.background t.modeInsert True
+    , cSModeSelect = sgr t.background t.modeSelect True
+    , cSMessage = sgr t.message t.background False
+    , cSError = sgr t.error t.background True
+    , cSPicker = sgr t.text t.picker False
+    , cSPickerSel = sgr t.text t.pickerSelected True
+    , cSBorder = sgr t.border t.picker False
+    , cSTreeDir = sgr t.treeDir t.background False
+    , cSTreeFile = sgr t.treeFile t.background False
+    , cSTreeSel = sgr t.text t.selection True
+    , cSTreeBorder = sgr t.border t.background False
+    }
+
+
+styleCode : Codes -> Style -> String
+styleCode c st =
     case st of
         SText ->
-            sgr t.text t.background False
+            c.cSText
 
         SSelection ->
-            sgr t.text t.selection False
+            c.cSSelection
 
         SLineNr ->
-            sgr t.lineNumber t.background False
+            c.cSLineNr
 
         SLineNrCur ->
-            sgr t.lineNumberCurrent t.background True
+            c.cSLineNrCur
 
         SStatus ->
-            sgr t.statusText t.status False
+            c.cSStatus
 
         SModeNormal ->
-            sgr t.background t.modeNormal True
+            c.cSModeNormal
 
         SModeInsert ->
-            sgr t.background t.modeInsert True
+            c.cSModeInsert
 
         SModeSelect ->
-            sgr t.background t.modeSelect True
+            c.cSModeSelect
 
         SMessage ->
-            sgr t.message t.background False
+            c.cSMessage
 
         SError ->
-            sgr t.error t.background True
+            c.cSError
 
         SPicker ->
-            sgr t.text t.picker False
+            c.cSPicker
 
         SPickerSel ->
-            sgr t.text t.pickerSelected True
+            c.cSPickerSel
 
         SBorder ->
-            sgr t.border t.picker False
+            c.cSBorder
 
         STreeDir ->
-            sgr t.treeDir t.background False
+            c.cSTreeDir
 
         STreeFile ->
-            sgr t.treeFile t.background False
+            c.cSTreeFile
 
         STreeSel ->
-            sgr t.text t.selection True
+            c.cSTreeSel
 
         STreeBorder ->
-            sgr t.border t.background False
+            c.cSTreeBorder
 
 
 {-| The frame for a terminal. It ends with the cursor placed and shown:
@@ -641,8 +751,9 @@ styleCode t st =
 ansi : Theme -> Frame -> String
 ansi theme f =
     let
+        codes = codesFor theme
         row spans =
-            String.concat (List.map (\s -> styleCode theme s.style ++ s.text) spans) ++ "\u{001B}[0m"
+            String.concat (List.map (\s -> styleCode codes s.style ++ s.text) spans) ++ "\u{001B}[0m"
         shape =
             if f.insertCursor then
                 "\u{001B}[3 q"

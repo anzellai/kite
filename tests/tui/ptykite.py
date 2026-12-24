@@ -1,0 +1,120 @@
+"""Drive the real kite TUI in a pseudo-terminal.
+
+Every kite frame ends with ESC[?25h (cursor shown at its place), so a key's
+latency is the time from write() to that marker.
+"""
+import fcntl
+import os
+import pty
+import re
+import select
+import signal
+import struct
+import subprocess
+import termios
+import time
+
+FRAME_END = b"\x1b[?25h"
+ANSI = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def rss_kb(pid):
+    out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return int(out) if out else -1
+
+
+class PtyKite:
+    def __init__(self, binary, args, cwd, rows=50, cols=160, env=None, fixed_size=True):
+        self.t0 = time.perf_counter()
+        e = dict(os.environ)
+        e["HOME"] = cwd
+        e["XDG_CONFIG_HOME"] = os.path.join(cwd, ".no-config")
+        e.pop("KITE_CONFIG", None)
+        e.pop("KITE_SIZE", None)
+        if fixed_size:
+            e["KITE_SIZE"] = f"{rows}x{cols}"
+        if env:
+            e.update(env)
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(cwd)
+            os.execve(binary, [binary] + list(args), e)
+        self.pid, self.fd = pid, fd
+        self.resize(rows, cols)
+        self.buf = b""
+
+    def resize(self, rows, cols):
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+    def read_until(self, pred, timeout=30.0):
+        end = time.perf_counter() + timeout
+        while True:
+            if pred(self.buf):
+                return True
+            left = end - time.perf_counter()
+            if left <= 0:
+                return False
+            r, _, _ = select.select([self.fd], [], [], left)
+            if r:
+                try:
+                    chunk = os.read(self.fd, 1 << 20)
+                except OSError:
+                    return False
+                if not chunk:
+                    return False
+                self.buf += chunk
+
+    def wait_frames(self, n=1, contains=None, timeout=30.0):
+        def pred(b):
+            if b.count(FRAME_END) < n:
+                return False
+            if contains is None:
+                return True
+            return contains in self.last_frame_of(b)
+        return self.read_until(pred, timeout)
+
+    @staticmethod
+    def last_frame_of(b):
+        body = b.rsplit(FRAME_END, 1)[0]
+        return body.rsplit(b"\x1b[2J", 1)[-1]
+
+    def last_frame(self):
+        return self.last_frame_of(self.buf)
+
+    def screen_text(self):
+        return ANSI.sub(b"", self.last_frame()).decode("utf-8", "replace").split("\r\n")
+
+    def key(self, data, frames=1, contains=None, timeout=30.0):
+        self.buf = b""
+        t = time.perf_counter()
+        os.write(self.fd, data)
+        ok = self.wait_frames(frames, contains, timeout)
+        dt = (time.perf_counter() - t) * 1000.0
+        if not ok:
+            raise RuntimeError(f"timeout on key {data!r}; tail={self.buf[-300:]!r}")
+        return dt
+
+    def wait_exit(self, timeout=5.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            self.read_until(lambda b: False, 0.05)
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                return os.waitstatus_to_exitcode(status)
+        return None
+
+    def close(self):
+        try:
+            os.write(self.fd, b"\x1b:q!\r")
+        except OSError:
+            pass
+        if self.wait_exit(2.0) is None:
+            try:
+                os.kill(self.pid, signal.SIGKILL)
+                os.waitpid(self.pid, 0)
+            except (ProcessLookupError, ChildProcessError):
+                pass
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass

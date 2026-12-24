@@ -30,7 +30,6 @@ type alias Theme =
     { background : String
     , text : String
     , selection : String
-    , cursorLine : String
     , lineNumber : String
     , lineNumberCurrent : String
     , status : String
@@ -64,7 +63,6 @@ defaultTheme =
     { background = "#1e1e2e"
     , text = "#cdd6f4"
     , selection = "#45475a"
-    , cursorLine = "#24273a"
     , lineNumber = "#6c7086"
     , lineNumberCurrent = "#f9e2af"
     , status = "#313244"
@@ -205,7 +203,7 @@ buildTheme raw =
                 Nothing ->
                     ( def, warns )
         names =
-            [ "background", "text", "selection", "cursor-line", "line-number", "line-number-current", "status", "status-text", "mode-normal", "mode-insert", "mode-select", "message", "error", "picker", "picker-selected", "tree-dir", "tree-file", "border" ]
+            [ "background", "text", "selection", "line-number", "line-number-current", "status", "status-text", "mode-normal", "mode-insert", "mode-select", "message", "error", "picker", "picker-selected", "tree-dir", "tree-file", "border" ]
         unknown =
             List.filterMap
                 (\k ->
@@ -219,8 +217,7 @@ buildTheme raw =
         ( background, w1 ) = pick "background" d.background unknown
         ( text, w2 ) = pick "text" d.text w1
         ( selection, w3 ) = pick "selection" d.selection w2
-        ( cursorLine, w4 ) = pick "cursor-line" d.cursorLine w3
-        ( lineNumber, w5 ) = pick "line-number" d.lineNumber w4
+        ( lineNumber, w5 ) = pick "line-number" d.lineNumber w3
         ( lineNumberCurrent, w6 ) = pick "line-number-current" d.lineNumberCurrent w5
         ( status, w7 ) = pick "status" d.status w6
         ( statusText, w8 ) = pick "status-text" d.statusText w7
@@ -238,7 +235,6 @@ buildTheme raw =
         ( { background = background
           , text = text
           , selection = selection
-          , cursorLine = cursorLine
           , lineNumber = lineNumber
           , lineNumberCurrent = lineNumberCurrent
           , status = status

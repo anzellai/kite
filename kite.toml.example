@@ -1,0 +1,56 @@
+# kite.toml: every option, with its default.
+#
+# Kite reads, in this order: --config FILE, $KITE_CONFIG,
+# ~/.config/kite/kite.toml, $XDG_CONFIG_HOME/kite/kite.toml.
+# No file is needed: these are the defaults.
+# A bad value shows a warning at start-up and keeps the default.
+
+[theme]
+# Colours are "#rrggbb".
+background = "#1e1e2e"
+text = "#cdd6f4"
+selection = "#45475a"
+line-number = "#6c7086"
+line-number-current = "#f9e2af"
+status = "#313244"
+status-text = "#cdd6f4"
+mode-normal = "#89b4fa"
+mode-insert = "#a6e3a1"
+mode-select = "#f5c2e7"
+message = "#bac2de"
+error = "#f38ba8"
+picker = "#181825"
+picker-selected = "#45475a"
+tree-dir = "#89b4fa"
+tree-file = "#cdd6f4"
+border = "#585b70"
+
+[editor]
+tab-width = 4             # spaces for Tab, > and <
+line-numbers = "relative" # relative, absolute or off
+scrolloff = 3             # lines kept above and below the cursor
+
+[keys.normal]
+# key = built-in action name, or ":command". Keys: one character, or a name
+# (space ret esc tab bs del left right up down home end pageup pagedown),
+# C-x for Ctrl, A-x for Alt. A sequence is keys with spaces ("space u") or a
+# run of characters ("gg"). These add to or replace the defaults (docs/keys.md).
+"C-s" = ":w"
+"space u" = ":upper"
+"space t" = ":todo"
+
+[keys.insert]
+# Single keys only. "normal_mode" leaves Insert mode.
+"C-s" = ":w"
+
+[commands]
+# name = shell line, run with sh -c. See docs/commands.md for the protocol.
+upper = 'echo replace; tr a-z A-Z'
+todo = 'echo pick; rg --vimgrep TODO .'
+lines = 'echo "message $(wc -l < "$KITE_FILE") lines on disk"'
+fmt = '''
+case "$KITE_FILE" in
+  *.go) echo replace; gofmt ;;
+  *) echo "message no formatter for $KITE_FILE" ;;
+esac
+'''
