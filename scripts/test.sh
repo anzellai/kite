@@ -3,7 +3,7 @@
 #   nix develop -c ./scripts/test.sh            # or: make test
 # 1. Sky unit tests  2. build  3. end-to-end tests through `kite mcp`
 # 4. files on disk end-to-end  5. LSP end-to-end tests with real servers
-# 6. pty smoke test of the terminal UI
+# 6. pty smoke test of the terminal UI  7. open-time budget on a 200,000-line file
 # Every step has its own hard timeouts (each kite mcp call, each pty wait, a
 # watchdog on the pty run), so the run cannot hang.
 set -eu
@@ -21,4 +21,6 @@ echo "== language servers end-to-end (kite mcp + gopls, sky lsp)"
 python3 -B -I tests/e2e/test_lsp.py kite-out/kite
 echo "== terminal smoke test (pty)"
 python3 -B -I tests/tui/smoke.py kite-out/kite
+echo "== open-time budget: 200,000 lines (pty)"
+python3 -B -I tests/bench/open_budget.py kite-out/kite
 echo "== all tests passed"

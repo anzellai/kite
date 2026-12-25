@@ -111,9 +111,12 @@ type alias Snap =
     }
 
 {-| What Kite knows of a file on disk: its modification time (ms), its size
-and the SHA-256 of its bytes. The digest is "" until it is known: a file read
-without a recovery file is hashed after the first screen (`HashText`), so the
-hash is not on the path to the first paint. -}
+and the SHA-256 of its bytes. The digest is "" until it is needed: a file
+read without a recovery file is not hashed on open. When the read was lossless
+the doc keeps a `DiskCopy` and `ensureDigest` hashes it on first need (a
+write, a recovery copy, a change of time or size on disk); otherwise (mixed
+line endings, an empty file) the bytes are hashed just after the first screen
+(`HashText`). -}
 type alias Stamp =
     { mtime : Int
     , size : Int
@@ -167,11 +170,22 @@ type alias Doc =
     , crlf : Bool
     , indent : String
     , disk : Maybe Stamp
+    , diskCopy : Maybe DiskCopy
     , diskChanged : Bool
     , writable : Bool
     , recovery : Maybe Recovery
     , recoverVersion : Int
     , recoverAt : String
+    }
+
+{-| The buffer as it was read, while the stamp's digest is "": the file's
+bytes are exactly this buffer written with this line ending (the read was
+lossless), so the digest can be computed from it when it is first needed. It
+shares its chunks with the buffer, so it costs only the lines edited since. -}
+type alias DiskCopy =
+    { buffer : Buffer
+    , crlf : Bool
+    , finalNewline : Bool
     }
 
 type alias Jump =
@@ -437,6 +451,7 @@ newDoc id path buffer finalNewline isNew =
     , crlf = False
     , indent = ""
     , disk = Nothing
+    , diskCopy = Nothing
     , diskChanged = False
     , writable = True
     , recovery = Nothing
@@ -3706,9 +3721,10 @@ save pathArg quitAfter m =
 
 
 writeDoc : String -> Bool -> Model -> ( Model, List Effect )
-writeDoc pathArg quitAfter m =
+writeDoc pathArg quitAfter m0 =
     let
-        d = currentDoc m
+        d = ensureDigest (currentDoc m0)
+        m = setDoc d m0
         path =
             if pathArg == "" then
                 d.path
@@ -3795,6 +3811,7 @@ onFileSaved info result m =
                                             , savedVersion = info.version
                                             , isNew = False
                                             , disk = stamp
+                                            , diskCopy = Nothing
                                             , diskChanged = False
                                             , writable = True
                                         }
@@ -4162,12 +4179,15 @@ onFileLoaded t result m =
 
                                 Nothing ->
                                     ( Nothing, loaded.recover /= Nothing )
-                        doc =
-                            { base
-                                | disk = loaded.stamp
-                                , writable = loaded.writable
-                                , recovery = recovery
-                            }
+                        ( doc, hashEffects ) =
+                            diskReference
+                                loaded
+                                mixed
+                                { base
+                                    | disk = loaded.stamp
+                                    , writable = loaded.writable
+                                    , recovery = recovery
+                                }
                         -- A clean, empty scratch buffer gives way to the first file.
                         keep =
                             List.filter
@@ -4236,7 +4256,7 @@ onFileLoaded t result m =
                             else
                                 []
                     in
-                        ( m5, cleanup ++ attach ++ hashLater id loaded )
+                        ( m5, cleanup ++ attach ++ hashEffects )
 
                 Err e ->
                     plain
@@ -4503,7 +4523,8 @@ recoverSync old m effects =
 writeRecovery : Model -> ( Model, List Effect )
 writeRecovery m =
     let
-        due = List.filter (needsRecover m) m.docs
+        -- The header carries the digest of the file on disk.
+        due = List.map ensureDigest (List.filter (needsRecover m) m.docs)
         writes =
             List.map
                 (\d ->
@@ -4527,6 +4548,14 @@ writeRecovery m =
                               { d
                                   | recoverVersion = d.version
                                   , recoverAt = recoverFileFor m d.path
+                                  , disk =
+                                      Maybe.andThen
+                                          .disk
+                                          (List.head
+                                              (List.filter
+                                                  (\x -> x.id == d.id)
+                                                  due))
+                                  , diskCopy = Nothing
                               }
 
                           else
@@ -4625,7 +4654,7 @@ onReloaded docId result m =
 
                         Just text ->
                             let
-                                ( fresh, _ ) =
+                                ( fresh, mixed ) =
                                     docFromText d.id d.path text m
                                 d1 = snapshot d
                                 d2 =
@@ -4644,13 +4673,16 @@ onReloaded docId result m =
                                             , writable = loaded.writable
                                             , diskChanged = False
                                         }
+                                ( d3, hashEffects ) =
+                                    diskReference
+                                        loaded
+                                        mixed
+                                        { d2 | savedVersion = d2.version }
                             in
                                 ( say
                                       ("reloaded " ++ d.path ++ " (u undoes it)")
-                                      (setDoc
-                                          { d2 | savedVersion = d2.version }
-                                          m)
-                                , hashLater d.id loaded
+                                      (setDoc d3 m)
+                                , hashEffects
                                 )
 
                         Nothing ->
@@ -4671,27 +4703,71 @@ onReloaded docId result m =
             plain m
 
 
-{-| The effect that hashes a file's bytes after the first screen, when the
-read left the digest out (see `Stamp`). -}
-hashLater : Int -> Loaded -> List Effect
-hashLater docId loaded =
+{-| How a read without a digest gets one (see `Stamp`). A lossless read (not
+empty, no mixed line endings: `mixed` is the note for them) keeps the buffer as
+its `DiskCopy`; any other read hashes its bytes just after the first screen. -}
+diskReference : Loaded -> String -> Doc -> ( Doc, List Effect )
+diskReference loaded mixed d =
     case ( loaded.text, loaded.stamp ) of
 
         ( Just text, Just st ) ->
-            if st.digest == "" then
-                [ HashText
-                      { docId = docId
-                      , mtime = st.mtime
-                      , size = st.size
-                      , text = text
-                      }
-                ]
+            if st.digest /= "" then
+                ( { d | diskCopy = Nothing }, [] )
+
+            else if text /= "" && mixed == "" then
+                ( { d
+                      | diskCopy =
+                          Just
+                              { buffer = d.buffer
+                              , crlf = d.crlf
+                              , finalNewline = d.finalNewline
+                              }
+                  }
+                , []
+                )
 
             else
-                []
+                ( { d | diskCopy = Nothing }
+                , [ HashText
+                        { docId = d.id
+                        , mtime = st.mtime
+                        , size = st.size
+                        , text = text
+                        }
+                  ]
+                )
 
         _ ->
-            []
+            ( { d | diskCopy = Nothing }, [] )
+
+
+{-| Fill in the digest of the bytes on disk from the doc's `DiskCopy`, when it
+is not known yet. Costs one write-out of the buffer and a hash, once. -}
+ensureDigest : Doc -> Doc
+ensureDigest d =
+    case ( d.disk, d.diskCopy ) of
+
+        ( Just st, Just c ) ->
+            if st.digest == "" then
+                { d
+                    | disk =
+                        Just
+                            { st
+                                | digest =
+                                    Crypto.sha256
+                                        (Buffer.toTextWith
+                                            c.crlf
+                                            c.finalNewline
+                                            c.buffer)
+                            }
+                    , diskCopy = Nothing
+                }
+
+            else
+                { d | diskCopy = Nothing }
+
+        _ ->
+            d
 
 
 {-| The digest of the bytes a buffer was read from. It goes in only when the
@@ -4724,36 +4800,51 @@ onDiskStat : { docId : Int, path : String, stamp : Maybe Stamp } -> Model -> Mod
 onDiskStat st m =
     case List.filter (\d -> d.id == st.docId && d.path == st.path) m.docs of
 
-        d :: _ ->
-            case ( st.stamp, d.disk ) of
+        d0 :: _ ->
+            let
+                -- A time or size that moved needs the digest to compare.
+                d =
+                    case ( st.stamp, d0.disk ) of
 
-                ( Just now, Just was ) ->
-                    if now.digest == was.digest then
-                        if now == was then
-                            m
+                        ( Just now, Just was ) ->
+                            if now /= was then
+                                ensureDigest d0
+
+                            else
+                                d0
+
+                        _ ->
+                            d0
+            in
+                case ( st.stamp, d.disk ) of
+
+                    ( Just now, Just was ) ->
+                        if now.digest == was.digest then
+                            if now == was then
+                                m
+
+                            else
+                                setDoc { d | disk = Just now } m
 
                         else
-                            setDoc { d | disk = Just now } m
+                            fail
+                                (d.path
+                                    ++ " changed on disk: :reload reads it, :w! overwrites it")
+                                (setDoc { d | diskChanged = True } m)
 
-                    else
+                    ( Nothing, Just _ ) ->
                         fail
-                            (d.path
-                                ++ " changed on disk: :reload reads it, :w! overwrites it")
-                            (setDoc { d | diskChanged = True } m)
+                            (d.path ++ " was deleted on disk: :w writes it again")
+                            (setDoc
+                                { d
+                                    | diskChanged = True
+                                    , disk = Nothing
+                                    , isNew = True
+                                }
+                                m)
 
-                ( Nothing, Just _ ) ->
-                    fail
-                        (d.path ++ " was deleted on disk: :w writes it again")
-                        (setDoc
-                            { d
-                                | diskChanged = True
-                                , disk = Nothing
-                                , isNew = True
-                            }
-                            m)
-
-                _ ->
-                    m
+                    _ ->
+                        m
 
         [] ->
             m

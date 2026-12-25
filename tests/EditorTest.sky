@@ -3,6 +3,7 @@ module EditorTest exposing (tests)
 {-| The pure core, driven with key messages and no IO. -}
 
 import Sky.Core.Prelude exposing (..)
+import Sky.Core.Crypto as Crypto
 import Sky.Core.List as List
 import Sky.Core.Maybe as Maybe
 import Sky.Core.String as String
@@ -10,7 +11,7 @@ import Sky.Core.Tuple as Tuple
 import Sky.Test as Test exposing (Test)
 import Kite.Buffer as Buffer
 import Kite.Config as Config
-import Kite.Editor as E exposing (Effect(..), Mode(..), Msg(..))
+import Kite.Editor as E exposing (Effect(..), Expect(..), Mode(..), Msg(..))
 import Kite.Keymap as Keymap
 import Kite.Render as Render
 import Kite.Width as Width
@@ -1031,19 +1032,104 @@ hashes effs =
         effs
 
 
+expects : List Effect -> List E.Expect
+expects effs =
+    List.filterMap
+        (\e ->
+            case e of
+
+                WriteFile w ->
+                    Just w.expect
+
+                _ ->
+                    Nothing)
+        effs
+
+
+mixedText : String
+mixedText =
+    "a\r\nb\nc\r\n"
+
+
 digestTests : List Test
 digestTests =
     [ Test.test
-          "a read without a digest asks for the hash of the bytes it read"
+          "a lossless read is not hashed on open"
           (\_ ->
               let
                   ( m, effs ) = loadedNoDigest "a\nb\n"
               in
                   Test.equal
+                      ( [], Just "" )
+                      ( hashes effs, Maybe.map .digest (diskOf m) ))
+    , Test.test
+          ":w checks the digest of the bytes read, computed from the buffer as read"
+          (\_ ->
+              let
+                  ( m, _ ) = loadedNoDigest "a\r\nb\r\n"
+                  ( _, effs ) = press "iz<esc>:w<ret>" m
+              in
+                  Test.equal
+                      [ ExpectStamp
+                            { mtime = 100
+                            , size = 6
+                            , digest = Crypto.sha256 "a\r\nb\r\n"
+                            }
+                      ]
+                      (expects effs))
+    , Test.test
+          "a change of time or size on disk compares against the digest of the read"
+          (\_ ->
+              let
+                  ( m, _ ) = loadedNoDigest "a\nb\n"
+                  id = (E.currentDoc m).id
+                  same =
+                      Tuple.first
+                          (E.update
+                              (DiskStats
+                                  [ { docId = id
+                                    , path = "d.txt"
+                                    , stamp =
+                                        Just
+                                            { mtime = 200
+                                            , size = 4
+                                            , digest = Crypto.sha256 "a\nb\n"
+                                            }
+                                    }
+                                  ])
+                              m)
+                  other =
+                      Tuple.first
+                          (E.update
+                              (DiskStats
+                                  [ { docId = id
+                                    , path = "d.txt"
+                                    , stamp =
+                                        Just
+                                            { mtime = 200
+                                            , size = 4
+                                            , digest = Crypto.sha256 "a\nc\n"
+                                            }
+                                    }
+                                  ])
+                              m)
+              in
+                  Test.equal
+                      ( False, True )
+                      ( (E.currentDoc same).diskChanged
+                      , (E.currentDoc other).diskChanged
+                      ))
+    , Test.test
+          "a read with mixed line endings asks for the hash of the bytes it read"
+          (\_ ->
+              let
+                  ( m, effs ) = loadedNoDigest mixedText
+              in
+                  Test.equal
                       [ { docId = (E.currentDoc m).id
                         , mtime = 100
-                        , size = 4
-                        , text = "a\nb\n"
+                        , size = 8
+                        , text = mixedText
                         }
                       ]
                       (hashes effs))
@@ -1051,39 +1137,39 @@ digestTests =
           "the hash goes into the stamp of that read"
           (\_ ->
               let
-                  ( m, _ ) = loadedNoDigest "a\nb\n"
+                  ( m, _ ) = loadedNoDigest mixedText
                   id = (E.currentDoc m).id
                   ( m2, _ ) =
                       E.update
                           (DiskHashed
                               { docId = id
                               , mtime = 100
-                              , size = 4
+                              , size = 8
                               , digest = "abc"
                               })
                           m
               in
                   Test.equal
-                      (Just { mtime = 100, size = 4, digest = "abc" })
+                      (Just { mtime = 100, size = 8, digest = "abc" })
                       (diskOf m2))
     , Test.test
           "a hash of an older read does not replace a newer stamp"
           (\_ ->
               let
-                  ( m, _ ) = loadedNoDigest "a\nb\n"
+                  ( m, _ ) = loadedNoDigest mixedText
                   id = (E.currentDoc m).id
                   ( m2, _ ) =
                       E.update
                           (DiskHashed
                               { docId = id
                               , mtime = 99
-                              , size = 4
+                              , size = 8
                               , digest = "old"
                               })
                           m
               in
                   Test.equal
-                      (Just { mtime = 100, size = 4, digest = "" })
+                      (Just { mtime = 100, size = 8, digest = "" })
                       (diskOf m2))
     , Test.test
           "a read that has its digest asks for no hash"
@@ -1094,9 +1180,9 @@ digestTests =
                           (FileLoaded
                               { path = "d.txt", line = 0, col = 0 }
                               (Ok
-                                  { text = Just "x\n"
+                                  { text = Just mixedText
                                   , stamp =
-                                      Just { mtime = 1, size = 2, digest = "d" }
+                                      Just { mtime = 1, size = 8, digest = "d" }
                                   , writable = True
                                   , recover = Nothing
                                   }))
@@ -1107,7 +1193,7 @@ digestTests =
           "mixed line endings still give one note, from the one decode"
           (\_ ->
               let
-                  ( m, _ ) = loadedNoDigest "a\r\nb\nc\r\n"
+                  ( m, _ ) = loadedNoDigest mixedText
               in
                   Test.equal
                       ( True, True )

@@ -85,9 +85,11 @@ byte for byte.
 ## Changes on disk
 
 Kite keeps the modification time, size and SHA-256 of a file as it read or
-last wrote it. The SHA-256 of a read is computed just after the first screen
-is drawn, so it does not slow the open; in the few milliseconds before it is
-known, the time and size alone decide whether the file changed.
+last wrote it. Opening a file does not hash it: the buffer as read is kept
+(it shares its memory with the buffer), and the SHA-256 is computed from it
+the first time it is needed (a write, a recovery copy, a change of time or
+size on disk). A file with mixed line endings is hashed just after the first
+screen instead, because its buffer does not give its bytes back.
 
 - Every 2 seconds (and before each `kite mcp` call) Kite reads the time and
   size of each open file. When they changed and the bytes did too, the status
