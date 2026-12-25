@@ -7,6 +7,7 @@ Usage: python3 -I tests/e2e/test_indent.py <kite-binary> [test names...]
 Every case starts a fresh `kite mcp` in a fresh directory.
 """
 import os
+import re
 import sys
 import time
 import traceback
@@ -129,6 +130,83 @@ def comments_quotes_and_lists_go_on():
         ("a.md", "1. a\n", "A<ret><tab>b<esc>", "1. a\n    2. b\n"),
         ("a.md", "- a\n    - b\n", "jA<S-tab>c<esc>", "- a\n- bc\n"),
         ("a.md", "- a\n", "A<ret>b<tab>c<esc>", "- a\n- b    c\n"),
+    ])
+
+
+def lt(cases):
+    """Type a literal `<` as the key <lt> (a bare `<` starts a key name)."""
+    keys = re.compile(r"<(ret|esc|lt|tab|S-tab)>")
+    out = []
+    for name, content, k, want in cases:
+        parts = keys.split(k)
+        # split keeps the captured names at odd places.
+        text = "".join(p.replace("<", "<lt>") if i % 2 == 0 else f"<{p}>"
+                       for i, p in enumerate(parts))
+        out.append((name, content, text, want))
+    return out
+
+
+@test
+def html_and_xml_tags_indent_and_closing_tags_dedent():
+    run_files(lt([
+        ("a.html", "", "i<div><ret>x<esc>", "<div>\n  x\n"),
+        ("a.html", "", "i<div><ret>x<ret></div><esc>", "<div>\n  x\n</div>\n"),
+        ("a.html", "", "i<ul><ret><li>a</li><ret><li>b</li><ret></ul><ret>z<esc>",
+         "<ul>\n  <li>a</li>\n  <li>b</li>\n</ul>\nz\n"),
+        ("a.html", "", 'i<div class="a"><ret><p><ret>t<ret></p><ret></div><esc>',
+         '<div class="a">\n  <p>\n    t\n  </p>\n</div>\n'),
+        # Void and self-closing tags, comments and the doctype open nothing.
+        ("a.html", "", "i<br><ret><img src=x /><ret><!-- c --><ret><!DOCTYPE html><ret>x<esc>",
+         "<br>\n<img src=x />\n<!-- c -->\n<!DOCTYPE html>\nx\n"),
+        # Enter between an open tag and its closing tag puts the closer on its
+        # own line.
+        ("a.html", "<div></div>\n", "5li<ret>x<esc>", "<div>\n  x\n</div>\n"),
+        ("a.xml", "", "i<a><ret><b><ret>1<ret></b><ret></a><esc>",
+         "<a>\n  <b>\n    1\n  </b>\n</a>\n"),
+        # = re-indents a whole document.
+        ("a.html", "<div>\n<p>\nt\n</p>\n</div>\n", "gg=G",
+         "<div>\n  <p>\n    t\n  </p>\n</div>\n"),
+    ]))
+
+
+@test
+def css_and_html_default_to_two_spaces_and_c_to_four():
+    run_files(lt([
+        ("a.css", "", "ia {<ret>color: red;<esc>", "a {\n  color: red;\n}\n"),
+        ("a.scss", "", "ia {<ret>b {<ret>c: d;<esc>", "a {\n  b {\n    c: d;\n  }\n}\n"),
+        ("a.html", "", "i<p><ret>x<esc>", "<p>\n  x\n"),
+        ("a.c", "", "iint f() {<ret>return 0;<esc>", "int f() {\n    return 0;\n}\n"),
+    ]))
+
+
+@test
+def sky_elm_and_haskell_indent_rules():
+    run_files([
+        # A definition: Enter after `=` indents the body.
+        ("a.sky", "", "if x =<ret>x + 1<esc>", "f x =\n    x + 1\n"),
+        ("a.elm", "", "if x =<ret>x + 1<esc>", "f x =\n    x + 1\n"),
+        ("a.hs", "", "if x =<ret>x + 1<esc>", "f x =\n    x + 1\n"),
+        # let ... in: the bindings go one level in, `in` goes back to the let.
+        ("a.sky", "", "if x =<ret>let<ret>y = x<ret>in<ret>y<esc>",
+         "f x =\n    let\n        y = x\n    in\n        y\n"),
+        ("a.sky", "", "if x =<ret>let<ret>y =<ret>x<ret>in<esc>",
+         "f x =\n    let\n        y =\n            x\n    in\n"),
+        # Elm: elm-format puts the body at the `in`.
+        ("a.elm", "", "if x =<ret>let<ret>y = x<ret>in<ret>y<esc>",
+         "f x =\n    let\n        y = x\n    in\n    y\n"),
+        ("a.hs", "", "if x =<ret>let<ret>y = x<ret>in<ret>y<esc>",
+         "f x =\n    let\n        y = x\n    in\n        y\n"),
+        # case ... of, and a branch's `->`.
+        ("a.sky", "", "icase m of<ret>Just x -><ret>x<esc>", "case m of\n    Just x ->\n        x\n"),
+        ("a.elm", "", "icase m of<ret>Nothing -><ret>0<esc>", "case m of\n    Nothing ->\n        0\n"),
+        ("a.hs", "", "icase m of<ret>Nothing -><ret>0<esc>", "case m of\n    Nothing ->\n        0\n"),
+        # if / then / else.
+        ("a.sky", "", "iif a then<ret>1<ret>else<ret>2<esc>", "if a then\n    1\nelse\n    2\n"),
+        # A comparison at the end of a line is not a definition.
+        ("a.sky", "", "ia ==<ret>b<esc>", "a ==\nb\n"),
+        # = re-indents a let block and leaves top-level definitions alone.
+        ("a.sky", "f x =\nlet\ny = x\nin\ny\n\ng = 1\n", "gg=G",
+         "f x =\n    let\n        y = x\n    in\n        y\n\ng = 1\n"),
     ])
 
 

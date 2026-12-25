@@ -48,7 +48,8 @@ On open, Kite looks at the first 1000 lines. When most indented lines start
 with a tab, the buffer indents with tabs; else with the smallest run of
 leading spaces (2 to 8). A file with no indented line uses a tab for Go
 (`.go`) and Makefiles (`Makefile`, `makefile`, `GNUmakefile`, `.mk`), 2
-spaces for YAML, Ruby, JavaScript, TypeScript, JSON, Nix and Lua, 4 spaces for
+spaces for YAML, Ruby, JavaScript, TypeScript, JSON, Nix, Lua, CSS (SCSS, Less)
+and HTML (XML, SVG, Vue), 4 spaces for
 Python and Rust (each language's usual indent, as Helix and Neovim and the
 languages' formatters use), and `tab-width` spaces for the rest. The MCP state has `indent` (`"tab"` or
 `"4 spaces"`).

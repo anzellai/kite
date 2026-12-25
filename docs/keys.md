@@ -283,7 +283,12 @@ Indent rules (Enter, `o`, `O`, Esc), by the file's language:
   pattern (`a)`, `*)`) in shell, `then` `do` `else` `repeat` and
   `function (…)` in Lua, `do` (`do |x|`) and a line that starts with `def`
   `class` `module` `if` `unless` `while` `case` `begin` `else` `elsif`
-  `when` in Ruby. After a YAML list item `- key: x` the next line lines up
+  `when` in Ruby, an open tag not closed on the line in HTML and XML
+  (`<div>`, `<p class="a">`; not `<br>`, `<img />`, a comment or the
+  doctype), and in Sky, Elm and Haskell a line that ends in `=` (`f x =`;
+  not `==` `/=` `<=` `>=`), `->` (a `case` branch), `let`, `of`, `then`,
+  `else`, `where`, `do`, or `in` (not in Elm, where elm-format puts the body
+  at the `in`). After a YAML list item `- key: x` the next line lines up
   under `key`. In C-like languages (Go, Rust, C, JavaScript, TypeScript,
   Java, …) a line that ends in `,` with a bracket still open (`foo(a,`) goes
   on one level deeper (gofmt); in JavaScript, TypeScript, C and Java a
@@ -295,7 +300,10 @@ Indent rules (Enter, `o`, `O`, Esc), by the file's language:
   it, when you leave it with Enter or Esc: `fi` `done` `esac` `else` `elif`
   in shell, `end` `else` `elseif` `until` in Lua, `end` `else` `elsif` `when`
   `rescue` `ensure` in Ruby (nested blocks are counted; `esac` goes past the
-  `case` patterns). In Python, `else:` `elif …:` `except …:` `finally:` go
+  `case` patterns), a closing tag (`</div>`) in HTML and XML, and in Sky,
+  Elm and Haskell `in` to its `let` and `else` (also `else if … then`) to its
+  `if … then`. Enter between an open tag and its closing tag
+  (`<div>|</div>`) puts the closing tag on its own line. In Python, `else:` `elif …:` `except …:` `finally:` go
   back as you type the `:`, and in Go `case …:` and `default:` go to the
   level of their `switch` (gofmt).
 - A line comment (`//`, `#`, `--`, `;`, by the language) goes on to the new
@@ -314,7 +322,8 @@ Indent rules (Enter, `o`, `O`, Esc), by the file's language:
   alone, with tabs and with spaces.
 - With no indented line in the file to learn from, the indent is the
   language's usual one: 2 spaces for YAML, Ruby, JavaScript, TypeScript,
-  JSON, Nix and Lua, 4 for Python and Rust, a tab for Go and Makefiles, else
+  JSON, Nix, Lua, CSS (also SCSS, Less) and HTML (also XML, SVG, Vue), 4
+  for Python and Rust, a tab for Go and Makefiles, else
   `tab-width` spaces ([files.md](files.md#indent-style)).
 
 An Esc and the next key in one read of the terminal (`<Esc>:w<Enter>` typed

@@ -7459,8 +7459,11 @@ insertReturn m0 =
                 ""
         deeper = Indent.nextIndentWith lang unit indent prevLine first
         closes =
-            List.member lastChar [ "{", "[", "(" ]
-                && String.startsWith (Pairs.closerOf lastChar) rest
+            (List.member lastChar [ "{", "[", "(" ]
+                && String.startsWith (Pairs.closerOf lastChar) rest)
+                -- `<div>|</div>`: the closing tag goes on its own line.
+                || (lang == "html" && String.startsWith "</" rest
+                       && Indent.opens lang first)
         auto =
             case m.autoClose of
 
@@ -10686,6 +10689,14 @@ detectIndent path tabWidth buf =
                     , "jsonc"
                     , "nix"
                     , "lua"
+                    , "css"
+                    , "scss"
+                    , "less"
+                    , "html"
+                    , "htm"
+                    , "xml"
+                    , "svg"
+                    , "vue"
                     ] then
                     "  "
 
