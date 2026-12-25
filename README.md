@@ -252,7 +252,9 @@ That deletes the first line of `notes.txt` and writes the file.
    history (kept across restarts, mode 0600, bounded) and Tab completion,
    Vim operators (`dd` `yy` `cc`, `dw` `d$` `dj` `ciw` `cw`, counts, `.`),
    soft wrap, auto-pairs, block select (`C-v`), large counts on `l` `h` `w`,
-   and Alt-`:` from Insert mode.
+   and Alt-`:` from Insert mode. `tests/e2e/test_highlight.py` and
+   `tests/HighlightTest.sky`: the built-in colouring (blocks over lines,
+   keywords, Markdown).
 7. `tests/tui/smoke.py`: the real terminal UI in a pty (start, type, save,
    cursor shapes, resize, Ctrl-C as a kitty-protocol key and as the raw
    byte with the recovery file, SIGHUP and SIGTERM then `:recover`, no
@@ -264,6 +266,9 @@ That deletes the first line of `notes.txt` and writes the file.
    `:w` Enter in one write.
 8. `tests/bench/open_budget.py` and `tests/bench/long_line_budget.py`: the
    time to open 200,000 lines, and keys, `:w` and memory on one 10 MB line.
+   `tests/bench/scroll_budget.py`: scrolling a 200,000-line `.c` file with
+   the built-in colouring. `tests/bench/mcp_budget.py`: each `kite mcp` call
+   on a 1,000,000-line file stays under 100 ms.
 8. `tests/bench/mcp_budget.py`: each `kite mcp` call (`xd`, an insert, `j`,
    `state`, `screen`, `G`, `u`, `%`) on a file of 1,000,000 lines, within
    100 ms, and the recovery copy written while the session waits.
