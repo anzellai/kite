@@ -4129,8 +4129,6 @@ linewiseOperatorBase o _ a0 b0 m =
         lastLine = Buffer.lineCount buf - 1
         a = max 0 (min lastLine a0)
         b = max a (min lastLine b0)
-        lines = Buffer.slice a (b + 1) buf
-        text = String.concat (List.map (\t -> t ++ "\n") lines)
         m1 =
             setDoc
                 { d | sel = S.range (pos a 0) (pos b (S.lineLen b buf)) }
@@ -4178,7 +4176,12 @@ linewiseOperatorBase o _ a0 b0 m =
 
         else if o.op == "change" then
             let
-                indent = leadingWs (Maybe.withDefault "" (List.head lines))
+                -- Only `c` reads the lines here (its register); the other
+                -- operators copy nothing they do not need.
+                text =
+                    String.concat
+                        (List.map (\t -> t ++ "\n") (Buffer.slice a (b + 1) buf))
+                indent = leadingWs (Buffer.get a buf)
                 run x =
                     plain
                         (startInsert
@@ -6615,7 +6618,10 @@ reindentLines m =
                         Nothing ->
                             line
             in
-                ( placed :: acc, List.take 400 (placed :: above) )
+                -- The walks of the indent rules stop after
+                -- `Indent.walkLimit` lines, so `above` need not be cut (cutting
+                -- it on every line cost 400 steps a line).
+                ( placed :: acc, placed :: above )
         ( newRev, _ ) =
             List.foldl step ( [], above0 ) (Buffer.slice a (b + 1) d.buffer)
         buf2 = Buffer.replaceLines a (b + 1) (List.reverse newRev) d.buffer

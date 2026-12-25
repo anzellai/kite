@@ -10,7 +10,8 @@
 # 10. kite mcp call budget on a 1,000,000-line file
 # 11. scan budget: every line-scanning key on a 5,000,000-character word, a
 #     10 MB line and a 1,000,000-line paragraph (constant stack, bounded time)
-# 12. join budget: J over 500,000 lines, and the MCP type tool and call limit
+# 12. join budget: J over 500,000 lines, the range operators (= > gU) over
+#     1,000,000 lines, and the MCP type tool and call limit
 # 13. the terminal UI with pylsp on a large Python file: the edit reaches the
 #     server and the editor is then idle
 # Every step has its own hard timeouts (each kite mcp call, each pty wait, a
@@ -58,6 +59,8 @@ echo "== scan budget: a 5,000,000-character word, a 10 MB line, 1,000,000 lines 
 python3 -B -I tests/bench/long_scan_budget.py kite-out/kite
 echo "== join budget: J over 500,000 lines (kite mcp)"
 python3 -B -I tests/bench/join_budget.py kite-out/kite
+echo "== range operator budget: gg=G, gg>G, gggUG over 1,000,000 lines (kite mcp)"
+python3 -B -I tests/bench/range_op_budget.py kite-out/kite
 echo "== type and call budget: 40,000 lines and 1 MB through type, the call limit (kite mcp)"
 python3 -B -I tests/bench/type_budget.py kite-out/kite
 echo "== terminal UI idle after edits to a large Python file with pylsp (pty)"

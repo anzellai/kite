@@ -62,13 +62,15 @@ opens lang left =
         t = String.trimEnd left
         tt = String.trim t
         lastChar = String.right 1 t
-        lw = lastWord t
-        fw = firstWord t
+        -- Only the shell, Lua and Ruby rules read the words (splitting the
+        -- line is the costly part of this test, and `=` runs it per line).
+        lw _ = lastWord t
+        fw _ = firstWord t
     in
         if tt == "" then
             False
 
-        else if List.member lastChar [ "{", "[", "(" ] then
+        else if lastChar == "{" || lastChar == "[" || lastChar == "(" then
             True
 
         else if lang == "python" then
@@ -95,14 +97,14 @@ opens lang left =
 
         else if lang == "bash" then
             not (String.startsWith "#" tt)
-                && (List.member lw [ "then", "do", "else" ]
-                       || (fw == "case" && lw == "in")
+                && (List.member (lw ()) [ "then", "do", "else" ]
+                       || (fw () == "case" && lw () == "in")
                        -- A `case` pattern: `a)`, `*)`, `start|stop)`.
                        || (lastChar == ")" && not (String.contains "(" tt)))
 
         else if lang == "lua" then
             not (String.startsWith "--" tt)
-                && (List.member lw [ "then", "do", "else", "repeat" ]
+                && (List.member (lw ()) [ "then", "do", "else", "repeat" ]
                        || (List.member
                               "function"
                               (String.words (String.replace "(" " ( " t))
@@ -111,9 +113,9 @@ opens lang left =
 
         else if lang == "ruby" then
             not (String.startsWith "#" tt)
-                && (lw == "do"
+                && (lw () == "do"
                        || (lastChar == "|" && List.member "do" (String.words t))
-                       || (List.member fw rubyOpeners && lw /= "end"))
+                       || (List.member (fw ()) rubyOpeners && lw () /= "end"))
 
         else
             False
@@ -192,29 +194,72 @@ pyCode t =
 {-| Languages with C-style blocks and comments. -}
 cLike : String -> Bool
 cLike lang =
-    List.member
-        lang
-        [ "go"
-        , "rust"
-        , "c"
-        , "cpp"
-        , "javascript"
-        , "typescript"
-        , "tsx"
-        , "jsx"
-        , "javascriptreact"
-        , "typescriptreact"
-        , "java"
-        , "kotlin"
-        , "swift"
-        , "zig"
-        , "dart"
-        , "scala"
-        , "csharp"
-        , "json"
-        , "jsonc"
-        , "css"
-        ]
+    -- A `case` on the name, not `List.member` on a list: `=` asks this for
+    -- every line.
+    case lang of
+
+        "go" ->
+            True
+
+        "rust" ->
+            True
+
+        "c" ->
+            True
+
+        "cpp" ->
+            True
+
+        "javascript" ->
+            True
+
+        "typescript" ->
+            True
+
+        "tsx" ->
+            True
+
+        "jsx" ->
+            True
+
+        "javascriptreact" ->
+            True
+
+        "typescriptreact" ->
+            True
+
+        "java" ->
+            True
+
+        "kotlin" ->
+            True
+
+        "swift" ->
+            True
+
+        "zig" ->
+            True
+
+        "dart" ->
+            True
+
+        "scala" ->
+            True
+
+        "csharp" ->
+            True
+
+        "json" ->
+            True
+
+        "jsonc" ->
+            True
+
+        "css" ->
+            True
+
+        _ ->
+            False
 
 
 {-| `if (x)`, `for (…)`, `while (…)`, `else` with no brace: the next line
@@ -228,8 +273,10 @@ bracelessControl lang left =
             String.startsWith (w ++ " ") tt || String.startsWith (w ++ "(") tt
     in
         cLike lang && lang /= "go" && lang /= "rust"
-            && ((List.any starts [ "if", "for", "while", "else if", "} else if" ]
-                   && String.endsWith ")" tt)
+            && ((String.endsWith ")" tt
+                   && List.any
+                          starts
+                          [ "if", "for", "while", "else if", "} else if" ])
                    || tt == "else"
                    || tt == "} else")
 
@@ -274,13 +321,14 @@ nextIndentWith : String -> String -> String -> String -> String -> String
 nextIndentWith lang unit indent prev left =
     let
         tt = String.trim left
-        fw = firstWord tt
     in
         if opens lang left then
             nextIndent lang unit indent left
 
         else if lang == "python"
-            && List.member fw [ "return", "pass", "break", "continue", "raise" ] then
+            && List.member
+                   (firstWord tt)
+                   [ "return", "pass", "break", "continue", "raise" ] then
             dropUnit unit indent
 
         else if lang == "bash" && String.endsWith ";;" tt then
@@ -321,7 +369,7 @@ goCaseTarget : String -> List String -> Maybe String
 goCaseTarget current above =
     let
         cur = String.length (leadingWs current)
-        walk lines =
+        walk k lines =
             case lines of
 
                 [] ->
@@ -332,8 +380,11 @@ goCaseTarget current above =
                         ind = leadingWs l
                         tt = String.trim l
                     in
-                        if tt == "" || String.length ind >= cur then
-                            walk rest
+                        if k <= 0 then
+                            Nothing
+
+                        else if tt == "" || String.length ind >= cur then
+                            walk (k - 1) rest
 
                         else if isGoCaseLine l || String.startsWith "switch" tt
                             || String.startsWith "select" tt then
@@ -342,7 +393,7 @@ goCaseTarget current above =
                         else
                             Nothing
     in
-        walk above
+        walk walkLimit above
 
 
 {-| The indent `==` gives line `line`, from the lines above it (nearest
@@ -354,18 +405,68 @@ reindentLine : String -> String -> String -> List String -> Maybe String
 reindentLine lang unit line above =
     let
         tt = String.trim line
+    in
+        if tt == "" || List.member lang [ "", "markdown", "yaml" ] then
+            Nothing
+
+        else
+            case nonBlank2 walkLimit above of
+
+                Just ( prev, prev2 ) ->
+                    reindentAfter lang unit line tt prev prev2 above
+
+                Nothing ->
+                    Nothing
+
+
+{-| How many lines above a line the indent rules look at. The lists of lines
+above may be longer (`=` over a range keeps every placed line), so each walk
+stops here: one line costs at most this much, whatever the file's length. -}
+walkLimit : Int
+walkLimit =
+    400
+
+
+{-| The nearest two non-blank lines among the first `n` lines (the second is
+"" when there is one). -}
+nonBlank2 : Int -> List String -> Maybe ( String, String )
+nonBlank2 n lines =
+    let
+        go k found ls =
+            if k <= 0 then
+                finish found
+
+            else
+                case ls of
+
+                    [] ->
+                        finish found
+
+                    l :: rest ->
+                        if String.trim l == "" then
+                            go (k - 1) found rest
+
+                        else
+                            case found of
+
+                                Just p ->
+                                    Just ( p, l )
+
+                                Nothing ->
+                                    go (k - 1) (Just l) rest
+        finish found = Maybe.map (\p -> ( p, "" )) found
+    in
+        go n Nothing lines
+
+
+reindentAfter : String -> String -> String -> String -> String -> String -> List String -> Maybe String
+reindentAfter lang unit line tt prev prev2 above =
+    let
         cur = leadingWs line
-        prevs = List.filter (\l -> String.trim l /= "") above
-        prev = Maybe.withDefault "" (List.head prevs)
-        prev2 = Maybe.withDefault "" (List.head (List.drop 1 prevs))
         after = nextIndentWith lang unit (leadingWs prev) prev2 prev
         closer = List.member (String.left 1 tt) [ "}", "]", ")" ]
     in
-        if tt == "" || List.isEmpty prevs
-            || List.member lang [ "", "markdown", "yaml" ] then
-            Nothing
-
-        else if lang == "python" then
+        if lang == "python" then
             if opens lang prev
                 && String.length cur <= String.length (leadingWs prev) then
                 Just after
@@ -579,6 +680,15 @@ back to its block's indent: `fi` `done` `esac` `else` `elif …` `}` in shell,
 `rescue` `ensure` in Ruby. -}
 isCloserLine : String -> String -> Bool
 isCloserLine lang line =
+    if lang == "bash" || lang == "lua" || lang == "ruby" then
+        isCloserWordLine lang line
+
+    else
+        False
+
+
+isCloserWordLine : String -> String -> Bool
+isCloserWordLine lang line =
     let
         t = String.trim line
         fw = firstWord t
@@ -660,40 +770,43 @@ dedentTarget : String -> String -> List String -> Maybe String
 dedentTarget lang current above =
     let
         cur = String.length (leadingWs current)
-        walk depth lines =
+        walk k depth lines =
             case lines of
 
                 [] ->
                     Nothing
 
                 l :: rest ->
-                    if String.trim l == "" then
-                        walk depth rest
+                    if k <= 0 then
+                        Nothing
+
+                    else if String.trim l == "" then
+                        walk (k - 1) depth rest
 
                     else if isMiddleLine lang l then
                         if depth == 0 then
                             Just (leadingWs l)
 
                         else
-                            walk depth rest
+                            walk (k - 1) depth rest
 
                     else if isCloserLine lang l then
-                        walk (depth + 1) rest
+                        walk (k - 1) (depth + 1) rest
 
                     else if lang == "bash" && isBashPattern l then
                         -- A `case` pattern (`a)`) is inside the `case`, not a
                         -- block of its own: `esac` goes past it.
-                        walk depth rest
+                        walk (k - 1) depth rest
 
                     else if opens lang l then
                         if depth == 0 then
                             Just (leadingWs l)
 
                         else
-                            walk (depth - 1) rest
+                            walk (k - 1) (depth - 1) rest
 
                     else
-                        walk depth rest
+                        walk (k - 1) depth rest
         -- Python: the nearest line above, at the line's indent or less, that
         -- starts the block this part belongs to (`else:` to an `if`, `for`,
         -- `while`, `try` or `except`), so `return 1` then Enter (already one
@@ -716,7 +829,7 @@ dedentTarget lang current above =
         -- `low` is the least indent of the lines walked past: an owner must be
         -- less indented than all of them (a line at its indent after it ended
         -- its block).
-        byIndent low lines =
+        byIndent k low lines =
             case lines of
 
                 [] ->
@@ -728,8 +841,11 @@ dedentTarget lang current above =
                         fw =
                             firstWord (String.replace ":" " : " (String.trim l))
                     in
-                        if String.trim l == "" then
-                            byIndent low rest
+                        if k <= 0 then
+                            Nothing
+
+                        else if String.trim l == "" then
+                            byIndent (k - 1) low rest
 
                         else if ind <= cur && ind < low && List.member fw owners
                             && String.endsWith ":" (String.trimEnd (pyCode l)) then
@@ -739,13 +855,13 @@ dedentTarget lang current above =
                             Nothing
 
                         else
-                            byIndent (min low ind) rest
+                            byIndent (k - 1) (min low ind) rest
     in
         if lang == "python" then
-            byIndent 1000000 above
+            byIndent walkLimit 1000000 above
 
         else
-            walk 0 above
+            walk walkLimit 0 above
 
 
 {-| Backspace in indentation made of spaces (only spaces before the cursor):

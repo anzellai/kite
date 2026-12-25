@@ -830,20 +830,69 @@ colAtDisplayText tabWidth line x =
 slice : Int -> Int -> Buffer -> List String
 slice a b buf =
     let
+        (Buffer bb) = buf
         lo = max 0 a
-        hi = min (lineCount buf) b
+        hi = min bb.count b
     in
-        sliceGo buf lo (hi - 1) []
+        if hi <= lo then
+            []
+
+        else
+            let
+                ( cLo, oLo ) = locate lo buf
+                ( cHi, oHi ) = locate (hi - 1) buf
+            in
+                sliceGo bb cLo oLo cHi oHi cHi []
 
 
-{-| Lines `lo` to `i`, built from the end (constant stack). -}
-sliceGo : Buffer -> Int -> Int -> List String -> List String
-sliceGo buf lo i acc =
-    if i < lo then
+{-| The chunks `cLo` to `c` of a slice, built from the last chunk back
+(constant stack): one search for each end, then a walk along the chunks, so a
+slice of n lines costs n, not n searches. -}
+sliceGo :
+    { chunks : Array (Array String)
+    , starts : Array Int
+    , count : Int
+    , ropes : Dict Int Rope
+    , nextRope : Int
+    , stamp : Int
+    , sig : Int
+    , log : List Change
+    }
+    -> Int
+    -> Int
+    -> Int
+    -> Int
+    -> Int
+    -> List String
+    -> List String
+sliceGo bb cLo oLo cHi oHi c acc =
+    if c < cLo then
         acc
 
     else
-        sliceGo buf lo (i - 1) (get i buf :: acc)
+        let
+            chunk = Maybe.withDefault Array.empty (Array.get c bb.chunks)
+            from =
+                if c == cLo then
+                    oLo
+
+                else
+                    0
+            to =
+                if c == cHi then
+                    oHi + 1
+
+                else
+                    Array.length chunk
+            part = Array.slice from to chunk
+            acc2 =
+                if Dict.isEmpty bb.ropes then
+                    Array.toList part ++ acc
+
+                else
+                    List.map (materialise bb.ropes) (Array.toList part) ++ acc
+        in
+            sliceGo bb cLo oLo cHi oHi (c - 1) acc2
 
 
 {-| Lines `a` up to (not including) `b`, each Nothing when it is a long line
