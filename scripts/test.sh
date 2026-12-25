@@ -20,7 +20,7 @@ set -eu
 export PYTHONDONTWRITEBYTECODE=1
 cd "$(dirname "$0")/.."
 echo "== sky unit tests"
-sky test tests/BufferTest.sky tests/ConfigTest.sky tests/MotionTest.sky tests/EditorTest.sky tests/LspTest.sky tests/EndOfFileTest.sky tests/HighlightTest.sky tests/RulesTest.sky
+sky test tests/BufferTest.sky tests/ConfigTest.sky tests/MotionTest.sky tests/EditorTest.sky tests/LspTest.sky tests/EndOfFileTest.sky tests/HighlightTest.sky tests/RulesTest.sky tests/UpgradeTest.sky
 echo "== build"
 ./scripts/build.sh
 echo "== end-to-end (kite mcp)"
@@ -39,6 +39,8 @@ echo "== Vim keys: dd / yy after a selection keep the register and count, case o
 python3 -B -I tests/e2e/test_vim.py kite-out/kite
 echo "== typing code: nested closers, blank lines, indent rules, continuation (kite mcp)"
 python3 -B -I tests/e2e/test_indent.py kite-out/kite
+echo "== kite upgrade against a local fake release (no network)"
+python3 -B -I tests/e2e/test_upgrade.py kite-out/kite
 echo "== language servers end-to-end (kite mcp + gopls, sky lsp, pylsp)"
 python3 -B -I tests/e2e/test_lsp.py kite-out/kite
 echo "== terminal smoke test (pty)"

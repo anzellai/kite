@@ -1,0 +1,345 @@
+module Kite.Upgrade exposing (assetName, checksumFor, isCurrent, normalVersion, run, verify)
+
+{-| `kite upgrade` (also `kite update`): fetch the latest release, check its
+SHA-256 against the release's `SHA256SUMS`, and put the binary in place of
+`$KITE_INSTALL_DIR/kite` (default `~/.local/bin/kite`), as `install.sh` does.
+`kite upgrade --check` only reports.
+
+Where the release comes from, in order:
+
+1.  `$KITE_RELEASE_DIR`: a directory with the release files (`VERSION`,
+    `SHA256SUMS`, `kite-<os>-<arch>.tar.gz`), for a mirror or a test.
+2.  `gh release download -R anzellai/kite` when `gh` is installed and signed
+    in (the repository is private for now). Kite never reads the token.
+3.  `curl` from `https://github.com/anzellai/kite/releases/latest/download/`
+    (works once the repository is public).
+
+-}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Crypto as Crypto
+import Sky.Core.Error as Error
+import Sky.Core.File as File
+import Sky.Core.Io as Io
+import Sky.Core.List as List
+import Sky.Core.Process as Process
+import Sky.Core.String as String
+import Sky.Core.System as System
+import Sky.Core.Task as Task
+import Kite.Version as Version
+
+
+repo : String
+repo =
+    "anzellai/kite"
+
+
+publicBase : String
+publicBase =
+    "https://github.com/anzellai/kite/releases/latest/download/"
+
+
+{-| The release asset for `uname -s` and `uname -m`. Windows runs Kite in
+WSL, which says Linux. -}
+assetName : String -> String -> Result String String
+assetName sysName machine =
+    let
+        os =
+            case String.toLower (String.trim sysName) of
+
+                "darwin" ->
+                    Just "darwin"
+
+                "linux" ->
+                    Just "linux"
+
+                _ ->
+                    Nothing
+        arch =
+            case String.toLower (String.trim machine) of
+
+                "x86_64" ->
+                    Just "amd64"
+
+                "amd64" ->
+                    Just "amd64"
+
+                "arm64" ->
+                    Just "arm64"
+
+                "aarch64" ->
+                    Just "arm64"
+
+                _ ->
+                    Nothing
+    in
+        case ( os, arch ) of
+
+            ( Just o, Just a ) ->
+                Ok ("kite-" ++ o ++ "-" ++ a ++ ".tar.gz")
+
+            _ ->
+                Err
+                    ("no Kite release for " ++ String.trim sysName ++ " "
+                        ++ String.trim machine
+                        ++ " (macOS and Linux on amd64 / arm64; Windows through WSL)")
+
+
+{-| The digest `SHA256SUMS` gives for `name` (lines `<hex>  <name>`, the name
+may carry a `*` for binary mode). -}
+checksumFor : String -> String -> Maybe String
+checksumFor name sums =
+    List.head
+        (List.filterMap
+            (\line ->
+                case String.words line of
+
+                    [ hex, file ] ->
+                        if file == name || file == "*" ++ name then
+                            Just (String.toLower hex)
+
+                        else
+                            Nothing
+
+                    _ ->
+                        Nothing)
+            (String.lines sums))
+
+
+{-| Check the bytes of the asset `name` against `SHA256SUMS`. -}
+verify : String -> String -> String -> Result String ()
+verify name sums bytes =
+    case checksumFor name sums of
+
+        Nothing ->
+            Err ("SHA256SUMS has no line for " ++ name)
+
+        Just want ->
+            let
+                got = String.toLower (Crypto.sha256 bytes)
+            in
+                if got == want then
+                    Ok ()
+
+                else
+                    Err
+                        ("checksum mismatch for " ++ name ++ ": SHA256SUMS says "
+                            ++ want
+                            ++ ", the download is "
+                            ++ got)
+
+
+{-| A version without its `v`. -}
+normalVersion : String -> String
+normalVersion v =
+    let
+        t = String.trim v
+    in
+        if String.startsWith "v" t then
+            String.dropLeft 1 t
+
+        else
+            t
+
+
+isCurrent : String -> String -> Bool
+isCurrent current latest =
+    normalVersion current == normalVersion latest
+
+type Source
+    = LocalDir String
+    | Gh
+    | Public
+
+
+fail : String -> Task Error a
+fail text =
+    Task.fail
+        (Error.fromDomain
+            Error.InvalidInput
+            text
+            (Error.failure "kite.upgrade" "Failed"))
+
+
+{-| A program's output, or a failure that names it. -}
+runOut : String -> List String -> Task Error { code : Int, stdout : String, stderr : String }
+runOut program args =
+    Process.command program |> Process.withArgs args |> Process.runCommand
+        |> Task.map
+               (\c -> { code = c.code, stdout = c.stdout, stderr = c.stderr })
+
+
+pickSource : () -> Task Error Source
+pickSource _ =
+    let
+        dir = System.getenvOr "KITE_RELEASE_DIR" ""
+    in
+        if dir /= "" then
+            Task.succeed (LocalDir dir)
+
+        else
+            let
+                -- `gh auth status` only says whether gh is signed in; its
+                -- output is not shown.
+                st <- runOut "gh" [ "auth", "status" ] |> Task.toResult
+            in
+                case st of
+
+                    Ok c ->
+                        if c.code == 0 then
+                            Task.succeed Gh
+
+                        else
+                            Task.succeed Public
+
+                    Err _ ->
+                        Task.succeed Public
+
+
+{-| Put the release file `name` into `dir`. -}
+fetch : Source -> String -> String -> Task Error ()
+fetch source dir name =
+    case source of
+
+        LocalDir from ->
+            File.copy (from ++ "/" ++ name) (dir ++ "/" ++ name)
+
+        Gh ->
+            let
+                c <-
+                    runOut
+                        "gh"
+                        [ "release"
+                        , "download"
+                        , "-R"
+                        , repo
+                        , "--pattern"
+                        , name
+                        , "--dir"
+                        , dir
+                        , "--clobber"
+                        ]
+            in
+                if c.code == 0 then
+                    Task.succeed ()
+
+                else
+                    fail
+                        ("gh release download " ++ name ++ " failed: "
+                            ++ String.trim c.stderr)
+
+        Public ->
+            let
+                c <-
+                    runOut
+                        "curl"
+                        [ "-fsSL"
+                        , "-o"
+                        , dir ++ "/" ++ name
+                        , publicBase ++ name
+                        ]
+                        |> Task.onError
+                               (\_ ->
+                                   fail
+                                       "curl is not installed (or install gh and run gh auth login)")
+            in
+                if c.code == 0 then
+                    Task.succeed ()
+
+                else
+                    fail
+                        ("could not download " ++ publicBase ++ name
+                            ++ ". The repository is private for now: install gh and run `gh auth login`, then `kite upgrade` again.")
+
+
+{-| `kite upgrade [--check]`. -}
+run : List String -> Task Error ()
+run args =
+    let
+        checkOnly = List.member "--check" args
+        current = Version.version
+        source <- pickSource ()
+        tmp <- File.tempDir "kite-upgrade"
+        _ <- fetch source tmp "VERSION"
+        latestText <- File.readFile (tmp ++ "/VERSION")
+        latest = normalVersion latestText
+    in
+        if isCurrent current latest then
+            Io.writeStdout ("kite " ++ current ++ " is the latest release\n")
+
+        else if checkOnly then
+            Io.writeStdout
+                ("kite " ++ current ++ " -> " ++ latest
+                    ++ " is available: run `kite upgrade`\n")
+
+        else
+            install source tmp current latest
+
+
+install : Source -> String -> String -> String -> Task Error ()
+install source tmp current latest =
+    let
+        sys <- runOut "uname" [ "-s" ]
+        machine <- runOut "uname" [ "-m" ]
+    in
+        case assetName sys.stdout machine.stdout of
+
+            Err reason ->
+                fail reason
+
+            Ok asset ->
+                let
+                    _ <- fetch source tmp "SHA256SUMS"
+                    _ <- fetch source tmp asset
+                    sums <- File.readFile (tmp ++ "/SHA256SUMS")
+                    bytes <- File.readFile (tmp ++ "/" ++ asset)
+                in
+                    case verify asset sums bytes of
+
+                        Err reason ->
+                            fail reason
+
+                        Ok () ->
+                            let
+                                tar <-
+                                    runOut
+                                        "tar"
+                                        [ "-xzf"
+                                        , tmp ++ "/" ++ asset
+                                        , "-C"
+                                        , tmp
+                                        ]
+                                home = System.getenvOr "HOME" ""
+                                dest =
+                                    System.getenvOr
+                                        "KITE_INSTALL_DIR"
+                                        (home ++ "/.local/bin")
+                                target = dest ++ "/kite"
+                            in
+                                if tar.code /= 0 then
+                                    fail
+                                        ("could not unpack " ++ asset ++ ": "
+                                            ++ String.trim tar.stderr)
+
+                                else
+                                    let
+                                        _ <- File.mkdirAll dest
+                                        -- A new name, then a rename: macOS
+                                        -- kills a binary overwritten in place.
+                                        _ <-
+                                            File.copy
+                                                (tmp ++ "/kite")
+                                                (target ++ ".new")
+                                        _ <-
+                                            File.chmod 493 (target ++ ".new")
+                                        _ <-
+                                            File.rename
+                                                (target ++ ".new")
+                                                target
+                                    in
+                                        Io.writeStdout
+                                            ("kite " ++ current ++ " -> "
+                                                ++ latest
+                                                ++ ": installed "
+                                                ++ target
+                                                ++ "\n")

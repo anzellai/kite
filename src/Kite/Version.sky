@@ -1,0 +1,12 @@
+module Kite.Version exposing (version)
+
+{-| The version `kite --version` prints. The release workflow writes the
+tag's version here before it builds (`.github/workflows/release.yml`); a
+build from a checkout says `dev` after the last release's number. -}
+
+import Sky.Core.Prelude exposing (..)
+
+
+version : String
+version =
+    "0.1.0-dev"

@@ -4,6 +4,9 @@
 # ~/.config/kite/kite.toml, $XDG_CONFIG_HOME/kite/kite.toml.
 # No file is needed: these are the defaults.
 # A bad value shows a warning at start-up and keeps the default.
+#
+# Not in this file: `kite upgrade` has no options here. It installs to
+# $KITE_INSTALL_DIR/kite (default ~/.local/bin/kite), as install.sh does.
 
 [theme]
 # Colours are "#rrggbb".

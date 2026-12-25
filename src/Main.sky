@@ -29,6 +29,8 @@ import Kite.Lsp.Frame as Frame
 import Kite.Lsp.Host as Host
 import Kite.Mcp as Mcp
 import Kite.Render as Render
+import Kite.Upgrade as Upgrade
+import Kite.Version as Version
 
 type alias KeyEvent =
     { kind : String
@@ -781,11 +783,6 @@ app stash watchRef guard =
         |> App.withMouse MouseIn
 
 
-version : String
-version =
-    "0.1.0"
-
-
 usage : String
 usage =
     String.join
@@ -795,6 +792,7 @@ usage =
         , "  kite [--config FILE] [FILE[:LINE]...]      edit files in the terminal"
         , "  kite mcp [--config FILE] [FILE...]         serve the editor over MCP on stdio"
         , ""
+        , "  kite upgrade [--check]                     install the latest release (also: kite update)"
         , "  kite --version | --help"
         , ""
         , "Config: --config, $KITE_CONFIG, $XDG_CONFIG_HOME/kite/kite.toml, ~/.config/kite/kite.toml"
@@ -811,6 +809,12 @@ main =
             "mcp" :: rest ->
                 Mcp.serve rest
 
+            "upgrade" :: rest ->
+                upgrade rest
+
+            "update" :: rest ->
+                upgrade rest
+
             "--help" :: _ ->
                 Io.writeStdout usage
 
@@ -818,10 +822,10 @@ main =
                 Io.writeStdout usage
 
             "--version" :: _ ->
-                Io.writeStdout ("kite " ++ version ++ "\n")
+                Io.writeStdout ("kite " ++ Version.version ++ "\n")
 
             "-V" :: _ ->
-                Io.writeStdout ("kite " ++ version ++ "\n")
+                Io.writeStdout ("kite " ++ Version.version ++ "\n")
 
             _ ->
                 let
@@ -834,6 +838,21 @@ main =
                         Io.writeStderr
                             "kite needs a terminal; use `kite mcp` for scripting (kite --help)\n"
                             |> Task.andThen (\_ -> System.exit 2)
+
+
+upgrade : List String -> Task Error ()
+upgrade rest =
+    let
+        r <- Upgrade.run rest |> Task.toResult
+    in
+        case r of
+
+            Ok () ->
+                Task.succeed ()
+
+            Err e ->
+                Io.writeStderr ("kite upgrade: " ++ Error.toString e ++ "\n")
+                    |> Task.andThen (\_ -> System.exit 1)
 
 
 {-| The terminal editor. Kite leaves through its own `Quit` effect (`:q` and

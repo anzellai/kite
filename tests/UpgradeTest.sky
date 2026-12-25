@@ -1,0 +1,106 @@
+module UpgradeTest exposing (tests)
+
+{-| `kite upgrade`: the asset for a machine, and the checksum check. -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Crypto as Crypto
+import Sky.Test as Test exposing (Test)
+import Kite.Upgrade as Upgrade
+
+
+sums : String
+sums =
+    Crypto.sha256 "darwin bytes" ++ "  kite-darwin-arm64.tar.gz\n"
+        ++ Crypto.sha256 "linux bytes"
+        ++ " *kite-linux-amd64.tar.gz\n"
+
+
+tests : List Test
+tests =
+    [ Test.suite
+          "upgrade"
+          [ Test.test
+                "macOS on Apple silicon"
+                (\_ ->
+                    Test.equal
+                        (Ok "kite-darwin-arm64.tar.gz")
+                        (Upgrade.assetName "Darwin\n" "arm64\n"))
+          , Test.test
+                "macOS on Intel"
+                (\_ ->
+                    Test.equal
+                        (Ok "kite-darwin-amd64.tar.gz")
+                        (Upgrade.assetName "Darwin" "x86_64"))
+          , Test.test
+                "Linux and WSL on x86_64"
+                (\_ ->
+                    Test.equal
+                        (Ok "kite-linux-amd64.tar.gz")
+                        (Upgrade.assetName "Linux" "x86_64"))
+          , Test.test
+                "Linux on aarch64"
+                (\_ ->
+                    Test.equal
+                        (Ok "kite-linux-arm64.tar.gz")
+                        (Upgrade.assetName "Linux" "aarch64"))
+          , Test.test
+                "another system has no asset"
+                (\_ ->
+                    Test.equal
+                        True
+                        (case Upgrade.assetName "FreeBSD" "amd64" of
+
+                            Err _ ->
+                                True
+
+                            Ok _ ->
+                                False))
+          , Test.test
+                "a matching checksum passes"
+                (\_ ->
+                    Test.equal
+                        (Ok ())
+                        (Upgrade.verify
+                            "kite-darwin-arm64.tar.gz"
+                            sums
+                            "darwin bytes"))
+          , Test.test
+                "a binary-mode line (*name) is read"
+                (\_ ->
+                    Test.equal
+                        (Ok ())
+                        (Upgrade.verify
+                            "kite-linux-amd64.tar.gz"
+                            sums
+                            "linux bytes"))
+          , Test.test
+                "changed bytes fail"
+                (\_ ->
+                    Test.equal
+                        True
+                        (case Upgrade.verify
+                                 "kite-darwin-arm64.tar.gz"
+                                 sums
+                                 "darwin bytez" of
+
+                            Err _ ->
+                                True
+
+                            Ok _ ->
+                                False))
+          , Test.test
+                "an asset missing from SHA256SUMS fails"
+                (\_ ->
+                    Test.equal
+                        Nothing
+                        (Upgrade.checksumFor "kite-linux-arm64.tar.gz" sums))
+          , Test.test
+                "versions compare without the v"
+                (\_ ->
+                    Test.equal
+                        ( True, False )
+                        ( Upgrade.isCurrent "0.2.0" "v0.2.0\n"
+                        , Upgrade.isCurrent "0.1.0-dev" "v0.2.0"
+                        ))
+          ]
+    ]
