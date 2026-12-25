@@ -229,7 +229,8 @@ That deletes the first line of `notes.txt` and writes the file.
    undo sharing), `tests/ConfigTest.sky` (TOML subset, key parser, config),
    `tests/MotionTest.sky` (motions, text objects), `tests/EditorTest.sky`
    (the pure core), `tests/LspTest.sky` (message framing, the server table
-   and overrides, text and workspace edits, the completion filter),
+   and overrides, text and workspace edits, the completion filter, the sync
+   timer of a large document, the bound of the MCP settle loop),
    `tests/RulesTest.sky` (auto-pairs on real Python, Go, JS, shell, Rust and
    Markdown snippets typed key by key, Enter indent, the explicit-selection
    rule of `d` `c` `y` and `wyiw`, every block operator and `.` on a block).
@@ -240,7 +241,10 @@ That deletes the first line of `notes.txt` and writes the file.
    shell: gopls on a small Go module (diagnostics, `gd` `gy` `gr` `K`, rename
    across two files, completion, signature help, format on save, symbols,
    code actions, restart) and `sky lsp` on a small Sky project (a type error,
-   `gd`, `K`); a missing server, a broken override.
+   `gd`, `K`), pylsp on a Python file with a 16 KB line and on one of
+   120,000 lines (each call within its time budget, the edit reaches the
+   server, no CPU when idle), a server that never answers (each call within
+   its wait); a missing server, a broken override.
 4. `tests/e2e/test_files.py`: files on disk through `kite mcp`: CRLF line
    endings, recovery files, changes on disk (`:w!`, `:reload`), large
    counts, the indent style, read-only buffers, atomic writes with links
@@ -256,8 +260,13 @@ That deletes the first line of `notes.txt` and writes the file.
    Vim operators (`dd` `yy` `cc`, `dw` `d$` `dj` `ciw` `cw`, counts, `.`),
    soft wrap, auto-pairs, block select (`C-v`), large counts on `l` `h` `w`,
    and Alt-`:` from Insert mode. `tests/e2e/test_rules.py`: the waiting
-   operator in the MCP `pending` field, one-cell explicit selections, auto-pairs,
-   block operators, and the history of two Kites running at once (merged,
+   operator in the MCP `pending` field, one-cell explicit selections, `dd`
+   `cc` `yy` right after an explicit selection (`/foo<ret>dd`, `yypdd`),
+   auto-pairs, the indent rules (`o` `O`, stepping over a closer Kite put on
+   its own line, auto-indent left empty, Backspace to the indent stop,
+   Python, YAML, shell, Lua, Ruby, comments, Markdown lists), the screen
+   column of vertical moves, block operators (`o` `O` `x` on a block), and
+   the history of two Kites running at once (merged,
    0600, never written through a link). `tests/e2e/test_highlight.py` and
    `tests/HighlightTest.sky`: the built-in colouring (blocks over lines,
    keywords, Markdown).
@@ -282,6 +291,10 @@ That deletes the first line of `notes.txt` and writes the file.
    search, `s`, `mip` `{` `}`, a large counted `j` with soft wrap) on a word
    of 5,000,000 characters, a 10 MB line and a 1,000,000-line paragraph: each
    within its time budget, at a constant stack.
+11. `tests/bench/join_budget.py`: `ggVGJ` on 500,000 lines within its budget
+   (linear), and `u`.
+12. `tests/tui/lsp_idle.py`: the terminal UI with pylsp on a large Python
+   file: a typed edit reaches the server, then the editor is idle.
 
 `make bench FILE=big.txt` measures key latency and memory in a pty
 (`python3 -B -I tests/bench/bench.py --make big.txt 200000` makes a 10 MB file).
@@ -293,6 +306,7 @@ That deletes the first line of `notes.txt` and writes the file.
 | `src/Kite/Editor.sky` | the core: model, messages, `update` (no IO; returns effects) |
 | `src/Kite/Buffer.sky` | chunked line buffer |
 | `src/Kite/Selection.sky`, `Motion.sky` | positions, ranges, motions, text objects |
+| `src/Kite/Indent.sky` | indent rules by language (Enter, `o`, `O`, closing words, comments, lists) |
 | `src/Kite/Render.sky` | the screen as a pure function of the model |
 | `src/Kite/Config.sky`, `Toml.sky`, `Keymap.sky` | config, TOML subset, keys |
 | `src/Kite/Picker.sky`, `Tree.sky` | picker and file tree |
