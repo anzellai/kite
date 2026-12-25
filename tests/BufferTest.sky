@@ -387,6 +387,7 @@ tests =
     , Test.suite "replaceRange" rangeTests
     , Test.suite "line endings" endingTests
     , Test.suite "clusters" clusterTests
+    , Test.suite "long lines" longTests
     ]
 
 
@@ -503,4 +504,239 @@ clusterTests =
                       , Width.hasJoiners "\u{65E5}"
                       , Width.hasWide "caf\u{00E9}\u{0301}"
                       ])
+        ]
+
+
+{-| A long line of `n` copies of a short unit. -}
+longOf : Int -> String -> String
+longOf n unit =
+    String.repeat n unit
+
+
+{-| Edits as (start, end, text), applied to a long line in a buffer and to
+the same line as a plain string: the texts must stay equal. -}
+editsAgree : String -> List ( Int, Int, String ) -> Bool
+editsAgree line edits =
+    let
+        step ( a, b, t ) ( buf, str, ok ) =
+            let
+                buf2 = Buffer.editLine 0 a b t buf
+                str2 = String.left a str ++ t ++ String.dropLeft b str
+            in
+                ( buf2
+                , str2
+                , ok && Buffer.get 0 buf2 == str2
+                      && Buffer.lineLength 0 buf2 == String.length str2
+                )
+        ( _, _, good ) =
+            List.foldl
+                step
+                ( Buffer.fromLines [ line, "next" ], line, True )
+                edits
+    in
+        good
+
+
+{-| A seeded list of edits over a line of about `n` code points. -}
+someEdits : Int -> Int -> List ( Int, Int, String )
+someEdits n count =
+    let
+        go i seed acc =
+            if i >= count then
+                List.reverse acc
+
+            else
+                let
+                    s1 = modBy 2147483647 (seed * 48271)
+                    s2 = modBy 2147483647 (s1 * 48271)
+                    a = modBy n s1
+                    len = modBy 3000 s2
+                    t =
+                        if modBy 3 s2 == 0 then
+                            ""
+
+                        else if modBy 3 s2 == 1 then
+                            "x\u{00E9}"
+
+                        else
+                            String.repeat (modBy 5000 s1) "k"
+                in
+                    go (i + 1) s2 (( a, a + len, t ) :: acc)
+    in
+        go 0 7 []
+
+
+longTests : List Test
+longTests =
+    let
+        ascii = longOf 3000 "{\"key\":12345},"
+        mixed = longOf 3000 "a\u{00E9}e\u{0301}\u{65E5} "
+        tabbed = longOf 3000 "ab\tc "
+    in
+        [ Test.test
+              "a line over longBytes is a rope; get, lineLength and toText give it back"
+              (\_ ->
+                  let
+                      buf = Buffer.fromLines [ "a", ascii, "b" ]
+                  in
+                      Test.equal
+                          ( True
+                          , False
+                          , ascii
+                          , String.length ascii
+                          , "a\n" ++ ascii ++ "\nb\n"
+                          )
+                          ( Buffer.isLong 1 buf
+                          , Buffer.isLong 0 buf
+                          , Buffer.get 1 buf
+                          , Buffer.lineLength 1 buf
+                          , Buffer.toText True buf
+                          ))
+        , Test.test
+              "sliceLine on a rope is String.slice"
+              (\_ ->
+                  let
+                      buf = Buffer.fromLines [ mixed ]
+                      cases =
+                          [ ( 0, 10 )
+                          , ( 1020, 1030 )
+                          , ( 5000, 9000 )
+                          , ( 17990, 20000 )
+                          , ( 3, 3 )
+                          ]
+                  in
+                      Test.equal
+                          (List.map (\( a, b ) -> String.slice a b mixed) cases)
+                          (List.map
+                              (\( a, b ) -> Buffer.sliceLine 0 a b buf)
+                              cases))
+        , Test.test
+              "editLine on a rope agrees with string edits (ASCII and mixed text)"
+              (\_ ->
+                  Test.equal
+                      [ True, True ]
+                      [ editsAgree ascii (someEdits 40000 60)
+                      , editsAgree mixed (someEdits 18000 60)
+                      ])
+        , Test.test
+              "an edit leaves the old buffer as it was (undo snapshots share pieces)"
+              (\_ ->
+                  let
+                      buf = Buffer.fromLines [ ascii ]
+                      buf2 = Buffer.editLine 0 5 9 "XYZ" buf
+                  in
+                      Test.equal
+                          ( ascii
+                          , String.left 5 ascii ++ "XYZ"
+                                ++ String.dropLeft 9 ascii
+                          )
+                          ( Buffer.get 0 buf, Buffer.get 0 buf2 ))
+        , Test.test
+              "a rope that shrinks becomes a plain line, and set of a long text makes a rope"
+              (\_ ->
+                  let
+                      buf = Buffer.fromLines [ ascii ]
+                      small =
+                          Buffer.editLine 0 100 (String.length ascii) "" buf
+                      grown = Buffer.set 0 ascii (Buffer.fromLines [ "x" ])
+                  in
+                      Test.equal
+                          ( False, String.left 100 ascii, True )
+                          ( Buffer.isLong 0 small
+                          , Buffer.get 0 small
+                          , Buffer.isLong 0 grown
+                          ))
+        , Test.test
+              "displayCol and colAtDisplay on a rope match the text versions"
+              (\_ ->
+                  let
+                      check line cols =
+                          let
+                              buf = Buffer.fromLines [ line ]
+                          in
+                              List.map
+                                  (\c ->
+                                      let
+                                          x = Buffer.displayColText 4 line c
+                                      in
+                                          ( Buffer.displayCol 4 0 c buf == x
+                                          , Buffer.colAtDisplay 4 0 x buf
+                                                == ( c, x )
+                                          ))
+                                  cols
+                  in
+                      Test.equal
+                          [ True, True, True ]
+                          [ List.all
+                                (\( a, _ ) -> a)
+                                (check ascii [ 0, 1, 1023, 1024, 40000 ])
+                          , List.all
+                                (\( a, _ ) -> a)
+                                (check mixed [ 0, 1, 2, 3, 1024, 5003, 17000 ])
+                          , List.all
+                                (\( a, _ ) -> a)
+                                (check tabbed [ 0, 2, 3, 4, 1025, 17000 ])
+                          ])
+        , Test.test
+              "colAtDisplay on a rope gives the column whose cells cover x"
+              (\_ ->
+                  let
+                      buf = Buffer.fromLines [ mixed ]
+                  in
+                      Test.equal
+                          [ ( 0, 0 )
+                          , ( 1, 1 )
+                          , ( 2, 2 )
+                          , ( 4, 3 )
+                          , ( 4, 3 )
+                          , ( 5, 5 )
+                          , ( 6000, 6000 )
+                          ]
+                          [ Buffer.colAtDisplay 4 0 0 buf
+                          , Buffer.colAtDisplay 4 0 1 buf
+                          , Buffer.colAtDisplay 4 0 2 buf
+                          , Buffer.colAtDisplay 4 0 3 buf
+                          , Buffer.colAtDisplay 4 0 4 buf
+                          , Buffer.colAtDisplay 4 0 5 buf
+                          , Buffer.colAtDisplay 4 0 6000 buf
+                          ])
+        , Test.test
+              "cluster paths on a long line: snap, nextPos and prevPos stay in the window"
+              (\_ ->
+                  let
+                      buf = Buffer.fromLines [ mixed ]
+                  in
+                      Test.equal
+                          [ pos 0 2, pos 0 4, pos 0 2, pos 0 15002 ]
+                          [ Sel.snap buf (pos 0 3)
+                          , Sel.nextPos buf (pos 0 2)
+                          , Sel.prevPos buf (pos 0 4)
+                          , Sel.snap buf (pos 0 15003)
+                          ])
+        , Test.test
+              "insertAt, deleteRange and getRange on a long line"
+              (\_ ->
+                  let
+                      buf = Buffer.fromLines [ ascii, "b" ]
+                      ( ins, at ) = Sel.insertAt (pos 0 7) "NEW" buf
+                      del = Sel.deleteRange (pos 0 0) (pos 0 9) buf
+                      ( split, _ ) = Sel.insertAt (pos 0 7) "\n" buf
+                  in
+                      Test.equal
+                          ( ( String.left 7 ascii ++ "NEW"
+                                  ++ String.dropLeft 7 ascii
+                            , pos 0 10
+                            )
+                          , String.dropLeft 10 ascii
+                          , String.slice 3 20 ascii
+                          , [ String.left 7 ascii
+                            , String.dropLeft 7 ascii
+                            , "b"
+                            ]
+                          )
+                          ( ( Buffer.get 0 ins, at )
+                          , Buffer.get 0 del
+                          , Sel.getRange (pos 0 3) (pos 0 19) buf
+                          , Buffer.toLines split
+                          ))
         ]

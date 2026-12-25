@@ -68,6 +68,74 @@ def edit_command_opens_a_directory():
         eq(s["tree"]["visible"], True, "open tool on a directory")
 
 
+# ── Highlighting ───────────────────────────────────────────────────
+
+
+def kinds(s, line):
+    return [(h["col"], h["endCol"], h["kind"]) for h in s["highlights"] if h["line"] == line]
+
+
+@test
+def builtin_highlighting_without_a_server():
+    c = Ctx(files=())
+    with c as k:
+        put(c, "data.json", '{"name": "kite", "n": [1, 2.5]}\n')
+        put(c, "app.conf", 'key = "value" # note 42\n')
+        put(c, "plain.txt", 'just "words" 12\n')
+        s = k.call("open", path="data.json")
+        eq(s["highlightSource"], "builtin", "no server for JSON here")
+        got = kinds(s, 1)
+        assert (2, 8, "string") in got, got
+        assert (10, 16, "string") in got, got
+        assert (24, 25, "number") in got and (27, 30, "number") in got, got
+        assert (1, 2, "bracket") in got and (31, 32, "bracket") in got, got
+        scr = k.screen()
+        styles = scr["styles"][0]
+        assert {"col": 6, "width": 6, "style": "syntax-string", "text": '"name"'} in styles, styles
+        assert any(x["style"] == "syntax-number" and x["text"] == "2.5" for x in styles), styles
+        s = k.call("open", path="app.conf")
+        got = kinds(s, 1)
+        assert (7, 14, "string") in got and (15, 24, "comment") in got, got
+        s = k.call("open", path="plain.txt")
+        eq(kinds(s, 1), [], "a file of no known language has no colours")
+
+
+@test
+def builtin_highlighting_follows_edits_and_theme_keys():
+    c = Ctx(files=())
+    with c as k:
+        put(c, "x.json", '[1]\n')
+        s = k.call("open", path="x.json")
+        s = k.keys('A, "s"<esc>')
+        got = kinds(s, 1)
+        assert (6, 9, "string") in got, got
+    # A [theme] syntax key changes the colour; an unknown one is a warning.
+    c = Ctx(files=())
+    with c as k:
+        k.close()
+        with open(c.path("kite.toml"), "a") as f:
+            f.write('\n[theme]\nsyntax-string = "#ff0000"\nsyntax-nope = "#00ff00"\n')
+        k2 = Kite(test_kite.BINARY, c.dir, files=[], config=c.path("kite.toml"))
+        try:
+            s = k2.state()
+            assert any("syntax-nope" in w for w in s["warnings"]), s["warnings"]
+            assert not any("syntax-string" in w for w in s["warnings"]), s["warnings"]
+        finally:
+            k2.close()
+
+
+@test
+def long_line_highlighting_reads_only_the_window():
+    c = Ctx(files=())
+    with c as k:
+        put(c, "one.json", "{" + ",".join(f'"k{i}":{i}' for i in range(5000)) + "}\n")
+        s = k.call("open", path="one.json")
+        s = k.keys("40000l")
+        got = kinds(s, 1)
+        assert got and all(a >= 40000 - 400 for a, _, _ in got), got[:3]
+        assert any(kind == "string" for _, _, kind in got), got[:5]
+
+
 def main():
     test_kite.BINARY = os.path.abspath(sys.argv[1])
     only = sys.argv[2:] if len(sys.argv) > 2 else None

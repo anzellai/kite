@@ -2,16 +2,25 @@ module Kite.Buffer exposing
     ( Buffer
     , chunkSizes
     , chunks
+    , colAtDisplay
     , decode
+    , displayCol
+    , displayColText
+    , editLine
     , fromLines
     , fromText
     , get
+    , isLarge
+    , isLong
     , lineCount
+    , lineLength
+    , longBytes
     , maxChunk
     , minChunk
     , replaceLines
     , set
     , slice
+    , sliceLine
     , targetChunk
     , toLines
     , toText
@@ -32,15 +41,110 @@ them.
 
 A buffer always holds at least one line (an empty text is one empty line).
 
+A line of more than `longBytes` bytes is a `Rope` (pieces of about a thousand
+code points). Its place in the chunk holds a key ("\n" and a number: no line
+holds a line break, so no text is a key), and `ropes` maps the key to the
+rope. `get` gives the whole text of any line; the editor's per-key paths use
+`lineLength`, `sliceLine`, `editLine`, `displayCol` and `colAtDisplay`, which
+touch only the pieces at the columns they ask for.
+
 -}
 
 import Sky.Core.Prelude exposing (..)
 import Sky.Core.Array as Array exposing (Array)
+import Sky.Core.Bytes as Bytes
+import Sky.Core.Dict as Dict exposing (Dict)
 import Sky.Core.List as List
 import Sky.Core.String as String
+import Kite.Rope as Rope exposing (Rope)
+import Kite.Width as Width
 
 type Buffer
-    = Buffer { chunks : Array (Array String), starts : Array Int, count : Int }
+    = Buffer { chunks : Array (Array String)
+, starts : Array Int
+, count : Int
+, ropes : Dict Int Rope
+, nextRope : Int
+}
+
+
+{-| A line longer than this (in bytes) is held as a rope. -}
+longBytes : Int
+longBytes =
+    16384
+
+
+{-| A rope that shrinks to this many code points becomes a plain line. -}
+shortChars : Int
+shortChars =
+    4096
+
+type alias Ropes =
+    { ropes : Dict Int Rope
+    , nextRope : Int
+    }
+
+
+noRopes : Ropes
+noRopes =
+    { ropes = Dict.empty, nextRope = 1 }
+
+
+ropeKey : String -> Maybe Int
+ropeKey raw =
+    if String.startsWith "\n" raw then
+        String.toInt (String.dropLeft 1 raw)
+
+    else
+        Nothing
+
+
+{-| Store one line: a long text becomes a rope, kept under a new key. -}
+storeLine : String -> Ropes -> ( String, Ropes )
+storeLine text rs =
+    if Bytes.length text > longBytes then
+        ( "\n" ++ String.fromInt rs.nextRope
+        , { ropes = Dict.insert rs.nextRope (Rope.fromString text) rs.ropes
+          , nextRope = rs.nextRope + 1
+          }
+        )
+
+    else
+        ( text, rs )
+
+
+storeLines : List String -> Ropes -> ( List String, Ropes )
+storeLines lines rs0 =
+    if not (List.any (\l -> Bytes.length l > longBytes) lines) then
+        ( lines, rs0 )
+
+    else
+        storeLinesSlow lines rs0
+
+
+storeLinesSlow : List String -> Ropes -> ( List String, Ropes )
+storeLinesSlow lines rs0 =
+    let
+        step l ( acc, rs ) =
+            let
+                ( raw, rs2 ) = storeLine l rs
+            in
+                ( raw :: acc, rs2 )
+        ( rev, rsOut ) = List.foldl step ( [], rs0 ) lines
+    in
+        ( List.reverse rev, rsOut )
+
+
+{-| The text of a stored line. -}
+materialise : Dict Int Rope -> String -> String
+materialise ropes raw =
+    case ropeKey raw of
+
+        Just k ->
+            Maybe.withDefault "" (Maybe.map Rope.toString (Dict.get k ropes))
+
+        Nothing ->
+            raw
 
 
 targetChunk : Int
@@ -64,10 +168,13 @@ fromLines lines =
     case lines of
 
         [] ->
-            build (Array.fromList [ Array.fromList [ "" ] ])
+            build noRopes (Array.fromList [ Array.fromList [ "" ] ])
 
         _ ->
-            build (Array.fromList (chunkList lines []))
+            let
+                ( raws, rs ) = storeLines lines noRopes
+            in
+                build rs (Array.fromList (chunkList raws []))
 
 
 chunkList : List String -> List (Array String) -> List (Array String)
@@ -149,10 +256,18 @@ decode text =
 
 toLines : Buffer -> List String
 toLines (Buffer b) =
-    Array.foldr
-        (\chunk acc -> Array.foldr (\l xs -> l :: xs) acc chunk)
-        []
-        b.chunks
+    if Dict.isEmpty b.ropes then
+        Array.foldr
+            (\chunk acc -> Array.foldr (\l xs -> l :: xs) acc chunk)
+            []
+            b.chunks
+
+    else
+        Array.foldr
+            (\chunk acc ->
+                Array.foldr (\l xs -> materialise b.ropes l :: xs) acc chunk)
+            []
+            b.chunks
 
 
 toText : Bool -> Buffer -> String
@@ -184,8 +299,8 @@ toTextWith crlf finalNewline buf =
         toText finalNewline buf
 
 
-build : Array (Array String) -> Buffer
-build chunks =
+build : Ropes -> Array (Array String) -> Buffer
+build rs chunks =
     let
         step chunk ( acc, total ) =
             ( total :: acc, total + Array.length chunk )
@@ -195,6 +310,8 @@ build chunks =
             { chunks = chunks
             , starts = Array.fromList (List.reverse startsRev)
             , count = count
+            , ropes = rs.ropes
+            , nextRope = rs.nextRope
             }
 
 
@@ -239,8 +356,9 @@ locate i (Buffer b) =
         ( c, i - startOf c )
 
 
-get : Int -> Buffer -> String
-get i buf =
+{-| The stored form of line `i`: its text, or the key of its rope. -}
+raw : Int -> Buffer -> String
+raw i buf =
     let
         (Buffer b) = buf
     in
@@ -253,6 +371,194 @@ get i buf =
             in
                 Array.get c b.chunks |> Maybe.andThen (Array.get off)
                     |> Maybe.withDefault ""
+
+
+ropeOf : Int -> Buffer -> Maybe Rope
+ropeOf i buf =
+    let
+        (Buffer b) = buf
+    in
+        case ropeKey (raw i buf) of
+
+            Just k ->
+                Dict.get k b.ropes
+
+            Nothing ->
+                Nothing
+
+
+{-| The whole text of line `i`. O(length) for a long line: the per-key paths
+use `lineLength`, `sliceLine` and `editLine` instead. -}
+get : Int -> Buffer -> String
+get i buf =
+    let
+        (Buffer b) = buf
+    in
+        materialise b.ropes (raw i buf)
+
+
+{-| A buffer that is costly to copy as a whole: one with a long line, or more
+than 100,000 lines. -}
+isLarge : Buffer -> Bool
+isLarge (Buffer b) =
+    not (Dict.isEmpty b.ropes) || b.count > 100000
+
+
+{-| True when line `i` is held as a rope. -}
+isLong : Int -> Buffer -> Bool
+isLong i buf =
+    ropeKey (raw i buf) /= Nothing
+
+
+{-| The code points of line `i`. O(1) for a long line. -}
+lineLength : Int -> Buffer -> Int
+lineLength i buf =
+    case ropeOf i buf of
+
+        Just r ->
+            Rope.length r
+
+        Nothing ->
+            String.length (raw i buf)
+
+
+{-| Columns `a` up to (not including) `b` of line `i`. -}
+sliceLine : Int -> Int -> Int -> Buffer -> String
+sliceLine i a b buf =
+    case ropeOf i buf of
+
+        Just r ->
+            Rope.slice a b r
+
+        Nothing ->
+            String.slice (max 0 a) (max 0 b) (raw i buf)
+
+
+{-| Replace columns `a` up to (not including) `b` of line `i` with `text`,
+which holds no line break. On a long line only the pieces at the columns are
+copied. -}
+editLine : Int -> Int -> Int -> String -> Buffer -> Buffer
+editLine i a b text buf =
+    let
+        (Buffer bb) = buf
+    in
+        case ropeKey (raw i buf) of
+
+            Just k ->
+                case Dict.get k bb.ropes of
+
+                    Just r ->
+                        let
+                            r2 = Rope.edit a b text r
+                        in
+                            if Rope.length r2 <= shortChars then
+                                set i (Rope.toString r2) buf
+
+                            else
+                                Buffer
+                                    { bb | ropes = Dict.insert k r2 bb.ropes }
+
+                    Nothing ->
+                        buf
+
+            Nothing ->
+                let
+                    line = raw i buf
+                in
+                    set
+                        i
+                        (String.left a line ++ text ++ String.dropLeft b line)
+                        buf
+
+
+{-| The cell where column `col` of a text starts, with tabs of `tabWidth`
+cells and wide characters. -}
+displayColText : Int -> String -> Int -> Int
+displayColText tabWidth line col =
+    if not (String.contains "\t" line) && not (Width.hasWide line) then
+        min col (String.length line)
+
+    else
+        List.foldl
+            (\c w ->
+                if c == "\t" then
+                    w + tabWidth - modBy tabWidth w
+
+                else
+                    w + Width.clusterWidth c)
+            0
+            (Width.clusters (String.left (Width.clusterStart line col) line))
+
+
+{-| The cell where column `col` of line `i` starts. On a long line with no
+tab, the sum of the piece widths before it: no walk of the line. -}
+displayCol : Int -> Int -> Int -> Buffer -> Int
+displayCol tabWidth i col buf =
+    case ropeOf i buf of
+
+        Just r ->
+            if Rope.isPlain r then
+                min col (Rope.length r)
+
+            else if not (Rope.hasTabs r) then
+                Rope.widthTo col r
+
+            else
+                displayColText tabWidth (Rope.slice 0 col r) col
+
+        Nothing ->
+            displayColText tabWidth (raw i buf) col
+
+
+{-| The column of the character drawn at cell `x` of line `i` (the cluster
+that covers it), and the cell where that character starts. -}
+colAtDisplay : Int -> Int -> Int -> Buffer -> ( Int, Int )
+colAtDisplay tabWidth i x buf =
+    case ropeOf i buf of
+
+        Just r ->
+            if Rope.isPlain r then
+                ( min x (Rope.length r), min x (Rope.length r) )
+
+            else if not (Rope.hasTabs r) then
+                Rope.colAtWidth x r
+
+            else
+                colAtDisplayText tabWidth (Rope.toString r) x
+
+        Nothing ->
+            colAtDisplayText tabWidth (raw i buf) x
+
+
+colAtDisplayText : Int -> String -> Int -> ( Int, Int )
+colAtDisplayText tabWidth line x =
+    let
+        go cs col w =
+            case cs of
+
+                [] ->
+                    ( col, w )
+
+                c :: rest ->
+                    let
+                        cw =
+                            if c == "\t" then
+                                tabWidth - modBy tabWidth w
+
+                            else
+                                Width.clusterWidth c
+                    in
+                        if w + cw > x then
+                            ( col, w )
+
+                        else
+                            go rest (col + String.length c) (w + cw)
+    in
+        if not (String.contains "\t" line) && not (Width.hasWide line) then
+            ( min x (String.length line), min x (String.length line) )
+
+        else
+            go (Width.clusters line) 0 0
 
 
 {-| Lines `a` up to (not including) `b`. -}
@@ -283,6 +589,17 @@ set i text buf =
         else
             let
                 ( c, off ) = locate i buf
+                old = raw i buf
+                kept =
+                    case ropeKey old of
+
+                        Just k ->
+                            Dict.remove k b.ropes
+
+                        Nothing ->
+                            b.ropes
+                ( stored, rs ) =
+                    storeLine text { ropes = kept, nextRope = b.nextRope }
             in
                 case Array.get c b.chunks of
 
@@ -292,8 +609,10 @@ set i text buf =
                                 | chunks =
                                     Array.set
                                         c
-                                        (Array.set off text chunk)
+                                        (Array.set off stored chunk)
                                         b.chunks
+                                , ropes = rs.ropes
+                                , nextRope = rs.nextRope
                             }
 
                     Nothing ->
@@ -328,9 +647,28 @@ replaceLines a0 b0 new buf =
                     ( c, o + 1 )
         first = chunkAt ca
         lastC = chunkAt cb
+        -- The ropes of the lines that go are dropped; new long lines get one.
+        kept =
+            if Dict.isEmpty b.ropes then
+                b.ropes
+
+            else
+                List.foldl
+                    (\i acc ->
+                        case ropeKey (raw i buf) of
+
+                            Just k ->
+                                Dict.remove k acc
+
+                            Nothing ->
+                                acc)
+                    b.ropes
+                    (List.range a (bEnd - 1))
+        ( newRaw, rs ) =
+            storeLines new { ropes = kept, nextRope = b.nextRope }
         middle =
             Array.append
-                (Array.append (Array.slice 0 oa first) (Array.fromList new))
+                (Array.append (Array.slice 0 oa first) (Array.fromList newRaw))
                 (Array.slice ob (Array.length lastC) lastC)
         pieces = split middle
         before = Array.slice 0 ca b.chunks
@@ -338,10 +676,10 @@ replaceLines a0 b0 new buf =
         merged = mergeSmall before pieces after
     in
         if Array.isEmpty merged then
-            build (Array.fromList [ Array.fromList [ "" ] ])
+            build rs (Array.fromList [ Array.fromList [ "" ] ])
 
         else
-            build merged
+            build rs merged
 
 
 {-| Cut an over-full chunk into pieces of `targetChunk` lines. An empty chunk

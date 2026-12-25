@@ -1272,6 +1272,39 @@ stateJson m =
               )
             , ( "picker", pickerJson )
             , ( "tree", treeJson )
+            , ( "highlights"
+              , Encode.list
+                    (\t ->
+                        Encode.object
+                            [ ( "line", Encode.int (t.line + 1) )
+                            , ( "col", Encode.int (t.start + 1) )
+                            , ( "endCol", Encode.int (t.end + 1) )
+                            , ( "kind", Encode.string t.kind )
+                            ])
+                    (List.concatMap
+                        identity
+                        (Dict.values
+                            (E.highlights
+                                m
+                                d
+                                d.top
+                                (d.top + E.bodyRows m)
+                                (E.textWidth m d))))
+              )
+            , ( "highlightSource"
+              , Encode.string
+                    (case d.semantic of
+
+                        Just sem ->
+                            if Dict.isEmpty sem.lines then
+                                "builtin"
+
+                            else
+                                "lsp"
+
+                        Nothing ->
+                            "builtin")
+              )
             , ( "top", Encode.int (d.top + 1) )
             , ( "quit", Encode.bool m.quit )
             , ( "language", Encode.string d.lang )
@@ -1384,6 +1417,20 @@ screenAt rows cols m s =
                       , ( "cols", Encode.int sized.cols )
                       , ( "lines", Encode.list Encode.string lines )
                       , ( "text", Encode.string (String.join "\n" lines) )
+                      , ( "styles"
+                        , Encode.list
+                              (\row ->
+                                  Encode.list
+                                      (\sp ->
+                                          Encode.object
+                                              [ ( "col", Encode.int (sp.col + 1) )
+                                              , ( "width", Encode.int sp.width )
+                                              , ( "style", Encode.string sp.style )
+                                              , ( "text", Encode.string sp.text )
+                                              ])
+                                      row)
+                              (Render.styledSpans f)
+                        )
                       , ( "cursor"
                         , Encode.object
                               [ ( "row", Encode.int (f.cursorRow + 1) )

@@ -1,0 +1,360 @@
+module Kite.Highlight exposing (Token, decodeSemantic, fallback, kindOf, lspKinds)
+
+{-| Highlighting with no grammar files.
+
+When the file's language server has semantic tokens, the colours come from
+them (`decodeSemantic`; the editor asks for the lines on screen). A file with
+no such server gets a small built-in colouring of each line on its own
+(`fallback`): comments (the language's comment token from `Kite.Comment`, and
+`/* */` in the languages that use `//`), strings, numbers and brackets. Both
+give `Token`s, a column range of one line and a kind; the kind names a
+`syntax-<kind>` colour of `[theme]`.
+
+-}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Array as Array exposing (Array)
+import Sky.Core.Dict as Dict exposing (Dict)
+import Sky.Core.List as List
+import Sky.Core.Regex as Regex exposing (Regex)
+import Sky.Core.String as String
+import Kite.Comment as Comment
+
+type alias Token =
+    { line : Int
+    , start : Int
+    , end : Int
+    , kind : String
+    }
+
+
+-- ── LSP semantic tokens ────────────────────────────────────────────
+{-| The kind for an LSP token type (and its modifiers): "" for a type Kite
+does not colour. A read-only variable is a constant. -}
+kindOf : String -> List String -> String
+kindOf tokenType modifiers =
+    case tokenType of
+
+        "namespace" ->
+            "namespace"
+
+        "type" ->
+            "type"
+
+        "class" ->
+            "type"
+
+        "enum" ->
+            "type"
+
+        "interface" ->
+            "type"
+
+        "struct" ->
+            "type"
+
+        "typeParameter" ->
+            "type"
+
+        "parameter" ->
+            "parameter"
+
+        "variable" ->
+            if List.member "readonly" modifiers then
+                "constant"
+
+            else
+                "variable"
+
+        "property" ->
+            "property"
+
+        "enumMember" ->
+            "constant"
+
+        "event" ->
+            "variable"
+
+        "function" ->
+            "function"
+
+        "method" ->
+            "function"
+
+        "macro" ->
+            "macro"
+
+        "keyword" ->
+            "keyword"
+
+        "modifier" ->
+            "keyword"
+
+        "comment" ->
+            "comment"
+
+        "string" ->
+            "string"
+
+        "regexp" ->
+            "string"
+
+        "number" ->
+            "number"
+
+        "operator" ->
+            "operator"
+
+        "decorator" ->
+            "attribute"
+
+        "label" ->
+            "variable"
+
+        "boolean" ->
+            "constant"
+
+        "builtinConstant" ->
+            "constant"
+
+        _ ->
+            ""
+
+
+{-| The token types and modifiers Kite asks a server for. -}
+lspKinds : List String
+lspKinds =
+    [ "namespace"
+    , "type"
+    , "class"
+    , "enum"
+    , "interface"
+    , "struct"
+    , "typeParameter"
+    , "parameter"
+    , "variable"
+    , "property"
+    , "enumMember"
+    , "event"
+    , "function"
+    , "method"
+    , "macro"
+    , "keyword"
+    , "modifier"
+    , "comment"
+    , "string"
+    , "number"
+    , "regexp"
+    , "operator"
+    , "decorator"
+    ]
+
+
+{-| The `data` array of a semantic tokens answer (relative line, relative
+start, length, type index, modifier bits; five numbers a token) as tokens,
+with the server's legend. Columns are in the server's units; `toCol` turns a
+(line, unit column) into a column of the buffer. -}
+decodeSemantic : List String -> List String -> (Int -> Int -> Int) -> List Int -> List Token
+decodeSemantic types mods toCol data =
+    let
+        typeArr = Array.fromList types
+        modArr = Array.fromList mods
+        modNames bits =
+            List.filterMap
+                (\i ->
+                    if modBy 2 (bits // pow2 i) == 1 then
+                        Array.get i modArr
+
+                    else
+                        Nothing)
+                (List.range 0 (Array.length modArr - 1))
+        go xs line col acc =
+            case xs of
+
+                dl :: ds :: len :: ty :: md :: rest ->
+                    let
+                        l = line + dl
+                        c =
+                            if dl == 0 then
+                                col + ds
+
+                            else
+                                ds
+                        kind =
+                            kindOf
+                                (Maybe.withDefault "" (Array.get ty typeArr))
+                                (if md == 0 then
+                                    []
+
+                                else
+                                    modNames md)
+                        acc2 =
+                            if kind == "" || len <= 0 then
+                                acc
+
+                            else
+                                { line = l
+                                , start = toCol l c
+                                , end = toCol l (c + len)
+                                , kind = kind
+                                }
+                                    :: acc
+                    in
+                        go rest l c acc2
+
+                _ ->
+                    List.reverse acc
+    in
+        go data 0 0 []
+
+
+pow2 : Int -> Int
+pow2 n =
+    if n <= 0 then
+        1
+
+    else
+        2 * pow2 (n - 1)
+
+
+-- ── Built-in colouring ─────────────────────────────────────────────
+strings : String
+strings =
+    "\"(?:[^\"\\\\]|\\\\.)*\"?"
+
+
+singleQuoted : String
+singleQuoted =
+    "'(?:[^'\\\\]|\\\\.)*'?"
+
+
+numbers : String
+numbers =
+    "\\b(?:0[xX][0-9a-fA-F_]+|[0-9][0-9_]*(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\\b"
+
+
+brackets : String
+brackets =
+    "[()\\[\\]{}]"
+
+
+compile : String -> Regex
+compile p =
+    Result.withDefault Regex.never (Regex.fromString p)
+
+
+{-| The languages that write `//` comments also have `/* */` comments and
+backquoted strings (Go, JavaScript). -}
+slashRegex : Regex
+slashRegex =
+    compile
+        ("//.*|/\\*.*?(?:\\*/|$)|" ++ strings ++ "|" ++ singleQuoted
+            ++ "|`[^`]*`?|"
+            ++ numbers
+            ++ "|"
+            ++ brackets)
+
+
+hashRegex : Regex
+hashRegex =
+    compile
+        ("#.*|" ++ strings ++ "|" ++ singleQuoted ++ "|" ++ numbers ++ "|"
+            ++ brackets)
+
+
+dashRegex : Regex
+dashRegex =
+    compile
+        ("--.*|" ++ strings ++ "|" ++ singleQuoted ++ "|" ++ numbers ++ "|"
+            ++ brackets)
+
+
+{-| JSON and other files with no comment token: strings, numbers, brackets. -}
+plainRegex : Regex
+plainRegex =
+    compile (strings ++ "|" ++ numbers ++ "|" ++ brackets)
+
+
+quoteMeta : String -> String
+quoteMeta s =
+    String.concat
+        (List.map
+            (\c ->
+                if String.contains (String.fromChar c) "\\.+*?()|[]{}^$" then
+                    "\\" ++ String.fromChar c
+
+                else
+                    String.fromChar c)
+            (String.toList s))
+
+
+regexFor : String -> Comment.Token -> Regex
+regexFor lang token =
+    if lang == "json" then
+        plainRegex
+
+    else
+        case token of
+
+            Comment.Line "//" ->
+                slashRegex
+
+            Comment.Line "#" ->
+                hashRegex
+
+            Comment.Line "--" ->
+                dashRegex
+
+            Comment.Line t ->
+                compile
+                    (quoteMeta t ++ ".*|" ++ strings ++ "|" ++ numbers ++ "|"
+                        ++ brackets)
+
+            Comment.Pair a b ->
+                compile
+                    (quoteMeta a ++ ".*?(?:" ++ quoteMeta b ++ "|$)|" ++ strings
+                        ++ "|"
+                        ++ numbers
+                        ++ "|"
+                        ++ brackets)
+
+
+{-| The built-in colouring of one piece of a line: `text` starts at column
+`start` of line `line`. `lang` is the file's language name (`Kite.Comment`),
+"" for a file Kite does not know, which gets no colours. Each line is read on
+its own: a string or a comment that spans lines is coloured on its first line
+only. -}
+fallback : String -> Comment.Token -> Int -> Int -> String -> List Token
+fallback lang token line start text =
+    if lang == "" || lang == "markdown" || lang == "text" then
+        []
+
+    else
+        List.filterMap
+            (\mt ->
+                let
+                    first = String.left 1 mt.match
+                    kind =
+                        if first == "\"" || first == "'" || first == "`" then
+                            "string"
+
+                        else if String.contains first "0123456789" then
+                            "number"
+
+                        else if String.contains first "()[]{}" then
+                            "bracket"
+
+                        else
+                            "comment"
+                in
+                    if mt.match == "" then
+                        Nothing
+
+                    else
+                        Just
+                            { line = line
+                            , start = start + mt.index
+                            , end = start + mt.index + String.length mt.match
+                            , kind = kind
+                            })
+            (Regex.findAllMatches (regexFor lang token) text)

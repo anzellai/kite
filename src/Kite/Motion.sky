@@ -42,7 +42,7 @@ type Step s
 -- ── Characters ─────────────────────────────────────────────────────
 charAt : Buffer -> Pos -> Char
 charAt buf p =
-    case String.toList (String.slice p.col (p.col + 1) (Buffer.get p.line buf)) of
+    case String.toList (Buffer.sliceLine p.line p.col (p.col + 1) buf) of
 
         c :: _ ->
             c
@@ -81,7 +81,15 @@ lastPos buf =
         pos l (S.lineLen l buf)
 
 
-{-| Scan forward from `p` (included) until `f` says Found. -}
+{-| Code points a scan reads from a line at a time: a scan that stops near
+its start never reads the rest of a long line. -}
+scanWindow : Int
+scanWindow =
+    512
+
+
+{-| Scan forward from `p` (included) until `f` says Found. A line is read in
+windows of `scanWindow` code points, then its line break. -}
 scanFwd : Buffer -> Pos -> s -> (Char -> s -> Step s) -> Maybe Pos
 scanFwd buf p s0 f =
     let
@@ -91,16 +99,28 @@ scanFwd buf p s0 f =
                 Nothing
 
             else
+                window l col (Buffer.lineLength l buf) s
+        window l col len s =
+            if col >= len then
+                charLoop l col len [ '\n' ] s
+
+            else
                 charLoop
                     l
                     col
-                    (List.drop col (String.toList (Buffer.get l buf) ++ [ '\n' ]))
+                    len
+                    (String.toList
+                        (Buffer.sliceLine l col (col + scanWindow) buf))
                     s
-        charLoop l col cs s =
+        charLoop l col len cs s =
             case cs of
 
                 [] ->
-                    lineLoop (l + 1) 0 s
+                    if col > len then
+                        lineLoop (l + 1) 0 s
+
+                    else
+                        window l col len s
 
                 c :: rest ->
                     case f c s of
@@ -109,7 +129,7 @@ scanFwd buf p s0 f =
                             Just (pos l col)
 
                         Continue s2 ->
-                            charLoop l (col + 1) rest s2
+                            charLoop l (col + 1) len rest s2
     in
         lineLoop p.line p.col s0
 
@@ -124,20 +144,39 @@ scanBwd buf p s0 f =
 
             else
                 let
-                    cs = String.toList (Buffer.get l buf) ++ [ '\n' ]
+                    len = Buffer.lineLength l buf
                     c0 =
                         if col < 0 then
-                            List.length cs - 1
+                            len
 
                         else
-                            min col (List.length cs - 1)
+                            min col len
                 in
-                    charLoop l c0 (List.reverse (List.take (c0 + 1) cs)) s
+                    if c0 >= len then
+                        charLoop l c0 [ '\n' ] s
+
+                    else
+                        window l c0 s
+        -- Columns c0 down to c0 - scanWindow + 1, last first.
+        window l c0 s =
+            let
+                from = max 0 (c0 + 1 - scanWindow)
+            in
+                charLoop
+                    l
+                    c0
+                    (List.reverse
+                        (String.toList (Buffer.sliceLine l from (c0 + 1) buf)))
+                    s
         charLoop l col cs s =
             case cs of
 
                 [] ->
-                    lineLoop (l - 1) (-1) s
+                    if col < 0 then
+                        lineLoop (l - 1) (-1) s
+
+                    else
+                        window l col s
 
                 c :: rest ->
                     case f c s of
@@ -271,10 +310,17 @@ wordPrev long buf h =
 -- ── Line motions ───────────────────────────────────────────────────
 firstNonBlank : Buffer -> Int -> Int
 firstNonBlank buf l =
-    let
-        text = Buffer.get l buf
-    in
-        String.length text - String.length (String.trimStart text)
+    case findFwd buf (pos l 0) (\c -> c /= ' ' && c /= '\t' && c /= '\r') of
+
+        Just p ->
+            if p.line == l then
+                p.col
+
+            else
+                Buffer.lineLength l buf
+
+        Nothing ->
+            Buffer.lineLength l buf
 
 
 lineEndCol : Buffer -> Int -> Int
@@ -286,8 +332,20 @@ lineEndCol buf l =
 findChar : FindKind -> String -> Buffer -> Pos -> Maybe Pos
 findChar kind ch buf h =
     let
-        line = Buffer.get h.line buf
-        idxs = String.indexes ch line
+        -- On a long line, the 64 Ki code points each side of the head.
+        ( line, start ) =
+            if Buffer.isLong h.line buf then
+                ( Buffer.sliceLine
+                      h.line
+                      (max 0 (h.col - 65536))
+                      (h.col + 65536)
+                      buf
+                , max 0 (h.col - 65536)
+                )
+
+            else
+                ( Buffer.get h.line buf, 0 )
+        idxs = List.map (\i -> i + start) (String.indexes ch line)
     in
         case kind of
 
@@ -311,7 +369,12 @@ findChar kind ch buf h =
 
 isBlankLine : Buffer -> Int -> Bool
 isBlankLine buf l =
-    String.trim (Buffer.get l buf) == ""
+    if Buffer.isLong l buf then
+        String.trim (Buffer.sliceLine l 0 4096 buf) == ""
+            && String.trim (Buffer.get l buf) == ""
+
+    else
+        String.trim (Buffer.get l buf) == ""
 
 
 paragraphNext : Buffer -> Int -> Int
@@ -433,21 +496,20 @@ the head on its line). -}
 matchBracket : Buffer -> Pos -> Maybe Pos
 matchBracket buf h =
     let
-        line = Buffer.get h.line buf
         onBracket =
             if isBracket (charAt buf h) then
                 Just h
 
             else
-                List.head
-                    (List.filterMap
-                        (\( i, c ) ->
-                            if i > h.col && isBracket c then
-                                Just (pos h.line i)
+                findFwd buf h (\c -> c == '\n' || isBracket c)
+                    |> Maybe.andThen
+                           (\p ->
+                               if p.line == h.line
+                                   && p.col < Buffer.lineLength h.line buf then
+                                   Just p
 
-                            else
-                                Nothing)
-                        (List.indexedMap (\i c -> ( i, c )) (String.toList line)))
+                               else
+                                   Nothing)
     in
         case onBracket of
 
@@ -576,9 +638,22 @@ longWordUnder buf p =
 
 
 wordObject : Bool -> Bool -> Buffer -> Pos -> Maybe Sel
-wordObject long inner buf p =
+wordObject long inner buf p0 =
     let
-        line = Buffer.get p.line buf
+        -- A long line is read 4096 code points each side of the column.
+        ( line, start ) =
+            if Buffer.isLong p0.line buf then
+                ( Buffer.sliceLine
+                      p0.line
+                      (max 0 (p0.col - 4096))
+                      (p0.col + 4096)
+                      buf
+                , max 0 (p0.col - 4096)
+                )
+
+            else
+                ( Buffer.get p0.line buf, 0 )
+        p = { p0 | col = p0.col - start }
         chars = String.toList line
         len = List.length chars
         cats = List.map (category long) chars
@@ -615,19 +690,25 @@ wordObject long inner buf p =
             Nothing
 
         else if inner || c0 == 0 then
-            Just { anchor = pos p.line left, head = pos p.line right }
+            Just
+                { anchor = pos p.line (start + left)
+                , head = pos p.line (start + right)
+                }
 
         else
             let
                 r2 = blanksRight right
             in
                 if r2 > right then
-                    Just { anchor = pos p.line left, head = pos p.line r2 }
+                    Just
+                        { anchor = pos p.line (start + left)
+                        , head = pos p.line (start + r2)
+                        }
 
                 else
                     Just
-                        { anchor = pos p.line (blanksLeft left)
-                        , head = pos p.line right
+                        { anchor = pos p.line (start + blanksLeft left)
+                        , head = pos p.line (start + right)
                         }
 
 

@@ -153,3 +153,21 @@ Ctrl-C in a terminal without the kitty keyboard protocol writes every unsaved
 buffer to the instance's copy in the store (a scratch buffer to
 `scratch-<id>-<n>.kite-recover` there), prints the paths and exits with
 status 1; the next Kite on the file offers the copy (see the README).
+
+## Long lines
+
+A line of more than 16 KB (a minified file, a one-line JSON dump) is held as a
+rope: pieces of about 1,000 characters, in blocks of about 64 pieces. A key
+reads and copies only the pieces at the cursor, and the screen reads only the
+part of the line it shows, so a key costs about the same at any column of a
+10 MB line. An undo step shares every piece it did not change. A write joins
+the pieces once (linear in the size of the file).
+
+For a large document (a long line, or more than 100,000 lines) the language
+server gets the text at most every 250 ms while you type, and always before a
+request and a save.
+
+Limits: on a long line that holds a tab, the screen measures the line from its
+start to the cursor (tabs depend on their column); `mi"` and the other quote
+objects read the whole line; `f`, `t` and the word objects look at most 64 Ki
+and 4 Ki characters each side of the cursor.

@@ -28,6 +28,24 @@ warning = "#f9e2af"       # diagnostics: warning sign and underline
 info = "#89dceb"          # diagnostics: info and hint
 hint = "#94e2d5"
 popup = "#313244"         # hover, signature help and completion
+# Highlighting (docs/highlighting.md). No grammar files: colours come from the
+# language server's semantic tokens, else from a small built-in colouring
+# (comments, strings, numbers, brackets).
+syntax-keyword = "#cba6f7"
+syntax-string = "#a6e3a1"
+syntax-comment = "#7f849c"
+syntax-number = "#fab387"
+syntax-type = "#f9e2af"
+syntax-function = "#89b4fa"
+syntax-variable = "#cdd6f4"
+syntax-parameter = "#eba0ac"
+syntax-property = "#b4befe"
+syntax-namespace = "#89dceb"
+syntax-constant = "#fab387"
+syntax-operator = "#89dceb"
+syntax-macro = "#f38ba8"
+syntax-attribute = "#f9e2af"
+syntax-bracket = "#9399b2"
 
 [editor]
 tab-width = 4             # cells of a tab; the indent of a file with no indented line (a file keeps its own style: docs/files.md)

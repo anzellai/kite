@@ -24,8 +24,10 @@ module Kite.Editor exposing
     , Target
     , WriteResult(..)
     , bodyRows
+    , textWidth
     , currentDoc
     , displayCol
+    , highlights
     , gutterWidth
     , init
     , isDirty
@@ -76,6 +78,7 @@ import Sky.Core.Tuple as Tuple
 import Kite.Buffer as Buffer exposing (Buffer)
 import Kite.Comment as Comment
 import Kite.Config as Config exposing (Config)
+import Kite.Highlight as Hl
 import Kite.Keymap as Keymap
 import Kite.Lsp.Edit as LspEdit exposing (LspPos, TextEdit)
 import Kite.Lsp.Protocol as P
@@ -217,6 +220,7 @@ type alias Doc =
     , recovered : List String
     , recoverVersion : Int
     , recoverAt : String
+    , semantic : Maybe Semantic
     }
 
 {-| The buffer as it was read, while the stamp's digest is "": the file's
@@ -253,6 +257,16 @@ type LspStatus
     | LspFailed String
     | LspOff
 
+{-| The semantic tokens a server gave for a document: by line, for the text
+of document version `version`, lines `top` up to `bottom` (the whole
+document when the server answered `full`). -}
+type alias Semantic =
+    { version : Int
+    , top : Int
+    , bottom : Int
+    , lines : Dict Int (List Hl.Token)
+    }
+
 type alias DocSync =
     { uri : String
     , lspVersion : Int
@@ -288,6 +302,7 @@ type LspReq
     | ReqFormat { docId : Int, version : Int, save : Maybe Bool }
     | ReqExecute
     | ReqShutdown
+    | ReqSemantic { docId : Int, version : Int, top : Int, bottom : Int }
 
 type alias Pending =
     { key : String
@@ -398,6 +413,8 @@ type Msg
     | FileLoaded { path : String, line : Int, col : Int } (Result Error Loaded)
     | FileSaved { docId : Int, path : String, version : Int, quitAfter : Bool } (Result Error WriteResult)
     | RecoverTick Int
+    | SyncTick Int
+    | SemanticTick Int
     | RecoverWritten String (Result Error ())
     | CheckDisk
     | DiskStats (List { docId : Int, path : String, stamp : Maybe Stamp })
@@ -460,6 +477,9 @@ type alias Model =
     , log : List String
     , writeForce : Bool
     , diskRefusal : String
+    , syncToken : Int
+    , semToken : Int
+    , semFor : ( Int, Int, Int )
     }
 
 type alias Boot =
@@ -546,6 +566,7 @@ newDoc id path buffer finalNewline isNew =
     , recovered = []
     , recoverVersion = -1
     , recoverAt = ""
+    , semantic = Nothing
     }
 
 
@@ -625,6 +646,9 @@ init boot =
             , log = []
             , writeForce = False
             , diskRefusal = ""
+            , syncToken = 0
+            , semToken = 0
+            , semFor = ( 0, -1, -1 )
             }
     in
         ( model
@@ -731,19 +755,261 @@ characters (CJK, emoji) two cells and a cluster (a base character with its
 combining marks, an emoji ZWJ sequence) the cells of its base. -}
 displayCol : Int -> String -> Int -> Int
 displayCol tabWidth line col =
-    if not (String.contains "\t" line) && not (Width.hasWide line) then
-        min col (String.length line)
+    Buffer.displayColText tabWidth line col
 
-    else
-        List.foldl
-            (\c w ->
-                if c == "\t" then
-                    w + tabWidth - modBy tabWidth w
+
+-- ── Highlighting ───────────────────────────────────────────────────
+{-| The highlight tokens of lines `top` up to (not including) `bottom`, by
+line, for a text area `width` cells wide. They come from the language
+server's semantic tokens when the document has them, else from the built-in
+colouring (`Kite.Highlight.fallback`) of the visible lines: of the whole
+line, or on a long line only of the piece on screen. -}
+highlights : Model -> Doc -> Int -> Int -> Int -> Dict Int (List Hl.Token)
+highlights m d top bottom width =
+    case d.semantic of
+
+        Just sem ->
+            if Dict.isEmpty sem.lines then
+                builtinHighlights m d top bottom width
+
+            else
+                sem.lines
+
+        Nothing ->
+            builtinHighlights m d top bottom width
+
+
+builtinHighlights : Model -> Doc -> Int -> Int -> Int -> Dict Int (List Hl.Token)
+builtinHighlights m d top bottom width =
+    let
+        lang =
+            if d.lang /= "" then
+                d.lang
+
+            else
+                Comment.languageOf d.path
+        token = Comment.tokenFor m.config.comments d.path
+        last = min bottom (Buffer.lineCount d.buffer)
+        one l =
+            if Buffer.isLong l d.buffer then
+                let
+                    ( c0, _ ) =
+                        Buffer.colAtDisplay
+                            m.config.editor.tabWidth
+                            l
+                            d.left
+                            d.buffer
+                in
+                    Hl.fallback
+                        lang
+                        token
+                        l
+                        c0
+                        (Buffer.sliceLine l c0 (c0 + 2 * width + 64) d.buffer)
+
+            else
+                Hl.fallback lang token l 0 (Buffer.get l d.buffer)
+    in
+        if lang == "" then
+            Dict.empty
+
+        else
+            Dict.fromList
+                (List.map (\l -> ( l, one l )) (List.range top (last - 1)))
+
+
+{-| Semantic tokens of the current document, when its server has them: the
+whole document (`full`), or for a large document (or a server with only
+`range`) the lines on screen with 40 lines each side. A change or a scroll out
+of the covered lines asks again 150 ms after the last one (`SemanticTick`);
+one request at a time per document. -}
+semanticCheck : Model -> ( Model, List Effect )
+semanticCheck m =
+    let
+        d = currentDoc m
+        stamp = ( d.id, d.version, d.top )
+    in
+        if stamp == m.semFor then
+            plain m
+
+        else
+            case semanticServer d m of
+
+                Just s ->
+                    if semanticInFlight d m || not (semanticStale s d m) then
+                        plain m
+
+                    else
+                        let
+                            token = m.semToken + 1
+                        in
+                            ( { m | semToken = token, semFor = stamp }
+                            , [ Later { ms = 150, msg = SemanticTick token } ]
+                            )
+
+                Nothing ->
+                    plain m
+
+
+semanticServer : Doc -> Model -> Maybe LspServer
+semanticServer d m =
+    case serverOf d m of
+
+        Just s ->
+            if s.status == LspReady
+                && (s.caps.semanticFull || s.caps.semanticRange)
+                && Dict.member d.id s.docs then
+                Just s
+
+            else
+                Nothing
+
+        Nothing ->
+            Nothing
+
+
+semanticInFlight : Doc -> Model -> Bool
+semanticInFlight d m =
+    List.any
+        (\p ->
+            case p.req of
+
+                ReqSemantic r ->
+                    r.docId == d.id
+
+                _ ->
+                    False)
+        m.lspPending
+
+
+{-| Ask for lines (range) rather than the whole document. -}
+semanticByRange : LspServer -> Doc -> Bool
+semanticByRange s d =
+    s.caps.semanticRange && (not s.caps.semanticFull || Buffer.isLarge d.buffer)
+
+
+semanticStale : LspServer -> Doc -> Model -> Bool
+semanticStale s d m =
+    case d.semantic of
+
+        Nothing ->
+            True
+
+        Just sem ->
+            sem.version /= d.version
+                || (semanticByRange s d
+                       && (d.top < sem.top || d.top + bodyRows m > sem.bottom))
+
+
+requestSemantic : Model -> ( Model, List Effect )
+requestSemantic m =
+    let
+        d = currentDoc m
+    in
+        case semanticServer d m of
+
+            Just s ->
+                if semanticInFlight d m || not (semanticStale s d m) then
+                    plain m
+
+                else if semanticByRange s d then
+                    let
+                        top = max 0 (d.top - 40)
+                        bottom =
+                            min
+                                (Buffer.lineCount d.buffer)
+                                (d.top + bodyRows m + 40)
+                    in
+                        sendRequest
+                            s.key
+                            (ReqSemantic
+                                { docId = d.id
+                                , version = d.version
+                                , top = top
+                                , bottom = bottom
+                                })
+                            "textDocument/semanticTokens/range"
+                            (P.semanticRangeParams (docUri m d) top bottom)
+                            m
 
                 else
-                    w + Width.clusterWidth c)
-            0
-            (Width.clusters (String.left (Width.clusterStart line col) line))
+                    sendRequest
+                        s.key
+                        (ReqSemantic
+                            { docId = d.id
+                            , version = d.version
+                            , top = 0
+                            , bottom = Buffer.lineCount d.buffer
+                            })
+                        "textDocument/semanticTokens/full"
+                        (P.docParams (docUri m d))
+                        m
+
+            Nothing ->
+                plain m
+
+
+onSemantic : String -> { docId : Int, version : Int, top : Int, bottom : Int } -> Encode.Value -> Model -> Model
+onSemantic key r v m =
+    case ( Dict.get key m.lsp, List.filter (\x -> x.id == r.docId) m.docs ) of
+
+        ( Just s, d :: _ ) ->
+            let
+                enc = s.caps.encoding
+                data =
+                    Result.withDefault [] (Decode.decodeValue P.semanticData v)
+                toCol l unit =
+                    if enc == "utf-32" then
+                        unit
+
+                    else
+                        LspEdit.toCol
+                            enc
+                            (Buffer.sliceLine l 0 (unit + 1) d.buffer)
+                            unit
+                toks =
+                    Hl.decodeSemantic
+                        s.caps.semanticTypes
+                        s.caps.semanticMods
+                        toCol
+                        data
+                lines =
+                    List.foldr
+                        (\t acc ->
+                            Dict.insert
+                                t.line
+                                (t :: Maybe.withDefault [] (Dict.get t.line acc))
+                                acc)
+                        Dict.empty
+                        toks
+            in
+                storeSemantic r lines m
+
+        _ ->
+            m
+
+
+storeSemantic : { docId : Int, version : Int, top : Int, bottom : Int } -> Dict Int (List Hl.Token) -> Model -> Model
+storeSemantic r lines m =
+    { m
+        | docs =
+            List.map
+                (\d ->
+                    if d.id == r.docId then
+                        { d
+                            | semantic =
+                                Just
+                                    { version = r.version
+                                    , top = r.top
+                                    , bottom = r.bottom
+                                    , lines = lines
+                                    }
+                        }
+
+                    else
+                        d)
+                m.docs
+    }
 
 
 -- ── Update ─────────────────────────────────────────────────────────
@@ -751,13 +1017,13 @@ update : Msg -> Model -> ( Model, List Effect )
 update msg model =
     let
         ( m, effects ) = step msg model
-        ( m2, syncEffects ) = syncDocs m
+        ( m2, syncEffects ) = syncDocsWith False m
         ( m3, recoverEffects ) =
             recoverSync model m2 (effects ++ syncEffects)
+        ( m4, semEffects ) =
+            semanticCheck (scrollIntoView (snapSelection m3))
     in
-        ( scrollIntoView (snapSelection m3)
-        , recoverEffects ++ effects ++ syncEffects
-        )
+        ( m4, recoverEffects ++ effects ++ syncEffects ++ semEffects )
 
 
 {-| Keep the selection's ends on cluster starts (a motion by code points may
@@ -825,6 +1091,20 @@ step msg m =
 
         FileSaved info result ->
             onFileSaved info result m
+
+        SyncTick token ->
+            if token /= m.syncToken then
+                plain m
+
+            else
+                syncDocsWith True m
+
+        SemanticTick token ->
+            if token /= m.semToken then
+                plain m
+
+            else
+                requestSemantic m
 
         RecoverTick token ->
             if token /= m.recoverToken then
@@ -1000,11 +1280,7 @@ scrollIntoView m =
                 top0
         top = max 0 (min top1 (Buffer.lineCount d.buffer - 1))
         width = textWidth m d
-        x =
-            displayCol
-                m.config.editor.tabWidth
-                (Buffer.get h.line d.buffer)
-                h.col
+        x = Buffer.displayCol m.config.editor.tabWidth h.line h.col d.buffer
         left =
             if x < d.left then
                 x
@@ -1754,16 +2030,7 @@ runAction action m =
                             m)
 
                 "move_right" ->
-                    plain
-                        (moveHead
-                            (S.clampNormal
-                                buf
-                                (pos
-                                    h.line
-                                    (Width.nextCluster
-                                        (Buffer.get h.line buf)
-                                        h.col)))
-                            m)
+                    plain (moveHead (S.clampNormal buf (S.nextPos buf h)) m)
 
                 "move_down" ->
                     plain (moveVertical 1 m)
@@ -2215,7 +2482,7 @@ afterPos buf p =
         pos p.line (S.lineLen p.line buf)
 
     else
-        pos p.line (Width.nextCluster (Buffer.get p.line buf) p.col)
+        S.nextPos buf p
 
 
 reverseFind : FindKind -> FindKind
@@ -3148,8 +3415,10 @@ insertKeyDefault k m =
         d = currentDoc m
         buf = d.buffer
         h = d.sel.head
-        line = Buffer.get h.line buf
-        len = String.length line
+        -- The whole line only for the keys that need it (Enter): a long line
+        -- is never read in full for a typed character.
+        lineText _ = Buffer.get h.line buf
+        len = Buffer.lineLength h.line buf
         typeText t =
             let
                 ( b2, p ) = S.insertAt h t buf
@@ -3165,6 +3434,7 @@ insertKeyDefault k m =
 
             "ret" ->
                 let
+                    line = lineText ()
                     indent = leadingWs line
                     first = String.left h.col line
                     rest = String.trimStart (String.dropLeft h.col line)
@@ -3220,7 +3490,9 @@ insertKeyDefault k m =
 
                 else
                     let
-                        before = String.left h.col line
+                        -- At most 4096 code points before the cursor.
+                        from = max 0 (h.col - 4096)
+                        before = Buffer.sliceLine h.line from h.col buf
                         noBlank = String.trimEnd before
                         chars = List.reverse (String.toList noBlank)
                         isW c = Char.isAlpha c || Char.isDigit c || c == '_'
@@ -3241,7 +3513,7 @@ insertKeyDefault k m =
 
                                 [] ->
                                     0
-                        start = String.length noBlank - wordLen
+                        start = from + String.length noBlank - wordLen
                         p = pos h.line start
                     in
                         setDoc
@@ -6436,6 +6708,76 @@ sendRequest key req method params m0 =
 since the server last saw it. Runs after every update. -}
 syncDocs : Model -> ( Model, List Effect )
 syncDocs m =
+    syncDocsWith True m
+
+
+{-| Bring the servers' copies of the documents up to date. A large document
+(a long line, or many lines) is sent at most every `syncDelay` ms while it
+changes, not on every key (`force` sends it now: before a request, a save,
+when the timer fires). A server that failed or is off gets nothing. -}
+syncDocsWith : Bool -> Model -> ( Model, List Effect )
+syncDocsWith force m0 =
+    let
+        waiting =
+            not force
+                && List.any
+                       (\d ->
+                           d.lspKey /= "" && Buffer.isLarge d.buffer
+                               && (case Dict.get d.lspKey m0.lsp of
+
+                                      Just s ->
+                                          case Dict.get d.id s.docs of
+
+                                              Just sync ->
+                                                  sync.stamp /= d.version
+                                                      && serverLive s
+
+                                              Nothing ->
+                                                  False
+
+                                      Nothing ->
+                                          False))
+                       m0.docs
+        m =
+            if waiting then
+                { m0 | syncToken = m0.syncToken + 1 }
+
+            else
+                m0
+        ( m2, effects ) = syncDocsNow (not force) m
+    in
+        if waiting then
+            ( m2
+            , effects
+                  ++ [ Later { ms = syncDelay, msg = SyncTick m.syncToken } ]
+            )
+
+        else
+            ( m2, effects )
+
+
+{-| A server that may still get messages (not failed, not off). -}
+serverLive : LspServer -> Bool
+serverLive s =
+    case s.status of
+
+        LspFailed _ ->
+            False
+
+        LspOff ->
+            False
+
+        _ ->
+            True
+
+
+syncDelay : Int
+syncDelay =
+    250
+
+
+syncDocsNow : Bool -> Model -> ( Model, List Effect )
+syncDocsNow skipLarge m =
     Dict.foldl
         (\key s ( acc, effs ) ->
             let
@@ -6454,7 +6796,10 @@ syncDocs m =
                             case Dict.get d.id s.docs of
 
                                 Just sync ->
-                                    if sync.stamp /= d.version then
+                                    if sync.stamp /= d.version
+                                        && not
+                                               (skipLarge
+                                                   && Buffer.isLarge d.buffer) then
                                         Just ( d, sync )
 
                                     else
@@ -6464,7 +6809,17 @@ syncDocs m =
                                     Nothing)
                         (List.filter (\d -> d.lspKey == key) acc.docs)
             in
-                if List.isEmpty closed && List.isEmpty changed then
+                if (List.isEmpty closed && List.isEmpty changed)
+                    || (case s.status of
+
+                           LspFailed _ ->
+                               True
+
+                           LspOff ->
+                               True
+
+                           _ ->
+                               False) then
                     ( acc, effs )
 
                 else
@@ -6765,7 +7120,8 @@ onLspStarted key result m =
                                         "initialize"
                                         (P.initializeParams
                                             (LspEdit.pathToUri s.root)
-                                            rootName)
+                                            rootName
+                                            command)
                                 }
                           ]
                         )
@@ -7173,6 +7529,11 @@ onResponse key req result m =
                         ReqShutdown ->
                             plain m
 
+                        ReqSemantic r ->
+                            -- No colours from this server for this version:
+                            -- keep what there is and do not ask again.
+                            plain (storeSemantic r Dict.empty m)
+
                         _ ->
                             plain
                                 (failLogged
@@ -7181,7 +7542,13 @@ onResponse key req result m =
                                     m)
 
                 Ok v ->
-                    onResult key req v (clearProgress m)
+                    case req of
+
+                        ReqSemantic r ->
+                            plain (onSemantic key r v m)
+
+                        _ ->
+                            onResult key req v (clearProgress m)
 
 
 {-| A reply ends the "definition…" style message its request showed. -}
@@ -7197,6 +7564,9 @@ clearProgress m =
 onResult : String -> LspReq -> Encode.Value -> Model -> ( Model, List Effect )
 onResult key req v m =
     case req of
+
+        ReqSemantic _ ->
+            plain m
 
         ReqGoto what ->
             case Decode.decodeValue P.locationsDecoder v of

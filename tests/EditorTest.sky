@@ -1012,6 +1012,7 @@ loadedNoDigest content =
                         }
                 , writable = True
                 , recover = []
+                , isDir = False
                 }))
         (start "")
 
@@ -1199,6 +1200,7 @@ digestTests =
                                       Just { mtime = 1, size = 8, digest = "d" }
                                   , writable = True
                                   , recover = []
+                                  , isDir = False
                                   }))
                           (start "")
               in

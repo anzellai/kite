@@ -61,6 +61,7 @@ type alias Theme =
     , info : String
     , hint : String
     , popup : String
+    , syntax : Dict String String
     }
 
 type alias Config =
@@ -100,7 +101,32 @@ defaultTheme =
     , info = "#89dceb"
     , hint = "#94e2d5"
     , popup = "#313244"
+    , syntax = Dict.fromList syntaxDefaults
     }
+
+
+{-| The colours of highlighted text, `syntax-<kind>` in `[theme]`. The kinds
+are the ones Kite maps LSP semantic token types to (and the built-in colouring
+of files with no server: comment, string, number, bracket). `syntax-variable`
+is the text colour by default, so plain names stay plain. -}
+syntaxDefaults : List ( String, String )
+syntaxDefaults =
+    [ ( "keyword", "#cba6f7" )
+    , ( "string", "#a6e3a1" )
+    , ( "comment", "#7f849c" )
+    , ( "number", "#fab387" )
+    , ( "type", "#f9e2af" )
+    , ( "function", "#89b4fa" )
+    , ( "variable", "#cdd6f4" )
+    , ( "parameter", "#eba0ac" )
+    , ( "property", "#b4befe" )
+    , ( "namespace", "#89dceb" )
+    , ( "constant", "#fab387" )
+    , ( "operator", "#89dceb" )
+    , ( "macro", "#f38ba8" )
+    , ( "attribute", "#f9e2af" )
+    , ( "bracket", "#9399b2" )
+    ]
 
 
 defaultEditor : EditorOptions
@@ -345,10 +371,11 @@ buildTheme raw =
             , "hint"
             , "popup"
             ]
+        syntaxNames = List.map (\( k, _ ) -> "syntax-" ++ k) syntaxDefaults
         unknown =
             List.filterMap
                 (\k ->
-                    if List.member k names then
+                    if List.member k names || List.member k syntaxNames then
                         Nothing
 
                     else
@@ -377,6 +404,15 @@ buildTheme raw =
         ( info, w20 ) = pick "info" d.info w19
         ( hint, w21 ) = pick "hint" d.hint w20
         ( popup, w22 ) = pick "popup" d.popup w21
+        ( syntax, w23 ) =
+            List.foldl
+                (\( k, def ) ( acc, ws ) ->
+                    let
+                        ( v, ws2 ) = pick ("syntax-" ++ k) def ws
+                    in
+                        ( Dict.insert k v acc, ws2 ))
+                ( Dict.empty, w22 )
+                syntaxDefaults
     in
         ( { background = background
           , text = text
@@ -399,8 +435,9 @@ buildTheme raw =
           , info = info
           , hint = hint
           , popup = popup
+          , syntax = syntax
           }
-        , List.reverse w22
+        , List.reverse w23
         )
 
 

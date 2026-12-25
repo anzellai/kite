@@ -25,6 +25,8 @@ module Kite.Lsp.Protocol exposing
     , errorResponse
     , executeCommandParams
     , formattingParams
+    , semanticData
+    , semanticRangeParams
     , hoverDecoder
     , initializeParams
     , locationsDecoder
@@ -75,6 +77,10 @@ type alias Caps =
     , implementation : Bool
     , references : Bool
     , symbols : Bool
+    , semanticTypes : List String
+    , semanticMods : List String
+    , semanticFull : Bool
+    , semanticRange : Bool
     }
 
 type alias Location =
@@ -142,6 +148,10 @@ defaultCaps =
     , implementation = False
     , references = False
     , symbols = False
+    , semanticTypes = []
+    , semanticMods = []
+    , semanticFull = False
+    , semanticRange = False
     }
 
 
@@ -300,13 +310,25 @@ strings xs =
     Encode.list Encode.string xs
 
 
-initializeParams : String -> String -> Value
-initializeParams rootUri rootName =
+{-| Start-up options for a server that needs them for a feature Kite uses:
+gopls sends semantic tokens only when asked to. -}
+initOptionsFor : String -> Value
+initOptionsFor command =
+    if command == "gopls" || String.endsWith "/gopls" command then
+        Encode.object [ ( "semanticTokens", Encode.bool True ) ]
+
+    else
+        Encode.null
+
+
+initializeParams : String -> String -> String -> Value
+initializeParams rootUri rootName command =
     let
         dyn = Encode.object [ ( "dynamicRegistration", Encode.bool False ) ]
     in
         Encode.object
             [ ( "processId", Encode.null )
+            , ( "initializationOptions", initOptionsFor command )
             , ( "clientInfo"
               , Encode.object
                     [ ( "name", Encode.string "kite" )
@@ -421,6 +443,46 @@ initializeParams rootUri rootName =
                                     ]
                               )
                             , ( "formatting", dyn )
+                            , ( "semanticTokens"
+                              , Encode.object
+                                    [ ( "dynamicRegistration"
+                                      , Encode.bool False
+                                      )
+                                    , ( "requests"
+                                      , Encode.object
+                                            [ ( "range", Encode.bool True )
+                                            , ( "full", Encode.bool True )
+                                            ]
+                                      )
+                                    , ( "tokenTypes"
+                                      , strings semanticTokenTypes
+                                      )
+                                    , ( "tokenModifiers"
+                                      , strings
+                                            [ "declaration"
+                                            , "definition"
+                                            , "readonly"
+                                            , "static"
+                                            , "deprecated"
+                                            , "abstract"
+                                            , "async"
+                                            , "modification"
+                                            , "documentation"
+                                            , "defaultLibrary"
+                                            ]
+                                      )
+                                    , ( "formats", strings [ "relative" ] )
+                                    , ( "overlappingTokenSupport"
+                                      , Encode.bool False
+                                      )
+                                    , ( "multilineTokenSupport"
+                                      , Encode.bool False
+                                      )
+                                    , ( "augmentsSyntaxTokens"
+                                      , Encode.bool False
+                                      )
+                                    ]
+                              )
                             , ( "rename"
                               , Encode.object
                                     [ ( "prepareSupport", Encode.bool False ) ]
@@ -722,6 +784,40 @@ capsDecoder =
                 (triggers "completionProvider")
                 (triggers "signatureHelpProvider")
                 (provided "hoverProvider")
+        semantic =
+            Decode.map
+                (Maybe.withDefault
+                    { types = [], mods = [], full = False, range = False })
+                (opt
+                    "semanticTokensProvider"
+                    (Decode.oneOf
+                        [ Decode.map4
+                              (\ty md fu ra ->
+                                  { types = ty
+                                  , mods = md
+                                  , full = fu
+                                  , range = ra
+                                  })
+                              (Decode.at
+                                  [ "legend", "tokenTypes" ]
+                                  (Decode.list Decode.string))
+                              (Decode.map
+                                  (Maybe.withDefault [])
+                                  (opt
+                                      "legend"
+                                      (withDefault
+                                          []
+                                          "tokenModifiers"
+                                          (Decode.list Decode.string))))
+                              (provided "full")
+                              (provided "range")
+                        , Decode.succeed
+                              { types = []
+                              , mods = []
+                              , full = False
+                              , range = False
+                              }
+                        ]))
         part3 =
             Decode.map5
                 (\def td impl refs syms ->
@@ -739,8 +835,8 @@ capsDecoder =
     in
         Decode.field
             "capabilities"
-            (Decode.map3
-                (\a b c ->
+            (Decode.map4
+                (\a b c sem ->
                     { encoding = a.encoding
                     , sync = a.sync
                     , formatting = a.formatting
@@ -756,10 +852,15 @@ capsDecoder =
                     , implementation = c.impl
                     , references = c.refs
                     , symbols = c.syms
+                    , semanticTypes = sem.types
+                    , semanticMods = sem.mods
+                    , semanticFull = sem.full && not (List.isEmpty sem.types)
+                    , semanticRange = sem.range && not (List.isEmpty sem.types)
                     })
                 part1
                 part2
-                part3)
+                part3
+                semantic)
 
 
 {-| `publishDiagnostics` params: the file URI and its diagnostics. -}
@@ -1037,3 +1138,53 @@ codeActionDecoder =
 codeActionsDecoder : Decoder (List CodeAction)
 codeActionsDecoder =
     Decode.oneOf [ Decode.list codeActionDecoder, Decode.null [] ]
+
+
+{-| The token types Kite asks for (the standard LSP list). -}
+semanticTokenTypes : List String
+semanticTokenTypes =
+    [ "namespace"
+    , "type"
+    , "class"
+    , "enum"
+    , "interface"
+    , "struct"
+    , "typeParameter"
+    , "parameter"
+    , "variable"
+    , "property"
+    , "enumMember"
+    , "event"
+    , "function"
+    , "method"
+    , "macro"
+    , "keyword"
+    , "modifier"
+    , "comment"
+    , "string"
+    , "number"
+    , "regexp"
+    , "operator"
+    , "decorator"
+    ]
+
+
+{-| `textDocument/semanticTokens/range` params: lines `top` up to `bottom`. -}
+semanticRangeParams : String -> Int -> Int -> Value
+semanticRangeParams uri top bottom =
+    Encode.object
+        [ ( "textDocument", docId uri )
+        , ( "range"
+          , rangeValue
+                { start = { line = top, character = 0 }
+                , end = { line = bottom, character = 0 }
+                }
+          )
+        ]
+
+
+{-| The `data` of a semantic tokens answer (none for a null answer). -}
+semanticData : Decoder (List Int)
+semanticData =
+    Decode.oneOf
+        [ Decode.field "data" (Decode.list Decode.int), Decode.null [] ]

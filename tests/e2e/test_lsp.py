@@ -239,6 +239,28 @@ def go_completion_struct_field():
 
 
 @test
+def go_semantic_highlighting():
+    with Project("go", ["main.go"]) as p:
+        ready(p)
+        s = p.k.state()
+        eq(s["highlightSource"], "lsp", "gopls gives semantic tokens")
+        hl = {(h["line"], h["col"], h["kind"]) for h in s["highlights"]}
+        ok((1, 1, "keyword") in hl, f"package is a keyword: {sorted(hl)[:8]}")
+        ok((5, 6, "type") in hl, f"Point is a type: {sorted(hl)[:12]}")
+        ok(any(k == "function" for (_, _, k) in hl), "a function")
+        p.k.keys("G")
+        scr = p.k.screen()
+        ok(any(x["style"] == "syntax-keyword" and x["text"] == "package" for x in scr["styles"][0]), scr["styles"][0])
+        # After an edit the tokens follow the new text.
+        n = p.k.keys("G")["cursor"]["line"]
+        s = p.k.keys("ovar Zed = 1<esc>")
+        eq(s["highlightSource"], "lsp", "still from gopls after an edit")
+        hl = {(h["line"], h["col"], h["kind"]) for h in s["highlights"]}
+        ok((n + 1, 1, "keyword") in hl, sorted(hl)[-6:])
+        p.k.keys("u")
+
+
+@test
 def go_format_on_save_and_format():
     d = os.path.realpath(tempfile.mkdtemp(prefix="kite-lsp-"))
     try:

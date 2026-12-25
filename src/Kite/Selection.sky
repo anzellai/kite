@@ -117,7 +117,22 @@ collapse s =
 
 lineLen : Int -> Buffer -> Int
 lineLen l buf =
-    String.length (Buffer.get l buf)
+    Buffer.lineLength l buf
+
+
+{-| The text around column `col` of line `l` and the column where it starts:
+the whole line, or on a long line 64 code points each side (a cluster is
+never that long), so the cluster paths never walk a long line. -}
+around : Int -> Int -> Buffer -> ( String, Int )
+around l col buf =
+    if Buffer.isLong l buf then
+        let
+            start = max 0 (col - 64)
+        in
+            ( Buffer.sliceLine l start (col + 64) buf, start )
+
+    else
+        ( Buffer.get l buf, 0 )
 
 
 {-| Keep a position inside the buffer; the column may sit on the newline. -}
@@ -142,10 +157,10 @@ clampNormal buf p =
 snap : Buffer -> Pos -> Pos
 snap buf p =
     let
-        line = Buffer.get p.line buf
+        ( line, start ) = around p.line p.col buf
     in
         if p.col > 0 && Width.hasJoiners line then
-            { p | col = Width.clusterStart line p.col }
+            { p | col = start + Width.clusterStart line (p.col - start) }
 
         else
             p
@@ -156,10 +171,10 @@ line without clusters, or at the line's end). -}
 clusterEnd : Buffer -> Pos -> Pos
 clusterEnd buf p =
     let
-        line = Buffer.get p.line buf
+        ( line, start ) = around p.line p.col buf
     in
-        if p.col < String.length line && Width.hasJoiners line then
-            { p | col = Width.clusterEnd line p.col }
+        if p.col - start < String.length line && Width.hasJoiners line then
+            { p | col = start + Width.clusterEnd line (p.col - start) }
 
         else
             p
@@ -168,7 +183,10 @@ clusterEnd buf p =
 nextPos : Buffer -> Pos -> Pos
 nextPos buf p =
     if p.col < lineLen p.line buf then
-        { p | col = Width.nextCluster (Buffer.get p.line buf) p.col }
+        let
+            ( line, start ) = around p.line p.col buf
+        in
+            { p | col = start + Width.nextCluster line (p.col - start) }
 
     else if p.line + 1 < Buffer.lineCount buf then
         { line = p.line + 1, col = 0 }
@@ -180,7 +198,10 @@ nextPos buf p =
 prevPos : Buffer -> Pos -> Pos
 prevPos buf p =
     if p.col > 0 then
-        { p | col = Width.clusterStart (Buffer.get p.line buf) (p.col - 1) }
+        let
+            ( line, start ) = around p.line (p.col - 1) buf
+        in
+            { p | col = start + Width.clusterStart line (p.col - 1 - start) }
 
     else if p.line > 0 then
         { line = p.line - 1, col = lineLen (p.line - 1) buf }
@@ -206,28 +227,30 @@ getRange a0 b0 buf =
 
             else
                 ""
-        lastPart l text =
-            if b.col >= String.length text then
-                text ++ nl l
+        -- Columns from `from` of line `l` up to the range's end on it.
+        lastPart l from =
+            let
+                len = lineLen l buf
+            in
+                if b.col >= len then
+                    Buffer.sliceLine l from len buf ++ nl l
 
-            else
-                String.left (b.col + 1) text
+                else
+                    Buffer.sliceLine l from (b.col + 1) buf
     in
         if a.line == b.line then
-            let
-                text = Buffer.get a.line buf
-            in
-                String.dropLeft a.col (lastPart a.line text)
+            lastPart a.line a.col
 
         else
             let
                 firstLine =
-                    String.dropLeft a.col (Buffer.get a.line buf) ++ "\n"
+                    Buffer.sliceLine a.line a.col (lineLen a.line buf) buf
+                        ++ "\n"
                 middle =
                     List.map
                         (\t -> t ++ "\n")
                         (Buffer.slice (a.line + 1) b.line buf)
-                lastLine = lastPart b.line (Buffer.get b.line buf)
+                lastLine = lastPart b.line 0
             in
                 String.concat (firstLine :: middle ++ [ lastLine ])
 
@@ -245,10 +268,15 @@ deleteRange a0 b0 buf =
         a = snap buf (minPos a0 b0)
         b = clusterEnd buf (maxPos a0 b0)
         count = Buffer.lineCount buf
-        prefix = String.left a.col (Buffer.get a.line buf)
-        lastText = Buffer.get b.line buf
+        prefix = Buffer.sliceLine a.line 0 a.col buf
+        lastLen = lineLen b.line buf
     in
-        if b.col >= String.length lastText then
+        if a.line == b.line && b.col < lastLen then
+            -- Inside one line: only the columns change (a long line copies
+            -- only the pieces they touch).
+            Buffer.editLine a.line a.col (b.col + 1) "" buf
+
+        else if b.col >= lastLen then
             if b.line + 1 < count then
                 Buffer.replaceLines
                     a.line
@@ -267,7 +295,7 @@ deleteRange a0 b0 buf =
             Buffer.replaceLines
                 a.line
                 (b.line + 1)
-                [ prefix ++ String.dropLeft (b.col + 1) lastText ]
+                [ prefix ++ Buffer.sliceLine b.line (b.col + 1) lastLen buf ]
                 buf
 
 
@@ -340,31 +368,27 @@ replaceRange a0 b0 text buf =
 the inserted text. -}
 insertAt : Pos -> String -> Buffer -> ( Buffer, Pos )
 insertAt p text buf =
-    let
-        line = Buffer.get p.line buf
-        headPart = String.left p.col line
-        tailPart = String.dropLeft p.col line
-    in
-        case String.split "\n" text of
+    case String.split "\n" text of
 
-            [ one ] ->
-                ( Buffer.set p.line (headPart ++ one ++ tailPart) buf
-                , { p | col = p.col + String.length one }
+        [ one ] ->
+            ( Buffer.editLine p.line p.col p.col one buf
+            , { p | col = p.col + String.length one }
+            )
+
+        parts ->
+            let
+                len = lineLen p.line buf
+                headPart = Buffer.sliceLine p.line 0 p.col buf
+                tailPart = Buffer.sliceLine p.line p.col len buf
+                n = List.length parts
+                firstPart = Maybe.withDefault "" (List.head parts)
+                lastPart =
+                    Maybe.withDefault "" (List.head (List.drop (n - 1) parts))
+                middle = List.take (n - 2) (List.drop 1 parts)
+                newLines =
+                    (headPart ++ firstPart) :: middle
+                        ++ [ lastPart ++ tailPart ]
+            in
+                ( Buffer.replaceLines p.line (p.line + 1) newLines buf
+                , { line = p.line + n - 1, col = String.length lastPart }
                 )
-
-            parts ->
-                let
-                    n = List.length parts
-                    firstPart = Maybe.withDefault "" (List.head parts)
-                    lastPart =
-                        Maybe.withDefault
-                            ""
-                            (List.head (List.drop (n - 1) parts))
-                    middle = List.take (n - 2) (List.drop 1 parts)
-                    newLines =
-                        (headPart ++ firstPart) :: middle
-                            ++ [ lastPart ++ tailPart ]
-                in
-                    ( Buffer.replaceLines p.line (p.line + 1) newLines buf
-                    , { line = p.line + n - 1, col = String.length lastPart }
-                    )

@@ -18,6 +18,12 @@ for now.
   `sky lsp`, clangd and more). Diagnostics, go to definition, references,
   hover, rename, code actions, symbols, completion, signature help and format
   on save. Details: [docs/lsp.md](docs/lsp.md).
+- Highlighting with no grammar files: colours from the language server's
+  semantic tokens, else a small built-in colouring
+  ([docs/highlighting.md](docs/highlighting.md)).
+- Long lines stay fast: a line of megabytes (a minified file, a one-line JSON
+  dump) is held in pieces, so a key reads and copies only the part it needs
+  ([docs/files.md](docs/files.md#long-lines)).
 
 ## Try it
 
@@ -260,6 +266,9 @@ That deletes the first line of `notes.txt` and writes the file.
   runtime tells Esc from Alt sequences that way).
 - The size is read with `stty size` once a second, so a resize can take up to
   a second to redraw at the new size.
-- LSP: whole documents are sent on every change (no incremental sync); no
-  semantic highlighting, inlay hints or workspace symbol search yet; snippet
-  completions are inserted as plain text.
+- LSP: whole documents are sent on a change (no incremental sync; a large
+  document at most every 250 ms while you type); no inlay hints or workspace
+  symbol search yet; snippet completions are inserted as plain text.
+- Highlighting has no grammar files ([docs/highlighting.md](docs/highlighting.md)):
+  semantic tokens from the language server, else a built-in colouring of
+  each line on its own (comments, strings, numbers, brackets).

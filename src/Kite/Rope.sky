@@ -1,0 +1,518 @@
+module Kite.Rope exposing
+    ( Rope
+    , colAtWidth
+    , edit
+    , fromString
+    , hasTabs
+    , isPlain
+    , length
+    , pieceCount
+    , slice
+    , toString
+    , widthTo
+    )
+
+{-| One long line, cut into pieces.
+
+A line of a few megabytes (a minified file, a one-line JSON dump) is held as
+pieces of about `pieceTarget` code points, grouped in blocks of about
+`blockTarget` pieces. The rope keeps the start column and the start cell of
+each block. An edit copies the pieces it touches, the one block that holds
+them and the small arrays of block starts, never the line: a key costs the
+same at any column of any line, and an undo snapshot shares every piece and
+block the edit did not touch.
+
+Pieces are cut where a cluster cannot be split: never before a character that
+joins the one before it (a combining mark, a zero width joiner, the character
+after a zero width joiner). So the width of a run of whole pieces is the sum
+of their widths, when no piece holds a tab (a tab's width depends on its
+column).
+
+-}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Array as Array exposing (Array)
+import Sky.Core.Bytes as Bytes
+import Sky.Core.Char as Char
+import Sky.Core.List as List
+import Sky.Core.String as String
+import Kite.Width as Width
+
+type alias Piece =
+    { text : String
+    , len : Int
+    , width : Int
+    , tab : Bool
+    , ascii : Bool
+    }
+
+type alias Block =
+    { pieces : List Piece
+    , len : Int
+    , width : Int
+    , tabs : Int
+    , odd : Int
+    }
+
+type alias Rope =
+    { blocks : Array Block
+    , starts : Array Int
+    , wstarts : Array Int
+    , len : Int
+    , tabPieces : Int
+    , wideOrJoin : Int
+    }
+
+
+pieceTarget : Int
+pieceTarget =
+    1024
+
+
+pieceMax : Int
+pieceMax =
+    2048
+
+
+pieceMin : Int
+pieceMin =
+    256
+
+
+blockTarget : Int
+blockTarget =
+    64
+
+
+blockMax : Int
+blockMax =
+    128
+
+
+mkPiece : String -> Piece
+mkPiece t =
+    let
+        n = String.length t
+        ascii = Bytes.length t == n
+    in
+        { text = t
+        , len = n
+        , width =
+            if ascii then
+                n
+
+            else
+                Width.strWidth t
+        , tab = String.contains "\t" t
+        , ascii = ascii
+        }
+
+
+{-| True when a piece may not start at column `i` of `s`: the character there
+joins the one before it. -}
+unsafeCut : String -> Int -> Bool
+unsafeCut s i =
+    case String.toList (String.slice (i - 1) (i + 1) s) of
+
+        [ a, b ] ->
+            Width.isJoiner b || Char.toCode a == 0x200D
+
+        _ ->
+            False
+
+
+{-| Cut a text into pieces of about `pieceTarget` code points, at safe
+places. O(n): the slices walk from the runtime's index of the string. -}
+cut : String -> List Piece
+cut s =
+    let
+        total = String.length s
+        safe i tries =
+            if i >= total || tries <= 0 || not (unsafeCut s i) then
+                i
+
+            else
+                safe (i + 1) (tries - 1)
+        go i acc =
+            if i >= total then
+                List.reverse acc
+
+            else
+                let
+                    end = safe (min total (i + pieceTarget)) 64
+                in
+                    go end (mkPiece (String.slice i end s) :: acc)
+    in
+        if s == "" then
+            []
+
+        else if total <= pieceMax then
+            [ mkPiece s ]
+
+        else
+            go 0 []
+
+
+count : (Piece -> Bool) -> List Piece -> Int
+count f ps =
+    List.foldl
+        (\p acc ->
+            if f p then
+                acc + 1
+
+            else
+                acc)
+        0
+        ps
+
+
+mkBlock : List Piece -> Block
+mkBlock ps =
+    { pieces = ps
+    , len = List.foldl (\p acc -> acc + p.len) 0 ps
+    , width = List.foldl (\p acc -> acc + p.width) 0 ps
+    , tabs = count .tab ps
+    , odd = count (\p -> not p.ascii) ps
+    }
+
+
+{-| Group pieces in blocks of `blockTarget` (one block when they fit in
+`blockMax`). -}
+blocksOf : List Piece -> List Block
+blocksOf ps =
+    let
+        go rest acc =
+            case rest of
+
+                [] ->
+                    List.reverse acc
+
+                _ ->
+                    go
+                        (List.drop blockTarget rest)
+                        (mkBlock (List.take blockTarget rest) :: acc)
+    in
+        if List.isEmpty ps then
+            []
+
+        else if List.length ps <= blockMax then
+            [ mkBlock ps ]
+
+        else
+            go ps []
+
+
+build : List Block -> Rope
+build bs =
+    let
+        step b ( ss, ws, ( c, w ) ) =
+            ( c :: ss, w :: ws, ( c + b.len, w + b.width ) )
+        ( startsRev, wRev, ( total, _ ) ) =
+            List.foldl step ( [], [], ( 0, 0 ) ) bs
+    in
+        { blocks = Array.fromList bs
+        , starts = Array.fromList (List.reverse startsRev)
+        , wstarts = Array.fromList (List.reverse wRev)
+        , len = total
+        , tabPieces = List.foldl (\b acc -> acc + b.tabs) 0 bs
+        , wideOrJoin = List.foldl (\b acc -> acc + b.odd) 0 bs
+        }
+
+
+fromString : String -> Rope
+fromString s =
+    build (blocksOf (cut s))
+
+
+toString : Rope -> String
+toString r =
+    String.concat
+        (List.concatMap (\b -> List.map .text b.pieces) (Array.toList r.blocks))
+
+
+length : Rope -> Int
+length r =
+    r.len
+
+
+pieceCount : Rope -> Int
+pieceCount r =
+    List.foldl (\b acc -> acc + List.length b.pieces) 0 (Array.toList r.blocks)
+
+
+{-| True when a piece holds a tab: widths of whole pieces do not add up. -}
+hasTabs : Rope -> Bool
+hasTabs r =
+    r.tabPieces > 0
+
+
+{-| Every character is ASCII and there is no tab: a column is a cell. -}
+isPlain : Rope -> Bool
+isPlain r =
+    r.tabPieces == 0 && r.wideOrJoin == 0
+
+
+blockAt : Int -> Rope -> Block
+blockAt i r =
+    Maybe.withDefault (mkBlock []) (Array.get i r.blocks)
+
+
+startOf : Int -> Rope -> Int
+startOf i r =
+    Maybe.withDefault 0 (Array.get i r.starts)
+
+
+wstartOf : Int -> Rope -> Int
+wstartOf i r =
+    Maybe.withDefault 0 (Array.get i r.wstarts)
+
+
+{-| The last index whose start is at most `c` (binary search). -}
+search : Int -> Array Int -> Int
+search c arr =
+    let
+        n = Array.length arr
+        at i = Maybe.withDefault 0 (Array.get i arr)
+        go lo hi =
+            if lo >= hi then
+                lo
+
+            else
+                let
+                    mid = (lo + hi + 1) // 2
+                in
+                    if at mid <= c then
+                        go mid hi
+
+                    else
+                        go lo (mid - 1)
+    in
+        go 0 (max 0 (n - 1))
+
+
+{-| Columns `a` up to (not including) `b`: the pieces from the block that
+holds `a` on, until `b`. -}
+slice : Int -> Int -> Rope -> String
+slice a0 b0 r =
+    let
+        a = max 0 a0
+        b = min r.len b0
+        nb = Array.length r.blocks
+        pieces ps st acc =
+            case ps of
+
+                [] ->
+                    ( acc, False )
+
+                p :: rest ->
+                    if st >= b then
+                        ( acc, True )
+
+                    else if st + p.len <= a then
+                        pieces rest (st + p.len) acc
+
+                    else
+                        pieces
+                            rest
+                            (st + p.len)
+                            (String.slice (max 0 (a - st)) (b - st) p.text :: acc)
+        go i acc =
+            if i >= nb then
+                acc
+
+            else
+                let
+                    st = startOf i r
+                in
+                    if st >= b then
+                        acc
+
+                    else
+                        let
+                            ( acc2, done ) =
+                                pieces (blockAt i r).pieces st acc
+                        in
+                            if done then
+                                acc2
+
+                            else
+                                go (i + 1) acc2
+    in
+        if b <= a then
+            ""
+
+        else
+            String.concat (List.reverse (go (search a r.starts) []))
+
+
+{-| The pieces of a block before column `c` (block-relative), the piece that
+holds it (the last piece for a column at the end) with its start, and the
+pieces after it. -}
+splitAt : Int -> List Piece -> ( List Piece, Maybe ( Piece, Int ), List Piece )
+splitAt c ps =
+    let
+        go rest st before =
+            case rest of
+
+                [] ->
+                    ( List.reverse before, Nothing, [] )
+
+                p :: more ->
+                    if c < st + p.len || List.isEmpty more then
+                        ( List.reverse before, Just ( p, st ), more )
+
+                    else
+                        go more (st + p.len) (p :: before)
+    in
+        go ps 0 []
+
+
+{-| Replace columns `a` up to (not including) `b` with `text` (no line
+break). Copies the pieces the range touches, the block or blocks that hold
+them, and the arrays of block starts. -}
+edit : Int -> Int -> String -> Rope -> Rope
+edit a0 b0 text r =
+    let
+        a = max 0 (min r.len a0)
+        b = max a (min r.len b0)
+        nb = Array.length r.blocks
+        ba = search a r.starts
+        bb =
+            if b > a then
+                search (b - 1) r.starts
+
+            else
+                ba
+        aRel = a - startOf ba r
+        ( beforeA, pieceA, afterA ) = splitAt aRel (blockAt ba r).pieces
+        ( pieceB, afterB ) =
+            if b > a then
+                let
+                    ( _, pb, after ) =
+                        splitAt (b - 1 - startOf bb r) (blockAt bb r).pieces
+                in
+                    ( pb, after )
+
+            else
+                ( pieceA, afterA )
+        left =
+            case pieceA of
+
+                Just ( p, st ) ->
+                    String.left (aRel - st) p.text
+
+                Nothing ->
+                    ""
+        right =
+            case pieceB of
+
+                Just ( p, st ) ->
+                    String.dropLeft (b - startOf bb r - st) p.text
+
+                Nothing ->
+                    ""
+        mid = left ++ text ++ right
+        -- A small result joins the next piece of its block, so deletes do
+        -- not leave many tiny pieces.
+        ( newPieces, rest ) =
+            case afterB of
+
+                next :: more ->
+                    if String.length mid < pieceMin
+                        && String.length mid + next.len <= pieceMax then
+                        ( cut (mid ++ next.text), more )
+
+                    else
+                        ( cut mid, afterB )
+
+                [] ->
+                    ( cut mid, [] )
+        newBlocks = blocksOf (beforeA ++ newPieces ++ rest)
+        blocks =
+            Array.toList (Array.slice 0 ba r.blocks) ++ newBlocks
+                ++ Array.toList (Array.slice (bb + 1) nb r.blocks)
+    in
+        build blocks
+
+
+{-| The cells from the line start to column `col`, for a rope with no tab
+(whole pieces add up; the last piece is measured up to the column). -}
+widthTo : Int -> Rope -> Int
+widthTo col r =
+    let
+        c = max 0 (min r.len col)
+        i = search c r.starts
+        go ps st w =
+            case ps of
+
+                [] ->
+                    w
+
+                p :: rest ->
+                    if c < st + p.len || List.isEmpty rest then
+                        w
+                            + (if p.ascii then
+                                  c - st
+
+                              else
+                                  Width.strWidth
+                                      (String.left
+                                          (Width.clusterStart p.text (c - st))
+                                          p.text))
+
+                    else
+                        go rest (st + p.len) (w + p.width)
+    in
+        go (blockAt i r).pieces (startOf i r) (wstartOf i r)
+
+
+{-| The column of the cluster that holds cell `x`, and the cell where that
+cluster starts, for a rope with no tab. -}
+colAtWidth : Int -> Rope -> ( Int, Int )
+colAtWidth x0 r =
+    let
+        x = max 0 x0
+        i = search x r.wstarts
+        inPiece p st wst =
+            if p.ascii then
+                let
+                    c = min p.len (max 0 (x - wst))
+                in
+                    ( st + c, wst + c )
+
+            else
+                let
+                    walk cs col w =
+                        case cs of
+
+                            [] ->
+                                ( col, w )
+
+                            cl :: more ->
+                                let
+                                    cw = Width.clusterWidth cl
+                                in
+                                    if w + cw > x then
+                                        ( col, w )
+
+                                    else
+                                        walk
+                                            more
+                                            (col + String.length cl)
+                                            (w + cw)
+                in
+                    walk (Width.clusters p.text) st wst
+        go ps st wst =
+            case ps of
+
+                [] ->
+                    ( st, wst )
+
+                p :: rest ->
+                    if x < wst + p.width || List.isEmpty rest then
+                        inPiece p st wst
+
+                    else
+                        go rest (st + p.len) (wst + p.width)
+    in
+        go (blockAt i r).pieces (startOf i r) (wstartOf i r)

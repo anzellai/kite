@@ -1,4 +1,4 @@
-module Kite.Render exposing (Frame, Span, Style(..), ansi, frame, plainRows)
+module Kite.Render exposing (Frame, Span, Style(..), ansi, frame, plainRows, styledSpans)
 
 {-| Rendering: a pure function of the model (which holds the screen size).
 
@@ -11,10 +11,13 @@ the text the terminal shows.
 
 import Sky.Core.Prelude exposing (..)
 import Sky.Core.Char as Char
+import Sky.Core.Dict as Dict exposing (Dict)
 import Sky.Core.List as List
 import Sky.Core.Regex as Regex exposing (Regex)
 import Sky.Core.String as String
+import Sky.Core.Tuple as Tuple
 import Kite.Buffer as Buffer
+import Kite.Highlight as Hl
 import Kite.Config as Config exposing (Theme)
 import Kite.Editor as E exposing (Mode(..), Model, PromptKind(..))
 import Kite.Picker as Picker
@@ -48,6 +51,7 @@ type Style
     | SUnderInfo
     | SPopup
     | SPopupSel
+    | SToken String
 
 type alias Span =
     { style : Style
@@ -247,29 +251,25 @@ frame m =
         to = S.selTo d.sel
         treeRows = treePanel m body tw
         diags = E.diagnosticsFor d.path m
+        hl = E.highlights m d top (top + body) textW
         bufferRow i =
             let
                 l = top + i
                 lineDiags =
                     List.filter (\x -> x.line <= l && x.endLine >= l) diags
+                sign =
+                    if List.isEmpty lineDiags then
+                        Nothing
+
+                    else
+                        worstOn l lineDiags
             in
                 if l >= Buffer.lineCount d.buffer then
                     fit (gw + textW) SText []
 
-                else if List.isEmpty lineDiags then
-                    gutter m gw l h.line Nothing
-                        ++ lineSpans
-                               tabW
-                               textW
-                               left
-                               from
-                               to
-                               l
-                               (Buffer.get l d.buffer)
-
                 else
-                    gutter m gw l h.line (worstOn l lineDiags)
-                        ++ lineSpansDiag
+                    gutter m gw l h.line sign
+                        ++ rowSpans
                                tabW
                                textW
                                left
@@ -277,7 +277,8 @@ frame m =
                                to
                                l
                                lineDiags
-                               (Buffer.get l d.buffer)
+                               (Maybe.withDefault [] (Dict.get l hl))
+                               d.buffer
         bodyRows =
             List.map2
                 (\tr i -> tr ++ bufferRow i)
@@ -296,8 +297,7 @@ frame m =
                         (max 0 (min (m.cols - 1) cursorX))
                         bodyRows
         cursorX =
-            tw + gw
-                + (E.displayCol tabW (Buffer.get h.line d.buffer) h.col - left)
+            tw + gw + (Buffer.displayCol tabW h.line h.col d.buffer - left)
         promptText = promptLine m
         ( crow, ccol ) =
             case m.mode of
@@ -453,113 +453,22 @@ controlChars =
         (Regex.fromString "[\\x00-\\x08\\x0a-\\x1f\\x7f]")
 
 
-{-| A line as spans. Lines without tabs take a fast path: whole slices, no work
-per character. -}
-lineSpans : Int -> Int -> Int -> Pos -> Pos -> Int -> String -> List Span
-lineSpans tabW width left from to l line =
-    if String.contains "\t" line || Width.hasWide line then
-        lineSpansSlow tabW width left from to l line
+{-| One row of a buffer line: the cells from cell `left`, `width` cells.
 
-    else
-        let
-            shown =
-                if Regex.contains controlChars line then
-                    Regex.replace controlChars "·" line
-
-                else
-                    line
-            len = String.length shown
-            selA =
-                if l > from.line then
-                    0
-
-                else if l == from.line then
-                    from.col
-
-                else
-                    len + 1
-            selB =
-                if l < to.line then
-                    len
-
-                else if l == to.line then
-                    to.col
-
-                else
-                    -1
-            inRange = selA <= selB && selA <= len && selB >= 0
-            spans =
-                if not inRange then
-                    [ text SText shown ]
-
-                else
-                    let
-                        b = min selB (len - 1)
-                        newline =
-                            if selB >= len then
-                                [ text SSelection " " ]
-
-                            else
-                                []
-                    in
-                        List.filter
-                            (\sp -> sp.text /= "")
-                            [ text SText (String.left selA shown)
-                            , text SSelection (String.slice selA (b + 1) shown)
-                            , text SText (String.dropLeft (b + 1) shown)
-                            ]
-                            ++ newline
-        in
-            fit width SText (cutSpans left (left + width) spans)
-
-
-lineSpansSlow : Int -> Int -> Int -> Pos -> Pos -> Int -> String -> List Span
-lineSpansSlow tabW width left from to l line =
+Only the visible piece of the line is read: the column drawn at cell `left`
+comes from `Buffer.colAtDisplay` (on a long line, from the widths of whole
+pieces), and the row reads at most `2 * width + 64` code points from there.
+The style of a cell is, first to last: the selection, a diagnostic underline
+(`ds`, the diagnostics on the line), a highlight token (`toks`, sorted, not
+overlapping), the plain text. -}
+rowSpans : Int -> Int -> Int -> Pos -> Pos -> Int -> List E.Diagnostic -> List Hl.Token -> Buffer.Buffer -> List Span
+rowSpans tabW width left from to l ds toks buf =
     let
-        chars = Width.clusters line
-        len = String.length line
-        inSel col =
-            (l > from.line || (l == from.line && col >= from.col))
-                && (l < to.line || (l == to.line && col <= to.col))
-        step c ( col, x, acc ) =
-            let
-                st =
-                    if inSel col then
-                        SSelection
-
-                    else
-                        SText
-                cell =
-                    if c == "\t" then
-                        String.repeat (tabW - modBy tabW x) " "
-
-                    else
-                        safeCluster c
-            in
-                ( col + String.length c
-                , x + Width.strWidth cell
-                , ( st, cell ) :: acc
-                )
-        ( _, _, cellsRev ) = List.foldl step ( 0, 0, [] ) chars
-        newlineCell =
-            if inSel len then
-                [ ( SSelection, " " ) ]
-
-            else
-                []
-        spans = group (List.reverse cellsRev ++ newlineCell)
-    in
-        fit width SText (cutSpans left (left + width) spans)
-
-
-{-| A line with diagnostics: each character in a diagnostic's range is
-underlined in the colour of its severity (the selection still wins). A range
-with no width marks the character it starts at. -}
-lineSpansDiag : Int -> Int -> Int -> Pos -> Pos -> Int -> List E.Diagnostic -> String -> List Span
-lineSpansDiag tabW width left from to l ds line =
-    let
-        chars = Width.clusters line
-        len = String.length line
+        len = Buffer.lineLength l buf
+        ( c0, x0 ) = Buffer.colAtDisplay tabW l left buf
+        c1 = min len (c0 + 2 * width + 64)
+        win = Buffer.sliceLine l c0 c1 buf
+        atEnd = c1 >= len
         inSel col =
             (l > from.line || (l == from.line && col >= from.col))
                 && (l < to.line || (l == to.line && col <= to.col))
@@ -583,53 +492,214 @@ lineSpansDiag tabW width left from to l ds line =
             in
                 col >= startC && col < endC
         diagAt col =
-            List.head
-                (List.map
-                    .severity
-                    (List.sortBy
-                        (\x -> severityRank x.severity)
-                        (List.filter (covers col) ds)))
-        styleAt col =
-            if inSel col then
-                SSelection
+            if List.isEmpty ds then
+                Nothing
 
             else
-                case diagAt col of
+                List.head
+                    (List.map
+                        .severity
+                        (List.sortBy
+                            (\x -> severityRank x.severity)
+                            (List.filter (covers col) ds)))
+        -- Every column in the window where the style may change.
+        inWin c = c > c0 && c < c1
+        diagBounds =
+            List.concatMap
+                (\x ->
+                    if x.line < l then
+                        [ 0 ]
 
-                    Just sev ->
-                        underStyle sev
-
-                    Nothing ->
-                        SText
-        step c ( col, x, acc ) =
-            let
-                cell =
-                    if c == "\t" then
-                        String.repeat (tabW - modBy tabW x) " "
+                    else if x.endLine == x.line && x.endCol <= x.col then
+                        [ x.col, x.col + 1 ]
 
                     else
-                        safeCluster c
+                        [ x.col, x.endCol ])
+                ds
+        bounds =
+            List.filter
+                inWin
+                ([ from.col, to.col + 1 ] ++ diagBounds
+                    ++ List.concatMap (\t -> [ t.start, t.end ]) toks)
+        cuts = dedupe (List.sort bounds)
+        -- The style of each segment [p, q): tokens are walked once.
+        segs =
+            let
+                go ps rest acc =
+                    case ps of
+
+                        p :: q :: more ->
+                            let
+                                rest2 = dropDone p rest
+                                tokKind =
+                                    case rest2 of
+
+                                        t :: _ ->
+                                            if t.start <= p then
+                                                Just t.kind
+
+                                            else
+                                                Nothing
+
+                                        [] ->
+                                            Nothing
+                                st =
+                                    if inSel p then
+                                        SSelection
+
+                                    else
+                                        case diagAt p of
+
+                                            Just sev ->
+                                                underStyle sev
+
+                                            Nothing ->
+                                                case tokKind of
+
+                                                    Just k ->
+                                                        SToken k
+
+                                                    Nothing ->
+                                                        SText
+                            in
+                                go (q :: more) rest2 (( p, q, st ) :: acc)
+
+                        _ ->
+                            List.reverse acc
             in
-                ( col + String.length c
-                , x + Width.strWidth cell
-                , ( styleAt col, cell ) :: acc
-                )
-        ( _, _, cellsRev ) = List.foldl step ( 0, 0, [] ) chars
+                go
+                    (c0 :: cuts ++ [ c1 ])
+                    (List.filter (\t -> t.end > c0) toks)
+                    []
+        fast = not (String.contains "\t" win) && not (Width.hasWide win)
+        spans =
+            if fast then
+                let
+                    shown =
+                        if Regex.contains controlChars win then
+                            Regex.replace controlChars "·" win
+
+                        else
+                            win
+                in
+                    List.filterMap
+                        (\( p, q, st ) ->
+                            let
+                                t = String.slice (p - c0) (q - c0) shown
+                            in
+                                if t == "" then
+                                    Nothing
+
+                                else
+                                    Just (text st t))
+                        segs
+
+            else
+                let
+                    styleOf col sg =
+                        case sg of
+
+                            ( _, q, st ) :: more ->
+                                if col >= q then
+                                    styleOf col more
+
+                                else
+                                    ( st, sg )
+
+                            [] ->
+                                ( SText, [] )
+                    step c ( col, x, ( sg, acc ) ) =
+                        let
+                            ( st, sg2 ) = styleOf col sg
+                            cell =
+                                if c == "\t" then
+                                    String.repeat (tabW - modBy tabW x) " "
+
+                                else
+                                    safeCluster c
+                        in
+                            ( col + String.length c
+                            , x + Width.strWidth cell
+                            , ( sg2, ( st, cell ) :: acc )
+                            )
+                    ( _, _, ( _, cellsRev ) ) =
+                        List.foldl
+                            step
+                            ( c0, x0, ( segs, [] ) )
+                            (Width.clusters win)
+                in
+                    group (List.reverse cellsRev)
         endCell =
-            if inSel len then
-                [ ( SSelection, " " ) ]
+            if not atEnd then
+                []
+
+            else if inSel len then
+                [ text SSelection " " ]
 
             else
                 case diagAt len of
 
                     Just sev ->
-                        [ ( underStyle sev, " " ) ]
+                        [ text (underStyle sev) " " ]
 
                     Nothing ->
                         []
-        spans = group (List.reverse cellsRev ++ endCell)
     in
-        fit width SText (cutSpans left (left + width) spans)
+        fit
+            width
+            SText
+            (cutSpans
+                (left - x0)
+                (left - x0 + width)
+                (mergeSame (spans ++ endCell)))
+
+
+{-| Join neighbour spans of one style. -}
+mergeSame : List Span -> List Span
+mergeSame spans =
+    case spans of
+
+        a :: b :: rest ->
+            if a.style == b.style then
+                mergeSame ({ a | text = a.text ++ b.text } :: rest)
+
+            else
+                a :: mergeSame (b :: rest)
+
+        _ ->
+            spans
+
+
+{-| The tokens from the first that ends after column `p` (tokens are sorted
+and do not overlap, so their ends rise). -}
+dropDone : Int -> List Hl.Token -> List Hl.Token
+dropDone p ts =
+    case ts of
+
+        t :: more ->
+            if t.end <= p then
+                dropDone p more
+
+            else
+                ts
+
+        [] ->
+            []
+
+
+dedupe : List Int -> List Int
+dedupe xs =
+    case xs of
+
+        a :: b :: rest ->
+            if a == b then
+                dedupe (b :: rest)
+
+            else
+                a :: dedupe (b :: rest)
+
+        _ ->
+            xs
 
 
 -- ── Popups ─────────────────────────────────────────────────────────
@@ -1105,6 +1175,55 @@ plainRows f =
     List.map (\row -> String.concat (List.map .text row)) f.rows
 
 
+{-| The coloured spans of each row (text in a `syntax-<kind>` colour, the
+selection and diagnostic underlines), with the cell where each starts: what
+the MCP `screen` tool reports as `styles`. Plain text is left out. -}
+styledSpans : Frame -> List (List { col : Int, width : Int, style : String, text : String })
+styledSpans f =
+    List.map
+        (\row ->
+            let
+                step sp ( x, acc ) =
+                    let
+                        w = Width.strWidth sp.text
+                        name =
+                            case sp.style of
+
+                                SToken k ->
+                                    "syntax-" ++ k
+
+                                SSelection ->
+                                    "selection"
+
+                                SUnderError ->
+                                    "underline-error"
+
+                                SUnderWarn ->
+                                    "underline-warning"
+
+                                SUnderInfo ->
+                                    "underline-info"
+
+                                _ ->
+                                    ""
+                    in
+                        ( x + w
+                        , if name == "" then
+                              acc
+
+                          else
+                              { col = x
+                              , width = w
+                              , style = name
+                              , text = sp.text
+                              }
+                                  :: acc
+                        )
+            in
+                List.reverse (Tuple.second (List.foldl step ( 0, [] ) row)))
+        f.rows
+
+
 -- ── ANSI ───────────────────────────────────────────────────────────
 hexDigit : Char -> Int
 hexDigit c =
@@ -1178,6 +1297,7 @@ type alias Codes =
     , cSUnderInfo : String
     , cSPopup : String
     , cSPopupSel : String
+    , tokens : Dict String String
     }
 
 
@@ -1209,6 +1329,7 @@ codesFor t =
     , cSUnderInfo = sgrUnder t.info t.background
     , cSPopup = sgr t.text t.popup False
     , cSPopupSel = sgr t.text t.pickerSelected True
+    , tokens = Dict.map (\_ fg -> sgr fg t.background False) t.syntax
     }
 
 
@@ -1296,6 +1417,9 @@ styleCode c st =
 
         SPopupSel ->
             c.cSPopupSel
+
+        SToken k ->
+            Maybe.withDefault c.cSText (Dict.get k c.tokens)
 
 
 {-| The frame for a terminal. It ends with the cursor placed and shown:
