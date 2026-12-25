@@ -245,7 +245,7 @@ That deletes the first line of `notes.txt` and writes the file.
    timer of a large document, the bound of the MCP settle loop),
    `tests/RulesTest.sky` (auto-pairs on real Python, Go, JS, shell, Rust and
    Markdown snippets typed key by key, Enter indent, the explicit-selection
-   rule of `d` `c` `y` and `wyiw`, every block operator and `.` on a block).
+   rule of `d` `c` `y` (the Judge reproductions: `wcclass`, `wdiprint`), every block operator and `.` on a block).
 2. `tests/e2e/test_kite.py`: end-to-end through `kite mcp`, every key in
    docs/keys.md, the pickers, grep, the tree, `:sd`, user commands, save and
    reopen, the screen.
@@ -274,15 +274,16 @@ That deletes the first line of `notes.txt` and writes the file.
    soft wrap, auto-pairs, block select (`C-v`), large counts on `l` `h` `w`,
    and Alt-`:` from Insert mode. `tests/e2e/test_rules.py`: the waiting
    operator in the MCP `pending` field, one-cell explicit selections, `dd`
-   `cc` `yy` right after an explicit selection (`/foo<ret>dd`, `yypdd`),
+   `yy` right after an explicit selection (`/foo<ret>dd`, `yypdd`), the one
+   rule (`wcclass`, `wdiprint`, the file on disk after `:w`),
    auto-pairs, the indent rules (`o` `O`, stepping over a closer Kite put on
    its own line, auto-indent left empty, Backspace to the indent stop,
    Python, YAML, shell, Lua, Ruby, comments, Markdown lists), the screen
    column of vertical moves, block operators (`o` `O` `x` on a block), and
    the history of two Kites running at once (merged,
-   0600, never written through a link). `tests/e2e/test_vim.py`: the rescue
-   of `dd` `cc` `yy` keeps the register (`w"ayy`, `"A`, `"_`) and the count
-   (`w2dd`, `w2d3d`), when it rescues (one line, not `x` `X` `%`), counted
+   0600, never written through a link). `tests/e2e/test_vim.py`: `dd` `yy`
+   after an explicit selection keeps the register (`w"ayy`, `"A`, `"_`) and the count
+   (`w2dd`, `w2d3d`), when it applies (one line, not `x` `X` `%`), counted
    word objects (`2diw`), the numbered registers (`"0`, `"1`-`"9`, `"-`),
    `gU` `gu` `g~`, `S`, `>>` `<<` and `==`. `tests/e2e/test_indent.py`: every
    closer Kite put on its own line in nested blocks (Go, TypeScript, Rust),
@@ -293,7 +294,8 @@ That deletes the first line of `notes.txt` and writes the file.
    S-Tab on a list item). `tests/e2e/test_highlight.py` and
    `tests/HighlightTest.sky`: the built-in colouring (blocks over lines,
    keywords, Markdown).
-7. `tests/tui/smoke.py`: the real terminal UI in a pty (start, type, save,
+7. `tests/tui/one_rule.py`: the Judge reproductions of the one rule typed
+   0.25 s apart in a pty, then `:wq` and the file on disk. `tests/tui/smoke.py`: the real terminal UI in a pty (start, type, save,
    cursor shapes, resize, Ctrl-C as a kitty-protocol key and as the raw
    byte with the recovery file, SIGHUP and SIGTERM then `:recover`, no
    terminal, a gopls diagnostic and `gd`, quit). Every pty helper has a hard

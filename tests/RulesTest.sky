@@ -186,10 +186,10 @@ operatorCases =
     , ( "abc def", "ggdw", "def" )
     , ( "abc def", "$d0", "f" )
     , ( "abc def", "w<C-d>d", "abc def" )
-    , ( "foo bar baz", "wdiw", "foo  baz" )
-    , ( "foo bar baz", "wciwX<esc>", "foo X baz" )
-    , ( "foo bar baz", "wdaw", "foo baz" )
-    , ( "f(a, b) x", "fadi(", "f() x" )
+    , ( "foo bar baz", "ldiw", " bar baz" )
+    , ( "foo bar baz", "lciwX<esc>", "X bar baz" )
+    , ( "foo bar baz", "ldaw", "bar baz" )
+    , ( "f(a, b) x", "lldi(", "f() x" )
     , ( "foo bar", "edw", " bar" )
     , ( "foo bar", "wdi", "bar" )
     ]
@@ -235,13 +235,13 @@ operatorTests =
                   []
                   (E.operatorPending (run "wd" (startAs "a.txt" "a,b c"))))
     , Test.test
-          "w then yiw yanks the next word (Vim) and changes nothing"
+          "w then yiw: y yanks the selection, i inserts, w is typed (Helix)"
           (\_ ->
               let
                   m = run "wyiw" (startAs "a.txt" "foo bar baz")
               in
                   Test.equal
-                      ( "bar", Normal, "foo bar baz" )
+                      ( "foo ", Insert, "wfoo bar baz" )
                       ( m.register, m.mode, text m ))
     , Test.test
           "w then yi then a non-object key: yank, Insert, the key is typed"
@@ -253,14 +253,60 @@ operatorTests =
                       ( "foo ", Insert, "zfoo bar" )
                       ( m.register, m.mode, text m ))
     , Test.test
-          ". repeats a wdiw as diw"
+          ". repeats a ldiw as diw"
           (\_ ->
               Test.equal
                   "  baz"
-                  (text (run "wdiw0." (startAs "a.txt" "foo bar baz"))))
+                  (text (run "ldiwl." (startAs "a.txt" "foo bar baz"))))
     , Test.test
           "y on a one-cell explicit selection yanks it"
           (\_ -> Test.equal "," (run "wy" (startAs "a.txt" "a,b c")).register)
+    ]
+
+
+{-| The one rule: with an explicit selection the operator acts at once and
+the keys after it are never read back as part of a Vim operator. Each case is
+a reproduction the Judge found where the old rescue lost text. -}
+oneRuleCases : List ( String, String, String )
+oneRuleCases =
+    [ ( "foo bar", "wcclass <esc>", "class bar" )
+    , ( "foo bar", "wcawful<esc>", "awfulbar" )
+    , ( "foo bar", "wca\"x\"<esc>", "a\"x\"bar" )
+    , ( "foo bar\nl2\nl3", "wc2cd<esc>", "2cdbar\nl2\nl3" )
+    , ( "foo bar baz", "/bar<ret>cccc<esc>", "foo ccc baz" )
+    , ( "foo bar\nc d", "wdiprint <esc>", "print bar\nc d" )
+    , ( "foo bar\nc d", "wdiwhile <esc>", "while bar\nc d" )
+    , ( "foo bar\nc d", "wdawhile<esc>", "bwhilear\nc d" )
+    , ( "foo bar\nc d", "wcc<esc>", "cbar\nc d" )
+    , ( "foo bar\nc d", "wcciw<esc>", "ciwbar\nc d" )
+    , ( "foo bar baz", "wyiw<esc>", "wfoo bar baz" )
+    , ( "foo bar\nc d", "wdd", "c d" )
+    , ( "foo bar\nc d\ne f", "wd2d", "e f" )
+    , ( "foo bar\nc d\ne f", "w2dd", "e f" )
+    , ( "a foo\nb\nc", "/foo<ret>dd", "b\nc" )
+    , ( "a\nb", "yypdd", "a\nb" )
+    ]
+
+
+oneRuleTests : List Test
+oneRuleTests =
+    [ Test.suite "Judge reproductions" (List.map opCase oneRuleCases)
+    , Test.test
+          "after wc every key is text and nothing waits"
+          (\_ ->
+              let
+                  m = run "wccd" (startAs "a.txt" "foo bar")
+              in
+                  Test.equal
+                      ( Insert, [], "cdbar" )
+                      ( m.mode, E.operatorPending m, text m ))
+    , Test.test
+          "after wy, i is Insert (Helix), not a text object"
+          (\_ ->
+              let
+                  m = run "wyi" (startAs "a.txt" "foo bar")
+              in
+                  Test.equal ( Insert, "foo " ) ( m.mode, m.register ))
     ]
 
 
@@ -322,5 +368,6 @@ tests : List Test
 tests =
     [ Test.suite "typing rules" pairTests
     , Test.suite "d c y" operatorTests
+    , Test.suite "the one rule" oneRuleTests
     , Test.suite "block select" blockTests
     ]

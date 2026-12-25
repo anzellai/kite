@@ -60,9 +60,11 @@ def a_rescue_keeps_the_named_register():
          "alpha one\nbeta foo two\nalpha one\nbeta foo two\ngamma foo three\ndelta\n"),
         (T, 'jjjyyggw"_ddp', "beta foo two\ndelta\ngamma foo three\ndelta\n"),
         (T, 'w"_ddp', "beta foo two\ngamma foo three\ndelta\n"),
-        (T, 'w"ayiw"ap', "alpha oonene\nbeta foo two\ngamma foo three\ndelta\n"),
-        (T, 'w"ayiwP', "alpha oneone\nbeta foo two\ngamma foo three\ndelta\n"),
-        (T, 'w"acc<esc>j"aP', "\nalpha one\nbeta foo two\ngamma foo three\ndelta\n"),
+        # Helix: no text-object retry, so i inserts and the rest is text.
+        (T, 'w"ayiw"ap', 'w"apalpha one\nbeta foo two\ngamma foo three\ndelta\n'),
+        (T, 'w"ayiwP', "wPalpha one\nbeta foo two\ngamma foo three\ndelta\n"),
+        # Helix: c deletes "alpha " into a, "c" is text.
+        (T, 'w"acc<esc>j"aP', "cone\nalpha beta foo two\ngamma foo three\ndelta\n"),
     ])
 
 
@@ -76,7 +78,8 @@ def a_rescue_keeps_the_count_before_the_operator():
         (T, "w2yyP", "alpha one\nbeta foo two\n" + T),
         (T8, "w2d3d", "l7 a\nl8 a\n"),
         (T8, "/l3<ret>2dd", "l1 a\nl2 a\nl5 a\nl6 a\nl7 a\nl8 a\n"),
-        (T8, "w2cc<esc>", "\nl3 a\nl4 a\nl5 a\nl6 a\nl7 a\nl8 a\n"),
+        # Helix: no cc rescue, the second c is text.
+        (T8, "w2cc<esc>", "ca\nl2 a\nl3 a\nl4 a\nl5 a\nl6 a\nl7 a\nl8 a\n"),
     ])
 
 
@@ -89,9 +92,10 @@ def a_count_on_a_word_object_counts_words_and_blanks():
         (s, "lll2diw", "aa cc dd\n"),
         (s, "lll3diw", "aa  dd\n"),
         (s, "lll2daw", "aa dd\n"),
-        (s, "w2diw", "aa cc dd\n"),
-        (s, "w2ciwX<esc>", "aa Xcc dd\n"),
-        (s, "wd2iw", "aa cc dd\n"),
+        # Helix after an explicit selection: d acts, i inserts, the rest is text.
+        (s, "w2diw", "wbb cc dd\n"),
+        (s, "w2ciwX<esc>", "iwXbb cc dd\n"),
+        (s, "wd2iw", "wbb cc dd\n"),
         (s, "lll9diw", "aa \n"),
     ])
 
@@ -117,7 +121,8 @@ def the_rescue_never_undoes_a_selection_over_lines_or_of_whole_lines():
     run([
         (T, "/foo<ret>dd", "alpha one\ngamma foo three\ndelta\n"),
         (T, "wdd", "beta foo two\ngamma foo three\ndelta\n"),
-        (T, "wccX<esc>", "X\nbeta foo two\ngamma foo three\ndelta\n"),
+        # Helix: no cc rescue.
+        (T, "wccX<esc>", "cXone\nbeta foo two\ngamma foo three\ndelta\n"),
         (T, "edd", "beta foo two\ngamma foo three\ndelta\n"),
         (T, "jwbdd", "alpha one\ngamma foo three\ndelta\n"),
         (T, "jfodd", "alpha one\ngamma foo three\ndelta\n"),

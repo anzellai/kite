@@ -18,57 +18,32 @@ made it, and **plain** when it is only the cursor after a cursor move.
   a mouse click, a jump (`gd`, `C-o`, a picker pick: they place the cursor,
   they do not select), and the cursor after an edit or after Insert mode.
 
-Then:
+The rule:
 
-- **With an explicit selection**, `d` `c` `y` act on it at once, as in
-  Helix, even when it is one cell wide: `wd` on `a,b c` deletes the `,`,
-  `/x<Enter>d` deletes the match, `wed` on `x a b` deletes the `a`. `wd`,
-  `xd`, `miwc`, `3xy`.
-- **After a plain cursor move**, `d` `c` `y` wait for a motion, as in Vim:
-  `dd` `cc` `yy` (whole lines, `3dd`), `dw` `d$` `dj` `dG` `dfx` `dt)`
-  `d/foo<Enter>`, `ciw` `ca(` `cw` (as `ce`), `2dw`, `d2w`. The status line
-  (and the MCP `pending` field) shows the waiting operator (`d`, `2c`). Esc,
-  or a key that is not a motion, ends it and changes nothing.
-- **Which selections the two rules below take back**: a selection that lay on
-  one line (a line break at its end counts as on the line) and that no
-  whole-line command made. So `w` `e` `b` `W` `B` `E`, a search match, `*`
-  `n` `N`, `f` `t` `F` `T`, `mi` `ma` and a one-line paste. A selection over
-  several lines (`3w`, a paste of two lines) or one made by `x`, `X` or `%`
-  is never taken back: `d` deletes it, and the next `d` is a fresh operator
-  on the new cursor, as in Helix and Vim (`xxdd` deletes two lines and waits
-  for a motion, `xxddd` deletes a third, `%dd` empties the buffer and
-  waits). The register named before the operator (`"a`, `"A` to add to it,
-  `"_` to keep nothing) and the count typed before it go to the operator Kite
-  runs: `w"ayy` yanks the line into `a`, `w"Ayy` adds it, `w"_dd` keeps the
-  registers, `w2dd` and `/foo<Enter>2dd` delete two lines, and a count after
-  the operator multiplies (`w2d3d` is six lines), as in Vim.
-- **A text object right after an explicit selection**: when `d` `c` `y` acted
-  on an explicit selection and the next two keys are `i` or `a` and a
-  text-object character (`w` `W` `p` `(` `)` `[` `]` `{` `}` `<` `>` `"` `'`
-  `` ` ``), Kite takes the keys as the Vim operator: it puts back the text,
-  the registers and the mode as they were before the operator and runs
-  `diw` / `ciw` / `ya(` from Vim's cursor (after `w` or `W`, the start of the
-  next word; else the head). So `wyiw` yanks the next word, `wciw` changes
-  it, `fadi(` empties the brackets, `w"ayiw` yanks into `a`, `w2diw` takes
-  the word and the blanks after it. Any other key after `i` / `a` is typed or
-  acts as usual (`wyiz` yanks, then inserts `z`).
-- **The same operator key right after an explicit selection**: when `d` `c`
-  `y` acted on an explicit selection and the next key is the same operator
-  key (`dd`, `cc`, `yy`), with or without a count between (`d2d`), Kite takes
-  the keys as Vim's linewise operator: it puts back the text, the register
-  and the mode as they were before the operator and runs `dd` / `cc` / `yy`
-  (`2dd` for `d2d`) on the line of Vim's cursor (after a search or a paste,
-  the start of the match or of the pasted text; after `w` or `W`, the start
-  of the next word; else the head). So `/foo<Enter>dd` deletes the line of
-  the match, `yypdd` deletes the pasted line, `*dd`, `wcc`, `/x<Enter>yy`.
-  This holds for a selection that a selecting command made, not for `v`, `V`
-  or a block (there, as in Vim, `Vd` then `d` waits for a motion). No
-  operator is left waiting that the user did not start: any other key after
-  the operator acts as usual (`/foo<Enter>dj` deletes the match, then moves
-  down).
-
-So a Helix user selects first and a Vim user types the operator first, and
-both get what they expect: `d` never deletes one character and moves on.
+- **Plain cursor**: `d` `c` `y` `>` `<` `gU` `gu` `g~` `=` wait for a Vim
+  motion or text object: `dd` `cc` `yy` (whole lines, `3dd`), `dw` `d$` `dj`
+  `dG` `dfx` `dt)` `d/foo<Enter>`, `ciw` `ca(` `cw` (as `ce`), `>>`, `gUiw`,
+  `2dw`, `d2w`. The status line (and the MCP `pending` field) shows the
+  waiting operator (`d`, `2c`). Esc, or a key that is not a motion, ends it
+  and changes nothing.
+- **Explicit selection**: the operator acts on the selection at once, as in
+  Helix, even when it is one cell wide (`wd` on `a,b c` deletes the `,`,
+  `/x<Enter>d` deletes the match). The keys after it are never read back as
+  part of a Vim operator. After `c` Kite is in Insert mode and every key is
+  text: `wcclass<Esc>` on `foo bar` gives `class bar`. After `d` or `y`, `i`
+  and `a` are Helix insert and append, never a text object: `wdiprint <Esc>`
+  on `foo bar` gives `print bar`.
+- **The one exception**: `dd` or `yy` straight after `d` or `y` on an
+  explicit selection that lay on one line (a line break at its end counts)
+  and that `x`, `X` or `%` did not make. Kite undoes the selection action and
+  does the Vim line action on the line of Vim's cursor. A count before the
+  first key or between the two keys counts lines (`w2dd`, `wd2d`,
+  `/foo<Enter>2dd`, `w2d3d` is six lines), and the register named before it
+  holds the lines (`w"ayy`, `w"Ayy` adds, `w"_dd` keeps nothing). So
+  `/foo<Enter>dd`, `*dd`, `yypdd` and `wdd` delete the line. There is no
+  `cc` exception and no text-object exception. After `x`, `X`, `%`, a
+  selection over several lines, `v`, `V` or a block, the second `d` is a
+  fresh operator that waits for a motion (`xxdd` deletes two lines and waits).
 
 The same rule holds for the other operators: `>` and `<` (indent, unindent),
 `=` (re-indent), `gU` `gu` `g~` (upper case, lower case, toggle case). With an

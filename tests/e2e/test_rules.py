@@ -82,7 +82,8 @@ def one_cell_explicit_selections_act_at_once():
         ("a b a\n", "*d", "a b "),
         ("abc\ndef\nghi\n", "jdj", "abc"),
         ("abc\n", "ldl", "ac"),
-        ("foo bar baz\n", "wyiwP", "foo barbar baz"),
+        # Helix: y yanks "foo ", i inserts, "wP" is text (no text-object retry).
+        ("foo bar baz\n", "wyiwP", "wPfoo bar baz"),
     ]
     for content, keys, want in cases:
         d = Dir({"a.txt": content})
@@ -97,9 +98,10 @@ def one_cell_explicit_selections_act_at_once():
 
 @test
 def same_operator_key_after_a_selection_is_the_vim_line_operator():
-    # d / c / y acted on an explicit selection, and the next key is the same
+    # d / y acted on an explicit selection, and the next key is the same
     # operator key (a count may come between): Kite puts the text back and
-    # runs Vim's dd / cc / yy on the cursor line. Nothing is left waiting.
+    # runs Vim's dd / yy on the cursor line. There is no cc rescue (c is
+    # Helix: the keys after it are text). Nothing is left waiting.
     cases = [
         ("a\nb foo\nc\nd\n", "/foo<ret>dd", "a\nc\nd", "b foo\n"),
         ("a\nb foo\nc\nd\n", "/foo<ret>ddj", "a\nc\nd", "b foo\n"),
@@ -109,8 +111,9 @@ def same_operator_key_after_a_selection_is_the_vim_line_operator():
         ("a\nb foo\nc\nd\n", "/foo<ret>d2d", "a\nd", "b foo\nc\n"),
         ("a\nb foo\nc\nd\n", "/foo<ret>yy", "a\nb foo\nc\nd", "b foo\n"),
         ("a\nb foo\nc\nd\n", "/foo<ret>y2yP", "a\nb foo\nc\nb foo\nc\nd", None),
-        ("    abc def\nz\n", "wccX<esc>", "    X\nz", None),
-        ("abc def\nz\n", "wc2cX<esc>", "X", None),
+        # Helix: c changes the selection and "cX" is text (no cc rescue).
+        ("    abc def\nz\n", "wccX<esc>", "cXabc def\nz", None),
+        ("abc def\nz\n", "wc2cX<esc>", "2cXdef\nz", None),
         ("abc def\nz\n", "wddj", "z", None),
     ]
     for content, keys, want, _ in cases:
@@ -401,6 +404,42 @@ def history_never_writes_through_a_link():
         eq(os.path.islink(link), False, "the link is replaced by the history file")
     finally:
         d.close()
+
+# The one rule (docs/keys.md): with an explicit selection the operator acts at
+# once, Helix style, and the keys after it are never read back as part of a
+# Vim operator. Each case is a Judge reproduction where the old rescue lost
+# text; the file on disk after :w is checked too.
+ONE_RULE = [
+    ("foo bar\n", "wcclass <esc>", "class bar\n"),
+    ("foo bar\n", "wcawful<esc>", "awfulbar\n"),
+    ("foo bar\n", 'wca"x"<esc>', 'a"x"bar\n'),
+    ("foo bar\nl2\nl3\n", "wc2cd<esc>", "2cdbar\nl2\nl3\n"),
+    ("foo bar baz\n", "/bar<ret>cccc<esc>", "foo ccc baz\n"),
+    ("foo bar\nc d\n", "wdiprint <esc>", "print bar\nc d\n"),
+    ("foo bar\nc d\n", "wdiwhile <esc>", "while bar\nc d\n"),
+    ("foo bar baz\n", "wyiw<esc>", "wfoo bar baz\n"),
+    ("f(a) b\nz\n", "xda(<esc>", "z()\n"),
+    # The one exception: dd / yy straight after d / y on a one-line selection.
+    ("foo bar\nc d\n", "wdd", "c d\n"),
+    ("foo x\nb\nc\n", "wd2d", "c\n"),
+]
+
+
+@test
+def the_one_rule_never_reads_keys_back_after_an_explicit_selection():
+    for content, keys, want in ONE_RULE:
+        d = Dir({"a.txt": content})
+        k = d.kite(["a.txt"])
+        try:
+            s = k.keys(keys)
+            eq(k.text(), want, f"{content!r} {keys}")
+            eq(s["pending"], "", f"{keys}: nothing waits")
+            k.keys(":w<ret>")
+            with open(os.path.join(d.dir, "a.txt")) as f:
+                eq(f.read(), want, f"{keys}: the file on disk after :w")
+        finally:
+            k.close()
+            d.close()
 
 
 def main():

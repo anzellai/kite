@@ -548,7 +548,7 @@ type alias Model =
     , block : Bool
     , noPairs : Bool
     , blockInsert : Maybe BlockInsert
-    , objRetry : Maybe ObjRetry
+    , lineRetry : Maybe LineRetry
     , blockToEnd : Bool
     , blockFixed : Maybe BlockGeom
     , blockShape : Maybe BlockShape
@@ -629,7 +629,11 @@ type alias VertGoal =
     , at : Pos
     }
 
-type alias ObjRetry =
+{-| The state before `d` / `y` on an explicit one-line selection, kept for
+one key so that `dd` / `yy` right after can do the Vim line action. It holds
+only while the next keys are digits of a count; it is never kept for `c`, so
+no state survives into Insert mode. -}
+type alias LineRetry =
     { op : String
     , opKey : String
     , doc : Doc
@@ -638,8 +642,6 @@ type alias ObjRetry =
     , regName : String
     , count : Int
     , cursor : Pos
-    , stage : Int
-    , key : String
     , digits : String
     }
 
@@ -851,7 +853,7 @@ init boot =
             , block = False
             , noPairs = False
             , blockInsert = Nothing
-            , objRetry = Nothing
+            , lineRetry = Nothing
             , blockToEnd = False
             , blockFixed = Nothing
             , blockShape = Nothing
@@ -2160,7 +2162,7 @@ setCommand args m =
 update : Msg -> Model -> ( Model, List Effect )
 update msg model0 =
     let
-        -- A click, a paste or typed text ends the two-key wait of `wyiw`.
+        -- A click, a paste or typed text ends the wait of `wdd` / `wyy`.
         model =
             case msg of
 
@@ -2168,13 +2170,13 @@ update msg model0 =
                     model0
 
                 Mouse _ ->
-                    { model0 | objRetry = Nothing }
+                    { model0 | lineRetry = Nothing }
 
                 Pasted _ ->
-                    { model0 | objRetry = Nothing }
+                    { model0 | lineRetry = Nothing }
 
                 TypedKey _ ->
-                    { model0 | objRetry = Nothing }
+                    { model0 | lineRetry = Nothing }
 
                 _ ->
                     model0
@@ -2528,33 +2530,23 @@ docStamp m =
 
 handleKey : String -> Model -> ( Model, List Effect )
 handleKey k model =
-    case model.objRetry of
+    case model.lineRetry of
 
         Just r ->
-            if r.stage == 0 && (k == "i" || k == "a") then
-                let
-                    ( m2, e ) =
-                        handleKeyCore k { model | objRetry = Nothing }
-                in
-                    ( { m2 | objRetry = Just { r | stage = 1, key = k } }, e )
-
-            else if r.stage == 0 && k == r.opKey then
+            if k == r.opKey then
                 retryAsLines r model
 
-            else if r.stage == 0 && retryCountDigit r.digits k then
+            else if retryCountDigit r.digits k then
                 let
                     ( m2, e ) =
-                        handleKeyCore k { model | objRetry = Nothing }
+                        handleKeyCore k { model | lineRetry = Nothing }
                 in
-                    ( { m2 | objRetry = Just { r | digits = r.digits ++ k } }
+                    ( { m2 | lineRetry = Just { r | digits = r.digits ++ k } }
                     , e
                     )
 
-            else if r.stage == 1 && List.member k textObjectChars then
-                retryAsObject r k model
-
             else
-                handleKeyCore k { model | objRetry = Nothing }
+                handleKeyCore k { model | lineRetry = Nothing }
 
         Nothing ->
             handleKeyCore k model
@@ -2568,18 +2560,13 @@ retryCountDigit digits k =
         || (k == "0" && digits /= "")
 
 
-{-| The characters that name a text object after `i` / `a`. -}
-textObjectChars : List String
-textObjectChars =
-    [ "w", "W", "p", "(", ")", "[", "]", "{", "}", "<", ">", "\"", "'", "`" ]
-
-
-{-| `/foo<ret>dd`, `yypdd`, `wcc`, `*y2y`: the operator acted on an explicit
+{-| `/foo<ret>dd`, `yypdd`, `*y2y`: `d` or `y` acted on an explicit
 selection and the next key is the same operator key (a count may come
 between). Put back the state before the operator, then run Vim's linewise
-`dd` / `cc` / `yy` (with the count) on the line of Vim's cursor. So no
-operator is left waiting that the user did not start. -}
-retryAsLines : ObjRetry -> Model -> ( Model, List Effect )
+`dd` / `yy` (with the count) on the line of Vim's cursor. This is the one
+exception to "an operator on an explicit selection acts at once": there is no
+`cc` rescue and no text-object retry. docs/keys.md, "The one rule". -}
+retryAsLines : LineRetry -> Model -> ( Model, List Effect )
 retryAsLines r model =
     let
         withOp = retryBase r model
@@ -2587,22 +2574,10 @@ retryAsLines r model =
         handleKeyCore r.opKey withOp
 
 
-{-| `wyiw`, `wciw`: put back the state before the operator, then run the
-operator with `i` / `a` and the object from Vim's cursor. -}
-retryAsObject : ObjRetry -> String -> Model -> ( Model, List Effect )
-retryAsObject r k model =
-    let
-        withOp = retryBase r model
-        ( m2, e2 ) = handleKeyCore r.key withOp
-        ( m3, e3 ) = handleKeyCore k m2
-    in
-        ( m3, e2 ++ e3 )
-
-
 {-| The state before the operator of a retry, with the operator waiting again
 at Vim's cursor, with the register named before it (`"a`, `"A`, `"_`), the
 count typed before it and the count typed after it (they multiply). -}
-retryBase : ObjRetry -> Model -> Model
+retryBase : LineRetry -> Model -> Model
 retryBase r model =
     let
         d0 = r.doc
@@ -2610,7 +2585,7 @@ retryBase r model =
             setDoc
                 { d0 | sel = S.single r.cursor, wantCol = r.cursor.col }
                 { model
-                    | objRetry = Nothing
+                    | lineRetry = Nothing
                     , mode = Normal
                     , register = r.register
                     , registers = r.registers
@@ -3007,8 +2982,7 @@ normalAction action m =
                     (runCounted m.count action)
                     { m | pending = [], count = 0 }
             retry =
-                if List.member action [ "delete", "change", "yank" ]
-                    && m.operator == Nothing
+                if List.member action [ "delete", "yank" ] && m.operator == Nothing
                     && not m.extend
                     && not m.lineSelect
                     && not m.block
@@ -3022,8 +2996,6 @@ normalAction action m =
                         , regName = m.regName
                         , count = m.count
                         , cursor = vimCursor m
-                        , stage = 0
-                        , key = ""
                         , digits = ""
                         }
 
@@ -3040,7 +3012,7 @@ normalAction action m =
 
                       else
                           action
-                  , objRetry = retry
+                  , lineRetry = retry
                   , blockToEnd =
                       m2.block
                           && (action == "line_end"
@@ -3051,7 +3023,7 @@ normalAction action m =
             )
 
 
-{-| May `dd` / `cc` / `yy` (or `diw`) right after an operator on this
+{-| May `dd` / `yy` right after an operator on this
 explicit selection put the text back and run Vim's operator? Only when the
 selection lay on one line (a line break at its end counts as on the line) and
 no whole-line command made it (`x`, `X`, `%`): the cases where a Vim user
