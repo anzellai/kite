@@ -18,6 +18,7 @@ are drawn as one `·`). The table is the usual ranges, not every code point of
 Unicode's EastAsianWidth.txt. -}
 
 import Sky.Core.Prelude exposing (..)
+import Sky.Core.Bytes as Bytes
 import Sky.Core.Char as Char
 import Sky.Core.List as List
 import Sky.Core.Regex as Regex exposing (Regex)
@@ -57,7 +58,15 @@ joinerRegex =
 line needs the cluster-aware paths. -}
 hasJoiners : String -> Bool
 hasJoiners s =
-    Regex.contains joinerRegex s
+    not (isAscii s) && Regex.contains joinerRegex s
+
+
+{-| True when every character is ASCII (one byte each): such a text has no
+joiner and no wide character, so it needs no regex scan. A byte count and a
+code point count are each one pass with no allocation. -}
+isAscii : String -> Bool
+isAscii s =
+    Bytes.length s == String.length s
 
 
 {-| The text cut into clusters: a base character with the characters that
@@ -263,7 +272,7 @@ mayBeWide =
 character, or one that joins the character before it. -}
 hasWide : String -> Bool
 hasWide s =
-    Regex.contains mayBeWide s || hasJoiners s
+    not (isAscii s) && (Regex.contains mayBeWide s || hasJoiners s)
 
 
 charWidth : Char -> Int
@@ -283,7 +292,10 @@ charWidth c =
 
 strWidth : String -> Int
 strWidth s =
-    if hasJoiners s then
+    if isAscii s then
+        String.length s
+
+    else if hasJoiners s then
         List.foldl (\c w -> w + clusterWidth c) 0 (clusters s)
 
     else if Regex.contains mayBeWide s then

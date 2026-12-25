@@ -491,4 +491,16 @@ clusterTests =
                       , Width.strWidth family
                       , Width.strWidth line
                       ])
+        , Test.test
+              "the ASCII fast path: ASCII text has no wide or joined characters, other text is still checked"
+              (\_ ->
+                  Test.equal
+                      [ False, False, True, True, False, True ]
+                      [ Width.hasWide "plain text, tabs\tand ~ symbols"
+                      , Width.hasJoiners "plain"
+                      , Width.hasWide "\u{65E5}\u{672C}"
+                      , Width.hasJoiners "e\u{0301}"
+                      , Width.hasJoiners "\u{65E5}"
+                      , Width.hasWide "caf\u{00E9}\u{0301}"
+                      ])
         ]
