@@ -77,14 +77,23 @@ def main():
         print("|---|---|---|---|---|")
         for label, xs in res.items():
             print(summary(label, xs))
+        # Editor time is the sum of what key() measures: from the write to the
+        # frame that answers it. It leaves out the quiet wait key() does after
+        # each frame (drain), which is harness time, not editor time.
         t = time.perf_counter()
+        edits = []
         for i in range(2000):
-            k.key(b"a"), k.key(b"y"), k.key(b"\x1b")
+            edits.append(k.key(b"a") + k.key(b"y") + k.key(b"\x1b"))
             if i % 100 == 0:
                 k.key(b"j")
-        took = time.perf_counter() - t
+        wall = time.perf_counter() - t
         time.sleep(0.5)
-        print(f"2000 edits (a y Esc, each one undo step) took {took:.1f} s; RSS after: {rss_kb(k.pid) / 1024:.0f} MB")
+        print(
+            f"2000 edits (a y Esc, each one undo step): editor time {sum(edits) / 1000.0:.2f} s, "
+            f"per edit p50 {pct(edits, 50):.2f} ms, p95 {pct(edits, 95):.2f} ms, max {max(edits):.2f} ms; "
+            f"RSS after: {rss_kb(k.pid) / 1024:.0f} MB"
+        )
+        print(f"  (wall time {wall:.1f} s, including the harness's 40 ms quiet wait after each key)")
     finally:
         k.close()
         shutil.rmtree(d, ignore_errors=True)
