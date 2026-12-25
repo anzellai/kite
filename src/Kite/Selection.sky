@@ -16,9 +16,11 @@ module Kite.Selection exposing
     , nextPos
     , pos
     , prevPos
+    , replaceRange
     , selFrom
     , selTo
     , single
+    , takesVirtualBreak
     )
 
 {-| Positions and selections.
@@ -197,7 +199,13 @@ getRange a0 b0 buf =
                 String.concat (firstLine :: middle ++ [ lastLine ])
 
 
-{-| Delete from `a` to `b`, both included. -}
+{-| Delete from `a` to `b`, both included: the text `getRange a b` gives.
+A column at a line's end takes its line break. Whole last lines (from a line
+start to the end of the last line) go with the line break before them, as
+their text ends in the last line's virtual break. Deleting every line leaves
+one empty line, as a buffer always has one. To put other text in the range,
+use `replaceRange`, never `deleteRange` then `insertAt`: after whole last
+lines go, the range's start may be past the end of the buffer. -}
 deleteRange : Pos -> Pos -> Buffer -> Buffer
 deleteRange a0 b0 buf =
     let
@@ -228,6 +236,71 @@ deleteRange a0 b0 buf =
                 (b.line + 1)
                 [ prefix ++ String.dropLeft (b.col + 1) lastText ]
                 buf
+
+
+{-| True when the range `a`..`b` takes the last line's virtual line break:
+it runs from a line start to the end of the last line, so `getRange` gives
+whole lines and a final "\n" that the buffer does not hold. -}
+takesVirtualBreak : Pos -> Pos -> Buffer -> Bool
+takesVirtualBreak a b buf =
+    let
+        last = Buffer.lineCount buf - 1
+    in
+        a.col == 0 && b.line == last && b.col >= lineLen last buf
+
+
+{-| Replace the text from `a` to `b` (both included) with `text`.
+
+The contract: the result is the buffer's text with the range's text, as
+`getRange` gives it, replaced by `text`. So `replaceRange a b (getRange a b buf)
+buf` is `buf`. When the range takes the last line's virtual line break, a
+final "\n" of `text` stands for that break, and the new text stays whole
+lines: replacing the last line with "new" or "new\n" keeps a last line "new",
+it never adds an empty line or drops the line. An empty `text` is
+`deleteRange`.
+
+Returns the new buffer and the position of the last new cell (the virtual
+line break when `text` ends in one), or the start of the range when `text` is
+empty. -}
+replaceRange : Pos -> Pos -> String -> Buffer -> ( Buffer, Pos )
+replaceRange a0 b0 text buf =
+    let
+        a = minPos a0 b0
+        b = maxPos a0 b0
+    in
+        if text == "" then
+            ( deleteRange a b buf, a )
+
+        else if takesVirtualBreak a b buf then
+            let
+                endsInBreak = String.endsWith "\n" text
+                body =
+                    if endsInBreak then
+                        String.dropRight 1 text
+
+                    else
+                        text
+                parts = String.split "\n" body
+                n = List.length parts
+                lastPart =
+                    Maybe.withDefault "" (List.head (List.drop (n - 1) parts))
+                lastLine = a.line + n - 1
+                lastCol =
+                    if endsInBreak then
+                        String.length lastPart
+
+                    else
+                        String.length lastPart - 1
+            in
+                ( Buffer.replaceLines a.line (b.line + 1) parts buf
+                , { line = lastLine, col = max 0 lastCol }
+                )
+
+        else
+            let
+                ( buf2, end ) = insertAt a text (deleteRange a b buf)
+            in
+                ( buf2, prevPos buf2 end )
 
 
 {-| Insert `text` before `p`. Returns the new buffer and the position just after

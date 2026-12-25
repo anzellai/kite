@@ -3,6 +3,7 @@ module BufferTest exposing (tests)
 import Sky.Core.Prelude exposing (..)
 import Sky.Core.List as List
 import Sky.Core.String as String
+import Sky.Core.Tuple as Tuple
 import Sky.Test as Test exposing (Test)
 import Kite.Buffer as Buffer exposing (Buffer)
 import Kite.Selection as Sel exposing (pos)
@@ -21,6 +22,66 @@ big =
 allWithin : Buffer -> Bool
 allWithin buf =
     List.all (\s -> s >= 1 && s <= Buffer.maxChunk) (Buffer.chunkSizes buf)
+
+
+{-| `Sel.replaceRange` on its own: the inverse of `Sel.getRange`. -}
+rangeTests : List Test
+rangeTests =
+    let
+        roundTrip text a b =
+            let
+                buf = Buffer.fromText text
+                got = Sel.getRange a b buf
+                ( buf2, _ ) = Sel.replaceRange a b got buf
+            in
+                Buffer.toLines buf2 == Buffer.toLines buf
+        p = Sel.pos
+    in
+        [ Test.test
+              "replaceRange with the range's own text changes nothing"
+              (\_ ->
+                  Test.equal
+                      [ True, True, True, True, True, True, True ]
+                      [ roundTrip "a foo\nb foo\n" (p 1 0) (p 1 5)
+                      , roundTrip "a foo\nb foo\n" (p 0 0) (p 1 5)
+                      , roundTrip "a foo\nb foo\n" (p 0 0) (p 0 5)
+                      , roundTrip "a foo\nb foo\n" (p 1 2) (p 1 5)
+                      , roundTrip "a foo\nb foo\n" (p 0 3) (p 1 1)
+                      , roundTrip "a\n\n" (p 1 0) (p 1 0)
+                      , roundTrip "" (p 0 0) (p 0 0)
+                      ])
+        , Test.test
+              "replaceRange of whole last lines keeps them lines"
+              (\_ ->
+                  Test.equal
+                      [ "a foo", "new" ]
+                      (Buffer.toLines
+                          (Tuple.first
+                              (Sel.replaceRange
+                                  (Sel.pos 1 0)
+                                  (Sel.pos 1 5)
+                                  "new"
+                                  (Buffer.fromText "a foo\nb foo\n")))))
+        , Test.test
+              "replaceRange returns the last new cell"
+              (\_ ->
+                  let
+                      r a b t =
+                          Tuple.second
+                              (Sel.replaceRange
+                                  a
+                                  b
+                                  t
+                                  (Buffer.fromText "a foo\nb foo\n"))
+                  in
+                      Test.equal
+                          [ Sel.pos 1 5, Sel.pos 1 2, Sel.pos 2 0, Sel.pos 1 2 ]
+                          [ r (Sel.pos 1 0) (Sel.pos 1 5) "b baz\n"
+                          , r (Sel.pos 1 0) (Sel.pos 1 5) "new"
+                          , r (Sel.pos 1 2) (Sel.pos 1 4) "x\ny"
+                          , r (Sel.pos 1 2) (Sel.pos 1 4) ""
+                          ])
+        ]
 
 
 tests : List Test
@@ -322,4 +383,5 @@ tests =
                             ( [ "hello!" ], p )
                             ( Buffer.toLines b, pos 0 6 ))
           ]
+    , Test.suite "replaceRange" rangeTests
     ]

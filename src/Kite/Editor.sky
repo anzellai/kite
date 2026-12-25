@@ -1934,31 +1934,31 @@ changeSelection m =
         from = S.selFrom d.sel
         to = S.selTo d.sel
         text = selectedText d
-        -- Changing whole lines keeps the line break, as Vim's `cc` does.
-        keepNewline =
-            to.col >= S.lineLen to.line d.buffer
-                && to.line < Buffer.lineCount d.buffer - 1
-                && from.col == 0
-        to2 =
-            if keepNewline then
-                if to.col == 0 then
-                    to
-
-                else
-                    pos to.line (to.col - 1)
-
-            else
-                to
-        emptyLine = keepNewline && to.col == 0 && from == to
+        -- Changing whole lines keeps one line break, as Vim's `cc` does: the
+        -- lines become one empty line, on the last line too.
+        wholeLines = from.col == 0 && to.col >= S.lineLen to.line d.buffer
+        emptyLine =
+            wholeLines && from.line == to.line
+                && S.lineLen to.line d.buffer == 0
     in
         startInsert
             (\x ->
                 if emptyLine then
                     { x | sel = S.single from }
 
+                else if wholeLines then
+                    modify
+                        (Buffer.replaceLines
+                            from.line
+                            (to.line + 1)
+                            [ "" ]
+                            x.buffer)
+                        (S.single from)
+                        x
+
                 else
                     let
-                        buf = S.deleteRange from to2 x.buffer
+                        buf = S.deleteRange from to x.buffer
                     in
                         modify buf (S.single from) x)
             { m | register = text }
@@ -2079,10 +2079,14 @@ replaceChars ch m =
     in
         if ch == "\n" then
             let
-                buf2 = S.deleteRange from to buf
-                ( buf3, _ ) = S.insertAt from "\n" buf2
+                ( buf3, _ ) = S.replaceRange from to "\n" buf
             in
-                setDoc (change buf3 (S.single (pos (from.line + 1) 0)) d) m
+                setDoc
+                    (change
+                        buf3
+                        (S.single (S.clampNormal buf3 (pos (from.line + 1) 0)))
+                        d)
+                    m
 
         else
             setDoc
@@ -2205,9 +2209,8 @@ toggleCase m =
             else
                 String.fromChar c
         flipped = String.concat (List.map flip (String.toList text))
-        from = S.selFrom d.sel
-        buf2 = S.deleteRange d.sel.anchor d.sel.head d.buffer
-        ( buf3, _ ) = S.insertAt from flipped buf2
+        ( buf3, _ ) =
+            S.replaceRange d.sel.anchor d.sel.head flipped d.buffer
     in
         setDoc (change buf3 d.sel d) m
 
@@ -3848,9 +3851,16 @@ replaceTarget name target text m =
 
             else
                 let
+                    -- The output ends in a line break when the input did, and
+                    -- not when it did not: a line stays a line, and no blank
+                    -- line comes from a filter's final newline.
                     body =
                         if not target.endsWithNewline && String.endsWith "\n" text then
                             String.dropRight 1 text
+
+                        else if target.endsWithNewline && text /= ""
+                            && not (String.endsWith "\n" text) then
+                            text ++ "\n"
 
                         else
                             text
@@ -3876,11 +3886,13 @@ replaceTarget name target text m =
 
                     else
                         let
-                            buf1 =
-                                S.deleteRange target.from target.to d.buffer
-                            ( buf2, end ) = S.insertAt target.from body buf1
-                            headPos =
-                                S.maxPos target.from (S.prevPos buf2 end)
+                            ( buf2, lastCell ) =
+                                S.replaceRange
+                                    target.from
+                                    target.to
+                                    body
+                                    d.buffer
+                            headPos = S.maxPos target.from lastCell
                         in
                             say
                                 (name ++ ": replaced")

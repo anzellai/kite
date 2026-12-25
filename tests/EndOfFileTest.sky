@@ -1,0 +1,431 @@
+module EndOfFileTest exposing (tests)
+
+{-| Edits at the last line and at the end of the file.
+
+Every edit that replaces a range keeps the text outside the range, keeps the
+line break a whole-line selection ends in, and adds no blank line, with or
+without a final newline. The replace-like edits are checked against a text
+model: the result is the text before the range, the new text, and the text
+after the range.
+
+-}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.List as List
+import Sky.Core.String as String
+import Sky.Core.Tuple as Tuple
+import Sky.Test as Test exposing (Test)
+import Kite.Buffer as Buffer
+import Kite.Config as Config
+import Kite.Editor as E exposing (Effect(..), Msg(..))
+import Kite.Keymap as Keymap
+import Kite.Selection as S
+
+
+startWith : String -> String -> E.Model
+startWith path content =
+    let
+        ( m0, _ ) =
+            E.init
+                { config =
+                    Config.fromText
+                        "[commands]\nup = 'echo replace; tr a-z A-Z'\n"
+                , configPath = ""
+                , files = []
+                , cwd = "."
+                , rows = 10
+                , cols = 40
+                }
+        ( m1, _ ) =
+            E.update
+                (FileRead { path = path, line = 0, col = 0 } (Ok (Just content)))
+                m0
+    in
+        m1
+
+
+start : String -> E.Model
+start content =
+    startWith "f.txt" content
+
+
+press : String -> E.Model -> ( E.Model, List Effect )
+press keys m =
+    List.foldl
+        (\k ( acc, effs ) ->
+            let
+                ( next, e ) = E.update (KeyPress k) acc
+            in
+                ( next, effs ++ e ))
+        ( m, [] )
+        (Keymap.parseInput keys)
+
+
+run : String -> E.Model -> E.Model
+run keys m =
+    Tuple.first (press keys m)
+
+
+docText : E.Model -> String
+docText m =
+    let
+        d = E.currentDoc m
+    in
+        Buffer.toText d.finalNewline d.buffer
+
+
+{-| Answer the first shell command of `effs` with `f stdin`, as the program
+would. -}
+answer : (String -> String) -> ( E.Model, List Effect ) -> E.Model
+answer f ( m, effs ) =
+    case List.filterMap
+             (\e ->
+                 case e of
+
+                     RunShell r ->
+                         Just r
+
+                     _ ->
+                         Nothing)
+             effs of
+
+        r :: _ ->
+            Tuple.first
+                (E.update
+                    (ShellDone
+                        r.purpose
+                        (Ok { code = 0, stdout = f r.stdin, stderr = "" }))
+                    m)
+
+        [] ->
+            m
+
+
+writes : List Effect -> List String
+writes effs =
+    List.filterMap
+        (\e ->
+            case e of
+
+                WriteFile w ->
+                    Just w.text
+
+                _ ->
+                    Nothing)
+        effs
+
+
+-- ── The text model ─────────────────────────────────────────────────
+{-| The text the replace-like edit should give: the selected text (as the
+editor yanks it) replaced by `f` of it. The last line's virtual line break is
+text for this model, and it is dropped again when the file has no final
+newline. -}
+spliced : (String -> String) -> E.Model -> String
+spliced f m =
+    let
+        d = E.currentDoc m
+        buf = d.buffer
+        whole =
+            if d.finalNewline then
+                Buffer.toText True buf
+
+            else
+                Buffer.toText False buf ++ "\n"
+        from = S.selFrom d.sel
+        offset =
+            List.foldl
+                (\l acc -> acc + String.length l + 1)
+                0
+                (Buffer.slice 0 from.line buf)
+                + from.col
+        sel = S.getRange d.sel.anchor d.sel.head buf
+        out =
+            String.left offset whole ++ f sel
+                ++ String.dropLeft (offset + String.length sel) whole
+    in
+        if d.finalNewline then
+            out
+
+        else
+            String.dropRight 1 out
+
+
+files : List String
+files =
+    [ "a foo\nb foo\n", "a foo\nb foo", "a foo\n", "a foo", "" ]
+
+
+selections : List ( String, String )
+selections =
+    [ ( "last line", "Gx" )
+    , ( "whole buffer", "%" )
+    , ( "first line", "ggx" )
+    , ( "end of the last line", "G$vb" )
+    , ( "last two lines", "ggxx" )
+    ]
+
+
+toggle : String -> String
+toggle s =
+    String.concat
+        (List.map
+            (\c ->
+                let
+                    t = String.fromChar c
+                in
+                    if String.toUpper t == t then
+                        String.toLower t
+
+                    else
+                        String.toUpper t)
+            (String.toList s))
+
+
+everyCharZ : String -> String
+everyCharZ s =
+    String.concat
+        (List.map
+            (\c ->
+                if String.fromChar c == "\n" then
+                    "\n"
+
+                else
+                    "z")
+            (String.toList s))
+
+
+{-| Replace-like edits: a name, the keys after the selection, how the shell
+answers (when the edit runs one), and what the edit does to the selected text.
+-}
+replaceEdits :
+    List { name : String
+    , keys : String
+    , shell : Maybe (String -> String)
+    , f : String -> String
+    }
+replaceEdits =
+    [ { name = "~ toggle case", keys = "~", shell = Nothing, f = toggle }
+    , { name = "r + char", keys = "rz", shell = Nothing, f = everyCharZ }
+    , { name = ":sd"
+      , keys = ":sd foo baz<ret>"
+      , shell = Just (String.replace "foo" "baz")
+      , f = String.replace "foo" "baz"
+      }
+    , { name = "shell replace"
+      , keys = ":up<ret>"
+      , shell = Just (\s -> "replace\n" ++ String.toUpper s)
+      , f = String.toUpper
+      }
+    , { name = "shell replace that drops the last line break"
+      , keys = ":up<ret>"
+      , shell =
+          Just
+              (\s ->
+                  "replace\n"
+                      ++ (if String.endsWith "\n" s then
+                             String.dropRight 1 (String.toUpper s)
+
+                         else
+                             String.toUpper s))
+      , f = String.toUpper
+      }
+    ]
+
+
+replaceTests : List Test
+replaceTests =
+    List.concatMap
+        (\file ->
+            List.concatMap
+                (\( selName, selKeys ) ->
+                    List.map
+                        (\e ->
+                            Test.test
+                                (e.name ++ ", " ++ selName ++ ", "
+                                    ++ String.replace "\n" "\\n" file)
+                                (\_ ->
+                                    let
+                                        m1 = run selKeys (start file)
+                                        want = spliced e.f m1
+                                        got =
+                                            case e.shell of
+
+                                                Just f ->
+                                                    answer f (press e.keys m1)
+
+                                                Nothing ->
+                                                    run e.keys m1
+                                    in
+                                        Test.equal want (docText got)))
+                        replaceEdits)
+                selections)
+        files
+
+
+{-| Edits with a fixed expected text: name, file, keys, text after. -}
+fixed : List ( String, String, ( String, String ) )
+fixed =
+    [ -- c: a whole-line selection keeps its line break, on every line.
+      ( "c on the last line", "a foo\nb foo\n", ( "Gxcnew<esc>", "a foo\nnew\n" ) )
+    , ( "c on the last line, no final newline"
+      , "a foo\nb foo"
+      , ( "Gxcnew<esc>", "a foo\nnew" )
+      )
+    , ( "c on the only line", "a foo\n", ( "xcnew<esc>", "new\n" ) )
+    , ( "c on the only line, no final newline", "a foo", ( "xcnew<esc>", "new" ) )
+    , ( "c in an empty file (it gets a final newline)", "", ( "xcnew<esc>", "new\n" ) )
+    , ( "c on the whole buffer", "a foo\nb foo\n", ( "%cnew<esc>", "new\n" ) )
+    , ( "c on the whole buffer, no final newline"
+      , "a foo\nb foo"
+      , ( "%cnew<esc>", "new" )
+      )
+    , ( "c on the first line", "a foo\nb foo\n", ( "ggxcnew<esc>", "new\nb foo\n" ) )
+    , ( "c on lines that end in an empty line"
+      , "a\n\nb\n"
+      , ( "ggxxcnew<esc>", "new\nb\n" )
+      )
+    , ( "c on an empty last line", "a foo\n\n", ( "Gxcnew<esc>", "a foo\nnew\n" ) )
+    , ( "c on the last word", "a foo\nb foo\n", ( "G$vbcnew<esc>", "a foo\nb new\n" ) )
+    , ( "c on the last two lines"
+      , "a\nb\nc\n"
+      , ( "jxxcnew<esc>", "a\nnew\n" )
+      )
+    , ( "c then Enter on the last line"
+      , "a foo\nb foo\n"
+      , ( "Gxcone<ret>two<esc>", "a foo\none\ntwo\n" )
+      )
+    , -- d: whole lines go with their line break.
+      ( "d on the last line", "a foo\nb foo\n", ( "Gxd", "a foo\n" ) )
+    , ( "d on the last line, no final newline", "a foo\nb foo", ( "Gxd", "a foo" ) )
+    , ( "d on the first line", "a foo\nb foo\n", ( "ggxd", "b foo\n" ) )
+    , ( "d on the whole buffer leaves one empty line"
+      , "a foo\nb foo\n"
+      , ( "%d", "\n" )
+      )
+    , ( "d on the last word", "a foo\nb foo\n", ( "G$vbd", "a foo\nb \n" ) )
+    , ( "d then u on the last line", "a foo\nb foo\n", ( "Gxdu", "a foo\nb foo\n" ) )
+    , -- r Enter: the selected characters become one line break.
+      ( "r Enter on the last line", "a foo\nb foo\n", ( "Gxr<ret>", "a foo\n\n" ) )
+    , ( "r Enter on the first line", "a foo\nb foo\n", ( "ggxr<ret>", "\nb foo\n" ) )
+    , ( "r Enter on the last word", "a foo\nb foo\n", ( "G$vbr<ret>", "a foo\nb \n\n" ) )
+    , -- ms: the pair goes round the text, not round the line break.
+      ( "ms( on the last line", "a foo\nb foo\n", ( "Gxms(", "a foo\n(b foo)\n" ) )
+    , ( "ms( on the last line, no final newline"
+      , "a foo\nb foo"
+      , ( "Gxms(", "a foo\n(b foo)" )
+      )
+    , ( "ms( on the whole buffer", "a foo\nb foo\n", ( "%ms(", "(a foo\nb foo)\n" ) )
+    , ( "ms( on the first line", "a foo\nb foo\n", ( "ggxms(", "(a foo)\nb foo\n" ) )
+    , -- p / P with a whole-line yank.
+      ( "p of the first line after the last"
+      , "a foo\nb foo\n"
+      , ( "ggxyGp", "a foo\nb foo\na foo\n" )
+      )
+    , ( "p of the last line after the last"
+      , "a foo\nb foo\n"
+      , ( "GxyGp", "a foo\nb foo\nb foo\n" )
+      )
+    , ( "p after the last line, no final newline"
+      , "a foo\nb foo"
+      , ( "GxyGp", "a foo\nb foo\nb foo" )
+      )
+    , ( "P of the last line before the first"
+      , "a foo\nb foo\n"
+      , ( "GxyggP", "b foo\na foo\nb foo\n" )
+      )
+    , ( "p of the whole buffer after the last line"
+      , "a\nb\n"
+      , ( "%yGp", "a\nb\na\nb\n" )
+      )
+    , -- J, >, comments: whole lines, no line added or lost.
+      ( "J on the whole buffer", "a foo\nb foo\n", ( "%J", "a foo b foo\n" ) )
+    , ( "J on the last line does nothing", "a foo\nb foo\n", ( "GJ", "a foo\nb foo\n" ) )
+    , ( "> on the last line", "a foo\nb foo\n", ( "Gx>", "a foo\n    b foo\n" ) )
+    , ( "> on the whole buffer", "a\nb", ( "%>", "    a\n    b" ) )
+    , -- Insert at the end of the file.
+      ( "o on the last line", "a foo\nb foo\n", ( "Gox<esc>", "a foo\nb foo\nx\n" ) )
+    , ( "A on the last line, no final newline"
+      , "a foo\nb foo"
+      , ( "GA!<esc>", "a foo\nb foo!" )
+      )
+    , ( "Backspace at the start of the last line"
+      , "a foo\nb foo\n"
+      , ( "Gi<bs><esc>", "a foob foo\n" )
+      )
+    , ( "Delete at the end of the last line"
+      , "a foo\nb foo\n"
+      , ( "GA<del><esc>", "a foo\nb foo\n" )
+      )
+    ]
+
+
+fixedTests : List Test
+fixedTests =
+    List.map
+        (\( name, file, ( keys, want ) ) ->
+            Test.test
+                name
+                (\_ -> Test.equal want (docText (run keys (start file)))))
+        fixed
+
+
+commentTests : List Test
+commentTests =
+    [ Test.test
+          "gcc on the last line"
+          (\_ ->
+              Test.equal
+                  "a\n# b\n"
+                  (docText (run "Ggcc" (startWith "f.sh" "a\nb\n"))))
+    , Test.test
+          "C-c on the whole buffer, no final newline"
+          (\_ ->
+              Test.equal
+                  "# a\n# b"
+                  (docText (run "%<C-c>" (startWith "f.sh" "a\nb"))))
+    ]
+
+
+writeTests : List Test
+writeTests =
+    [ Test.test
+          ":w after c on the last line writes the new line"
+          (\_ ->
+              Test.equal
+                  [ "a foo\nnew\n" ]
+                  (writes
+                      (Tuple.second
+                          (press "Gxcnew<esc>:w<ret>" (start "a foo\nb foo\n")))))
+    , Test.test
+          "c on the last line: Insert mode, the cursor after the text"
+          (\_ ->
+              let
+                  m = run "Gxcnew" (start "a foo\nb foo\n")
+                  h = (E.currentDoc m).sel.head
+              in
+                  Test.equal ( 1, 3 ) ( h.line, h.col ))
+    , Test.test
+          ":sd on the last line keeps the selection on the new text"
+          (\_ ->
+              let
+                  m =
+                      answer
+                          (String.replace "foo" "bazz")
+                          (press
+                              ":sd foo bazz<ret>"
+                              (run "Gx" (start "a foo\nb foo\n")))
+                  d = E.currentDoc m
+              in
+                  Test.equal
+                      "b bazz\n"
+                      (S.getRange d.sel.anchor d.sel.head d.buffer))
+    ]
+
+
+tests : List Test
+tests =
+    [ Test.suite "replace-like edits against the text model" replaceTests
+    , Test.suite "edits with a fixed result" fixedTests
+    , Test.suite "comments at the end" commentTests
+    , Test.suite "write and selection after an edit" writeTests
+    ]

@@ -367,6 +367,94 @@ coreTests =
                       , [ "package main\n\nfunc main() {\n    x := 1\n}\n" ]
                       )
                       ( methodsOf e1, writes e1, writes e2 ))
+    , Test.test
+          "a format edit of the last line keeps the final newline"
+          (\_ ->
+              let
+                  ( m, _ ) = readyGo
+                  ( m2, _ ) = keys ":w<ret>" m
+                  answer =
+                      "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"range\":{\"start\":{\"line\":4,\"character\":0},\"end\":{\"line\":4,\"character\":1}},\"newText\":\"};\"}]}"
+                  ( _, e2 ) = feed [ LspIncoming key answer ] m2
+              in
+                  Test.equal
+                      [ "package main\n\nfunc main() {\n\tx := 1\n};\n" ]
+                      (List.filterMap
+                          (\e ->
+                              case e of
+
+                                  WriteFile w ->
+                                      Just w.text
+
+                                  _ ->
+                                      Nothing)
+                          e2))
+    , Test.test
+          "a format edit that replaces the whole text adds no line"
+          (\_ ->
+              let
+                  ( m, _ ) = readyGo
+                  ( m2, _ ) = keys ":w<ret>" m
+                  answer =
+                      "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":5,\"character\":0}},\"newText\":\"package main\\n\\nfunc main() {}\\n\"}]}"
+                  ( _, e2 ) = feed [ LspIncoming key answer ] m2
+              in
+                  Test.equal
+                      [ "package main\n\nfunc main() {}\n" ]
+                      (List.filterMap
+                          (\e ->
+                              case e of
+
+                                  WriteFile w ->
+                                      Just w.text
+
+                                  _ ->
+                                      Nothing)
+                          e2))
+    , Test.test
+          "a format edit that appends at the end of the file"
+          (\_ ->
+              let
+                  ( m, _ ) = readyGo
+                  ( m2, _ ) = keys ":w<ret>" m
+                  answer =
+                      "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"range\":{\"start\":{\"line\":5,\"character\":0},\"end\":{\"line\":5,\"character\":0}},\"newText\":\"// end\\n\"}]}"
+                  ( _, e2 ) = feed [ LspIncoming key answer ] m2
+              in
+                  Test.equal
+                      [ "package main\n\nfunc main() {\n\tx := 1\n}\n// end\n" ]
+                      (List.filterMap
+                          (\e ->
+                              case e of
+
+                                  WriteFile w ->
+                                      Just w.text
+
+                                  _ ->
+                                      Nothing)
+                          e2))
+    , Test.test
+          "a format edit that removes the final newline"
+          (\_ ->
+              let
+                  ( m, _ ) = readyGo
+                  ( m2, _ ) = keys ":w<ret>" m
+                  answer =
+                      "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"range\":{\"start\":{\"line\":4,\"character\":1},\"end\":{\"line\":5,\"character\":0}},\"newText\":\"\"}]}"
+                  ( _, e2 ) = feed [ LspIncoming key answer ] m2
+              in
+                  Test.equal
+                      [ "package main\n\nfunc main() {\n\tx := 1\n}" ]
+                      (List.filterMap
+                          (\e ->
+                              case e of
+
+                                  WriteFile w ->
+                                      Just w.text
+
+                                  _ ->
+                                      Nothing)
+                          e2))
     ]
 
 
