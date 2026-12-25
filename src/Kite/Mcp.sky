@@ -338,8 +338,18 @@ runEffects effects s =
                     case Effects.perform eff of
 
                         Just task ->
+                            -- A command (a [commands] entry, `:sd`, a
+                            -- picker's `fd` / `rg`) stops at the call's limit.
                             let
-                                msg <- task
+                                now <- Time.now ()
+                                msg <-
+                                    if s.callDeadline > 0 then
+                                        Task.timeout
+                                            (max 1 (s.callDeadline - now))
+                                            task
+
+                                    else
+                                        task
                             in
                                 applyThen msg rest s
 
@@ -949,7 +959,15 @@ callToolAnswer id name args model0 =
                     ( Just
                           (response
                               id
-                              (toolResult (ToolError (Error.toString e))))
+                              (toolResult
+                                  (ToolError
+                                      (if Error.domain e == Just "task" then
+                                          "the call reached its time limit of "
+                                              ++ String.fromInt (callLimitMs ())
+                                              ++ " ms (KITE_MCP_CALL_MS) while a command ran; the editor is as it was before the call"
+
+                                      else
+                                          Error.toString e))))
                     , { model | callDeadline = 0 }
                     )
 

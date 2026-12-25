@@ -10,7 +10,7 @@ Usage: python3 -B -I tests/bench/type_budget.py <kite-binary>
 2. No call answers later than its limit (KITE_MCP_CALL_MS): a `keys` call of
    400,000 keys and a `type` call with `keys: true` of 400,000 characters,
    with the limit set to LIMIT_MS, both stop at it and answer an error that
-   says how many ran.
+   says how many ran; a [commands] entry that sleeps 30 s stops at it too.
 """
 import os
 import shutil
@@ -95,6 +95,27 @@ def main():
             s = k.call("keys", keys="ggdG")
             if s["mode"] != "normal":
                 bad.append("after a cut call the editor still works")
+        finally:
+            k.close()
+        # A command that runs past the limit stops at it too.
+        cfg = os.path.join(d, "kite.toml")
+        with open(cfg, "w") as f:
+            f.write("[commands]\nslow = 'sleep 30'\n")
+        k = Kite(binary, d, files=["c.txt"], size="40x120", config=cfg,
+                 env={"KITE_MCP_CALL_MS": str(LIMIT_MS)})
+        try:
+            t0 = time.perf_counter()
+            reply = k.request("tools/call", {"name": "command", "arguments": {"command": "slow"}})
+            took = time.perf_counter() - t0
+            result = reply["result"]
+            msg = result["content"][0]["text"]
+            print(f"command sleep 30: {took:.2f} s, error={result.get('isError')}: {msg[:110]}")
+            if took > LIMIT_MS / 1000.0 + LIMIT_SLACK_S:
+                bad.append(f"command sleep 30: {took:.2f} s, past the limit of {LIMIT_MS} ms")
+            if not result.get("isError") or "time limit" not in msg:
+                bad.append(f"command sleep 30: no time-limit error: {msg[:200]}")
+            if k.call("keys", keys="ix<esc>")["mode"] != "normal":
+                bad.append("after a command past the limit the editor still works")
         finally:
             k.close()
     finally:

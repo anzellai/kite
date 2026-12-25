@@ -211,32 +211,33 @@ def go_completion_struct_field():
     with Project("go", ["main.go"]) as p:
         ready(p)
         p.k.keys(":12<ret>o")
-        s = p.k.call("type", text="fmt.Println(p.")
+        # keys: true types each character as a key, so completion opens.
+        s = p.k.call("type", keys=True, text="fmt.Println(p.")
         eq(s["mode"], "insert", "still inserting")
         ok(s["completion"] is not None, "completion open")
         items = s["completion"]["items"]
         ok("X" in items and "Y" in items, f"fields offered: {items}")
         ok(s["popup"] is not None and s["popup"]["kind"] == "signature", "signature help after (")
         ok("Println" in s["popup"]["text"], s["popup"]["text"])
-        s = p.k.call("type", text="Y")
+        s = p.k.call("type", keys=True, text="Y")
         eq(s["completion"]["items"], ["Y"], "typing narrows")
         s = p.k.keys("<tab>")
         eq(s["completion"], None, "accepted")
         eq(p.k.line(13), "\tfmt.Println(p.Y", "Tab accepts")
-        s = p.k.call("type", text=")")
+        s = p.k.call("type", keys=True, text=")")
         eq(s["popup"], None, ") closes the signature")
         s = p.k.keys("<esc>")
         eq(s["mode"], "normal", "Esc leaves Insert")
         # Auto completion after a pause on identifier characters, then C-n and Enter.
         p.k.keys("o")
-        s = p.k.call("type", text="Descr")
+        s = p.k.call("type", keys=True, text="Descr")
         ok(s["completion"] is not None and "Describe" in s["completion"]["items"], f"auto completion: {s['completion']}")
         s = p.k.keys("<ret>")
         eq(p.k.line(14), "\tDescribe", "Enter accepts")
         s = p.k.keys("<esc>")
         # Esc on the list closes it and leaves Insert, as in Helix and Vim.
         p.k.keys("o")
-        s = p.k.call("type", text="fmt.Pri")
+        s = p.k.call("type", keys=True, text="fmt.Pri")
         ok(s["completion"] is not None, "list open")
         s = p.k.keys("<C-n>")
         eq(s["completion"]["index"], 1, "C-n moves")
@@ -244,7 +245,7 @@ def go_completion_struct_field():
         eq((s["mode"], s["completion"]), ("normal", None), "one Esc closes the list and leaves Insert")
         # <esc>:w<ret> with the list open writes, and types nothing.
         p.k.keys("o")
-        s = p.k.call("type", text="fmt.Pri")
+        s = p.k.call("type", keys=True, text="fmt.Pri")
         ok(s["completion"] is not None, "list open again")
         s = p.k.keys("<esc>:w<ret>")
         eq((s["mode"], s["dirty"]), ("normal", False), "Esc then :w writes")
@@ -268,7 +269,14 @@ def go_semantic_highlighting():
         n = p.k.keys("G")["cursor"]["line"]
         s = p.k.keys("ovar Zed = 1<esc>")
         eq(s["highlightSource"], "lsp", "still from gopls after an edit")
-        hl = {(h["line"], h["col"], h["kind"]) for h in s["highlights"]}
+        # An edit does not wait for the tokens: a later call shows them.
+        end = time.time() + 10
+        while True:
+            hl = {(h["line"], h["col"], h["kind"]) for h in s["highlights"]}
+            if (n + 1, 1, "keyword") in hl or time.time() > end:
+                break
+            time.sleep(0.2)
+            s = p.k.state()
         ok((n + 1, 1, "keyword") in hl, sorted(hl)[-6:])
         p.k.keys("u")
 
