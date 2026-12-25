@@ -34,6 +34,7 @@ module Kite.Editor exposing
     , init
     , isDirty
     , lspPendingCount
+    , blockCharRange
     , operatorPending
     , lspStatusText
     , diagnosticsFor
@@ -80,6 +81,7 @@ import Sky.Core.Regex as Regex
 import Sky.Core.Set as Set exposing (Set)
 import Sky.Core.String as String
 import Sky.Core.Tuple as Tuple
+import Kite.Block as Block
 import Kite.Buffer as Buffer exposing (Buffer)
 import Kite.Comment as Comment
 import Kite.Config as Config exposing (Config)
@@ -413,6 +415,7 @@ type Replay
     | Typed String
     | Paste String
     | InsertSeq String String
+    | BlockSel BlockShape
 
 type Msg
     = KeyPress String
@@ -537,6 +540,10 @@ type alias Model =
     , noPairs : Bool
     , blockInsert : Maybe BlockInsert
     , objRetry : Maybe ObjRetry
+    , blockToEnd : Bool
+    , blockFixed : Maybe BlockGeom
+    , blockShape : Maybe BlockShape
+    , blockReg : Maybe String
     }
 
 {-| An Insert session that a block (`C-v`) started with `I`, `A` or `c`: on
@@ -549,6 +556,27 @@ type alias BlockInsert =
     , line : Int
     , col : Int
     , pad : Bool
+    , cell : Int
+    , toEnd : Bool
+    }
+
+{-| A block in screen cells (`Kite.Block`): lines `top` to `bottom`, cells
+`left` to `right` (both included), or to each line's end (`toEnd`, after
+`$`). -}
+type alias BlockGeom =
+    { top : Int
+    , bottom : Int
+    , left : Int
+    , right : Int
+    , toEnd : Bool
+    }
+
+{-| The size of the block a change worked on, so that `.` repeats it from
+the cursor with the same height and width. -}
+type alias BlockShape =
+    { lines : Int
+    , cells : Int
+    , toEnd : Bool
     }
 
 {-| A Vim operator waiting for its motion (`d`, `c` or `y` pressed with no
@@ -782,6 +810,10 @@ init boot =
             , noPairs = False
             , blockInsert = Nothing
             , objRetry = Nothing
+            , blockToEnd = False
+            , blockFixed = Nothing
+            , blockShape = Nothing
+            , blockReg = Nothing
             }
     in
         ( model
@@ -2048,7 +2080,7 @@ update msg model0 =
             recoverSync model m2 (effects ++ syncEffects)
         blocked =
             if m3.block && (m3.mode /= Normal || not m3.extend) then
-                { m3 | block = False }
+                { m3 | block = False, blockFixed = Nothing, blockToEnd = False }
 
             else
                 m3
@@ -2522,6 +2554,21 @@ handleKeyBy dispatch k model =
             if model.replaying || not settled || m3.noRecord then
                 m3
 
+            else if changed && m3.blockShape /= Nothing then
+                -- A change on a block repeats on a block of the same size
+                -- from the cursor (`<C-v>jd` then `jj.`).
+                case m3.blockShape of
+
+                    Just shape ->
+                        { m3
+                            | lastChange = BlockSel shape :: m3.recording
+                            , selectKeys = []
+                            , blockShape = Nothing
+                        }
+
+                    Nothing ->
+                        m3
+
             else if changed then
                 -- A change that acts on the selection repeats with the
                 -- selection keys before it, so `wd` then `.` deletes the next
@@ -2537,13 +2584,16 @@ handleKeyBy dispatch k model =
                     { m3 | lastChange = m3.recording, selectKeys = [] }
 
             else if List.member m3.lastAction selectingActions then
-                { m3 | selectKeys = m3.selectKeys ++ m3.recording }
+                { m3
+                    | selectKeys = m3.selectKeys ++ m3.recording
+                    , blockShape = Nothing
+                }
 
             else if m3.mode == Normal && starting then
-                { m3 | selectKeys = [] }
+                { m3 | selectKeys = [], blockShape = Nothing }
 
             else
-                m3
+                { m3 | blockShape = Nothing }
     in
         ( m4, effects )
 
@@ -2712,6 +2762,13 @@ normalKey k m =
                                             action
                                             { m | pending = [], count = 0 }
 
+                                    else if blockRefused action m then
+                                        plain
+                                            (fail
+                                                (seq
+                                                    ++ " does not work on a block (C-v); Esc ends the block")
+                                                { m | pending = [], count = 0 })
+
                                     else
                                         normalAction action m
 
@@ -2803,6 +2860,11 @@ normalAction action m =
                   | lastWasFind = isFindAction action
                   , lastAction = action
                   , objRetry = retry
+                  , blockToEnd =
+                      m2.block
+                          && (action == "line_end"
+                                 || (m.blockToEnd
+                                        && List.member action linewiseMotions))
               }
             , effects
             )
@@ -2847,7 +2909,8 @@ vimCursor m =
 
 
 -- ── Block (column) selection ───────────────────────────────────────
-{-| The keys that act on a block (`C-v`). -}
+{-| The keys that act on a block (`C-v`). Every other key that changes text
+is refused while a block is on (`blockRefused`). -}
 blockActions : List String
 blockActions =
     [ "delete"
@@ -2858,77 +2921,213 @@ blockActions =
     , "insert"
     , "append"
     , "block_select"
+    , "replace_char"
+    , "toggle_case"
+    , "indent"
+    , "unindent"
+    , "toggle_comment"
+    , "comment"
     ]
 
 
-{-| The block: lines `top` to `bottom`, columns `left` to `right` (both
-included; columns count characters). -}
-blockRect : Doc -> { top : Int, bottom : Int, left : Int, right : Int }
-blockRect d =
+{-| The first screen cell and the width in cells of the character at `p`
+(one cell at or past the line end). Reads only the line up to `p`. -}
+cellSpanAt : Model -> Buffer -> Pos -> ( Int, Int )
+cellSpanAt m buf p =
     let
-        a = d.sel.anchor
-        h = d.sel.head
+        tw = m.config.editor.tabWidth
+        x = Buffer.displayCol tw p.line p.col buf
+        ch = Buffer.sliceLine p.line p.col (p.col + 1) buf
+        w =
+            if ch == "\t" then
+                tw - modBy (max 1 tw) x
+
+            else
+                case String.toList ch of
+
+                    c :: _ ->
+                        max 1 (Width.charWidth c)
+
+                    [] ->
+                        1
     in
-        { top = min a.line h.line
-        , bottom = max a.line h.line
-        , left = min a.col h.col
-        , right = max a.col h.col
-        }
+        ( x, w )
+
+
+{-| The block in screen cells: from the cells of the anchor's and the head's
+characters (a tab under either end counts all its cells, as the screen shows
+it), or the block `.` set up (`blockFixed`). -}
+blockGeom : Model -> Doc -> BlockGeom
+blockGeom m d =
+    case m.blockFixed of
+
+        Just g ->
+            g
+
+        Nothing ->
+            let
+                a = d.sel.anchor
+                h = d.sel.head
+                ( ax, aw ) = cellSpanAt m d.buffer a
+                ( hx, hw ) = cellSpanAt m d.buffer h
+            in
+                { top = min a.line h.line
+                , bottom = max a.line h.line
+                , left = min ax hx
+                , right = max (ax + aw - 1) (hx + hw - 1)
+                , toEnd = m.blockToEnd
+                }
+
+
+{-| The characters of line `l` the block covers, for the highlight. -}
+blockCharRange : Model -> Doc -> Int -> Maybe ( Int, Int )
+blockCharRange m d l =
+    let
+        g = blockGeom m d
+        tw = m.config.editor.tabWidth
+    in
+        if l < g.top || l > g.bottom then
+            Nothing
+
+        else if g.toEnd then
+            Maybe.map
+                (\( lo, _ ) -> ( lo, max lo (S.lineLen l d.buffer - 1) ))
+                (Block.charRange
+                    tw
+                    g.left
+                    g.left
+                    False
+                    (Buffer.sliceLine l 0 (g.left + 65) d.buffer))
+
+        else
+            Block.charRange
+                tw
+                g.left
+                g.right
+                False
+                (Buffer.sliceLine l 0 (g.right + 65) d.buffer)
+
+
+{-| A key that changes text but does not work on a block: refused, the
+block stays. -}
+blockRefused : String -> Model -> Bool
+blockRefused action m =
+    m.block && List.member action editingActions
+        && not (List.member action blockActions)
+
+
+flipCase : String -> String
+flipCase text =
+    String.concat
+        (List.map
+            (\c ->
+                if Char.isUpper c then
+                    Char.toLower c
+
+                else if Char.isLower c then
+                    Char.toUpper c
+
+                else
+                    String.fromChar c)
+            (String.toList text))
+
+
+{-| Drop up to `n` blanks from the start of `t` (a tab counts as `n`). -}
+dropIndent : Int -> String -> String
+dropIndent n t =
+    if n <= 0 then
+        t
+
+    else if String.startsWith "\t" t then
+        String.dropLeft 1 t
+
+    else if String.startsWith " " t then
+        dropIndent (n - 1) (String.dropLeft 1 t)
+
+    else
+        t
 
 
 blockAction : String -> Model -> ( Model, List Effect )
 blockAction action m =
     let
         d = currentDoc m
-        r = blockRect d
-        lines = Buffer.slice r.top (r.bottom + 1) d.buffer
-        cut t = String.slice r.left (r.right + 1) t
-        text = String.join "\n" (List.map cut lines)
-        removed =
-            Buffer.replaceLines
-                r.top
-                (r.bottom + 1)
-                (List.map
-                    (\t ->
-                        String.left r.left t ++ String.dropLeft (r.right + 1) t)
-                    lines)
-                d.buffer
-        corner = pos r.top r.left
-        done = { m | block = False, extend = False }
-        startBlockInsert col pad buf =
-            startInsert
-                (\x ->
-                    let
-                        b2 =
-                            if pad && S.lineLen r.top buf < col then
-                                Buffer.replaceLines
-                                    r.top
-                                    (r.top + 1)
-                                    [ String.padRight
-                                          col
-                                          ' '
-                                          (Buffer.get r.top buf)
-                                    ]
-                                    buf
+        tw = m.config.editor.tabWidth
+        g = blockGeom m d
+        lines = Buffer.slice g.top (g.bottom + 1) d.buffer
+        parts = List.map (Block.split tw g.left g.right g.toEnd) lines
+        text = String.join "\n" (List.map .inside parts)
+        shape =
+            Just
+                { lines = g.bottom - g.top + 1
+                , cells = g.right - g.left + 1
+                , toEnd = g.toEnd
+                }
+        topBefore =
+            case parts of
 
-                            else
-                                buf
-                    in
-                        if b2 == x.buffer then
-                            { x | sel = S.single (pos r.top col) }
+                p :: _ ->
+                    String.length p.before
+
+                [] ->
+                    0
+        corner = pos g.top topBefore
+        done =
+            { m
+                | block = False
+                , extend = False
+                , blockFixed = Nothing
+                , blockToEnd = False
+            }
+        -- Replace every line of the block with `f` of its parts.
+        rewrite f =
+            Buffer.replaceLines g.top (g.bottom + 1) (List.map f parts) d.buffer
+        changed buf2 cursor extra =
+            setDoc
+                (change buf2 (S.single (S.clampNormal buf2 cursor)) d)
+                { extra | blockShape = shape }
+        startBlockInsert cell pad toEnd =
+            let
+                t0 = Buffer.get g.top d.buffer
+                s0 = Block.split tw cell cell True t0
+                ( first, col ) =
+                    if toEnd then
+                        ( t0, String.length t0 )
+
+                    else if s0.cells < cell then
+                        if pad then
+                            ( t0 ++ String.repeat (cell - s0.cells) " "
+                            , String.length t0 + cell - s0.cells
+                            )
 
                         else
-                            modify b2 (S.single (pos r.top col)) x)
-                { done
-                    | blockInsert =
-                        Just
-                            { top = r.top
-                            , bottom = r.bottom
-                            , line = r.top
-                            , col = col
-                            , pad = pad
-                            }
-                }
+                            ( t0, String.length t0 )
+
+                    else
+                        ( s0.before ++ s0.inside, String.length s0.before )
+                b2 =
+                    Buffer.replaceLines g.top (g.top + 1) [ first ] d.buffer
+            in
+                startInsert
+                    (\x ->
+                        if b2 == x.buffer then
+                            { x | sel = S.single (pos g.top col) }
+
+                        else
+                            modify b2 (S.single (pos g.top col)) x)
+                    { done
+                        | blockShape = shape
+                        , blockInsert =
+                            Just
+                                { top = g.top
+                                , bottom = g.bottom
+                                , line = g.top
+                                , col = col
+                                , pad = pad
+                                , cell = cell
+                                , toEnd = toEnd
+                                }
+                    }
     in
         case action of
 
@@ -2939,45 +3138,181 @@ blockAction action m =
                 plain
                     (say
                         ("yanked a block of "
-                            ++ String.fromInt (r.bottom - r.top + 1)
+                            ++ String.fromInt (g.bottom - g.top + 1)
                             ++ " lines")
                         (setDoc
                             { d | sel = S.single corner }
-                            { done | register = text }))
+                            { done | register = text, blockReg = Just text }))
 
             "delete" ->
                 plain
-                    (setDoc
-                        (change
-                            removed
-                            (S.single (S.clampNormal removed corner))
-                            d)
-                        { done | register = text })
+                    (changed
+                        (rewrite (\p -> p.before ++ p.after))
+                        corner
+                        { done | register = text, blockReg = Just text })
 
             "change" ->
+                let
+                    removed = rewrite (\p -> p.before ++ p.after)
+                in
+                    plain
+                        (startInsert
+                            (\x -> modify removed (S.single corner) x)
+                            { done
+                                | register = text
+                                , blockReg = Just text
+                                , blockShape = shape
+                                , blockInsert =
+                                    Just
+                                        { top = g.top
+                                        , bottom = g.bottom
+                                        , line = g.top
+                                        , col = topBefore
+                                        , pad = False
+                                        , cell = g.left
+                                        , toEnd = False
+                                        }
+                            })
+
+            "replace_char" ->
+                plain { m | await = AwaitReplace }
+
+            "toggle_case" ->
                 plain
-                    (startInsert
-                        (\x -> modify removed (S.single corner) x)
-                        { done
-                            | register = text
-                            , blockInsert =
-                                Just
-                                    { top = r.top
-                                    , bottom = r.bottom
-                                    , line = r.top
-                                    , col = r.left
-                                    , pad = False
-                                    }
-                        })
+                    (changed
+                        (rewrite (\p -> p.before ++ flipCase p.inside ++ p.after))
+                        corner
+                        done)
+
+            "indent" ->
+                let
+                    unit = indentUnit m d
+                in
+                    plain
+                        (changed
+                            (rewrite
+                                (\p ->
+                                    if p.short then
+                                        p.before
+
+                                    else
+                                        p.before ++ unit ++ p.inside ++ p.after))
+                            corner
+                            done)
+
+            "unindent" ->
+                let
+                    n = String.length (indentUnit m d)
+                in
+                    plain
+                        (changed
+                            (rewrite
+                                (\p ->
+                                    p.before
+                                        ++ dropIndent n (p.inside ++ p.after)))
+                            corner
+                            done)
+
+            "toggle_comment" ->
+                plain
+                    (toggleComment
+                        (setDoc
+                            { d | sel = S.range (pos g.top 0) (pos g.bottom 0) }
+                            { done | blockShape = shape }))
+
+            "comment" ->
+                plain
+                    (toggleComment
+                        (setDoc
+                            { d | sel = S.range (pos g.top 0) (pos g.bottom 0) }
+                            { done | blockShape = shape }))
 
             "append_line_end" ->
-                plain (startBlockInsert (r.right + 1) True d.buffer)
+                plain (startBlockInsert (g.right + 1) True g.toEnd)
 
             "append" ->
-                plain (startBlockInsert (r.right + 1) True d.buffer)
+                plain (startBlockInsert (g.right + 1) True g.toEnd)
 
             _ ->
-                plain (startBlockInsert r.left False d.buffer)
+                plain (startBlockInsert g.left False False)
+
+
+{-| `r` + a character on a block: every character inside the block becomes
+that character (a tab the edge cuts is split first). -}
+blockReplace : String -> Model -> Model
+blockReplace ch m =
+    let
+        d = currentDoc m
+        tw = m.config.editor.tabWidth
+        g = blockGeom m d
+        lines = Buffer.slice g.top (g.bottom + 1) d.buffer
+        parts = List.map (Block.split tw g.left g.right g.toEnd) lines
+        buf2 =
+            Buffer.replaceLines
+                g.top
+                (g.bottom + 1)
+                (List.map
+                    (\p ->
+                        p.before ++ String.repeat (String.length p.inside) ch
+                            ++ p.after)
+                    parts)
+                d.buffer
+        topBefore =
+            case parts of
+
+                p :: _ ->
+                    String.length p.before
+
+                [] ->
+                    0
+    in
+        setDoc
+            (change buf2 (S.single (S.clampNormal buf2 (pos g.top topBefore))) d)
+            { m
+                | block = False
+                , extend = False
+                , blockFixed = Nothing
+                , blockToEnd = False
+                , blockShape =
+                    Just
+                        { lines = g.bottom - g.top + 1
+                        , cells = g.right - g.left + 1
+                        , toEnd = g.toEnd
+                        }
+            }
+
+
+{-| `p` / `P` of a register a block yank or delete filled: its lines go in
+as columns, one per line from the cursor's line, at the cell after the
+cursor (`p`) or at it (`P`). Lines too short get spaces; lines past the end
+of the buffer are added. -}
+pasteBlock : Bool -> Model -> Model
+pasteBlock after m =
+    let
+        d = currentDoc m
+        buf = d.buffer
+        tw = m.config.editor.tabWidth
+        h = d.sel.head
+        ( x, w ) = cellSpanAt m buf h
+        cell =
+            if after && S.lineLen h.line buf > 0 then
+                x + w
+
+            else
+                x
+        pieces = String.split "\n" m.register
+        n = List.length pieces
+        count = Buffer.lineCount buf
+        have = Buffer.slice h.line (min count (h.line + n)) buf
+        existing = have ++ List.repeat (n - List.length have) ""
+        newLines = Block.pasteLines tw cell pieces existing
+        buf2 =
+            Buffer.replaceLines h.line (h.line + List.length have) newLines buf
+        ( col, _ ) = Buffer.colAtDisplay tw h.line cell buf2
+    in
+        setDoc
+            (change buf2 (S.single (S.clampNormal buf2 (pos h.line col))) d)
+            m
 
 
 {-| Esc after a block insert: the text typed on the first line goes into the
@@ -2997,16 +3332,13 @@ finishBlockInsert m =
                     else
                         ""
                 others = List.range (bi.top + 1) bi.bottom
+                tw = m.config.editor.tabWidth
                 edit l t =
-                    if String.length t >= bi.col then
-                        String.left bi.col t ++ typed
-                            ++ String.dropLeft bi.col t
-
-                    else if bi.pad then
-                        String.padRight bi.col ' ' t ++ typed
+                    if bi.toEnd then
+                        t ++ typed
 
                     else
-                        t
+                        Block.insertAtCell tw bi.cell bi.pad typed t
                 b2 =
                     if typed == "" || List.isEmpty others then
                         d.buffer
@@ -4833,10 +5165,18 @@ runAction action m =
                                 { m | register = text })
 
                 "paste_after" ->
-                    plain (pasteText True m.register m)
+                    if m.register /= "" && m.blockReg == Just m.register then
+                        plain (pasteBlock True m)
+
+                    else
+                        plain (pasteText True m.register m)
 
                 "paste_before" ->
-                    plain (pasteText False m.register m)
+                    if m.register /= "" && m.blockReg == Just m.register then
+                        plain (pasteBlock False m)
+
+                    else
+                        plain (pasteText False m.register m)
 
                 "replace_char" ->
                     plain { m | await = AwaitReplace }
@@ -5187,7 +5527,10 @@ awaitKey aw ch n m =
                             m)
 
             AwaitReplace ->
-                if n > 1 && S.isCollapsed d.sel then
+                if m.block then
+                    plain (blockReplace ch m)
+
+                else if n > 1 && S.isCollapsed d.sel then
                     let
                         h = d.sel.head
                         len = S.lineLen h.line d.buffer
@@ -5801,7 +6144,13 @@ repeatChange m =
                     ( { m | replaying = True }, [] )
                     keys
         in
-            ( { m2 | replaying = False, noRecord = True, lastChange = keys }
+            ( { m2
+                  | replaying = False
+                  , noRecord = True
+                  , lastChange = keys
+                  , blockShape = Nothing
+                  , blockFixed = Nothing
+              }
             , effects
             )
 
@@ -5818,6 +6167,34 @@ replayStep r m =
 
         Paste text ->
             step (Pasted text) m
+
+        BlockSel shape ->
+            -- The block of the change `.` repeats, from the cursor.
+            let
+                d = currentDoc m
+                h = d.sel.head
+                ( x, _ ) = cellSpanAt m d.buffer h
+                bottom =
+                    min
+                        (Buffer.lineCount d.buffer - 1)
+                        (h.line + shape.lines - 1)
+            in
+                plain
+                    (setDoc
+                        { d | sel = S.range h (pos bottom h.col) }
+                        { m
+                            | block = True
+                            , extend = True
+                            , blockToEnd = shape.toEnd
+                            , blockFixed =
+                                Just
+                                    { top = h.line
+                                    , bottom = bottom
+                                    , left = x
+                                    , right = x + shape.cells - 1
+                                    , toEnd = shape.toEnd
+                                    }
+                        })
 
         InsertSeq action k ->
             if m.mode == Insert then

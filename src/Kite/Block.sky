@@ -1,0 +1,211 @@
+module Kite.Block exposing (Split, cellSpan, charRange, insertAtCell, pasteLines, split)
+
+{-| Block (`C-v`) selection by screen cells.
+
+A block is the screen cells `left` to `right` (both included) of lines `top`
+to `bottom`, so it covers what the screen shows: a tab takes the cells to the
+next tab stop and a wide character two cells. On each line:
+
+  - A character wholly inside the cells is inside the block.
+  - A tab that the block's edge cuts is split into spaces: the cells inside
+    become spaces inside the block, the cells outside stay as spaces
+    outside (as Vim does).
+  - A wide character that the edge cuts is inside the block whole.
+  - With `toEnd` (`$` in a block) the block goes to each line's end.
+
+Every walk is a left fold over the line (constant stack).
+
+-}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Char as Char
+import Sky.Core.List as List
+import Sky.Core.String as String
+import Kite.Width as Width
+
+type alias Split =
+    { before : String
+    , inside : String
+    , after : String
+    , short : Bool
+    , cells : Int
+    }
+
+
+charCells : Int -> Int -> Char -> Int
+charCells tabWidth x c =
+    if c == '\t' then
+        tabWidth - modBy (max 1 tabWidth) x
+
+    else if Width.isJoiner c then
+        0
+
+    else
+        Width.charWidth c
+
+type alias Acc =
+    { x : Int
+    , before : List String
+    , inside : List String
+    , after : List String
+    , last : Int
+    }
+
+
+{-| Where each cell of a character goes: 0 before, 1 inside, 2 after. -}
+regionOf : Int -> Int -> Bool -> Int -> Int
+regionOf left right toEnd cell =
+    if cell < left then
+        0
+
+    else if toEnd || cell <= right then
+        1
+
+    else
+        2
+
+
+put : Int -> String -> Acc -> Acc
+put region t acc =
+    if region == 0 then
+        { acc | before = t :: acc.before, last = 0 }
+
+    else if region == 1 then
+        { acc | inside = t :: acc.inside, last = 1 }
+
+    else
+        { acc | after = t :: acc.after, last = 2 }
+
+
+step : Int -> Int -> Int -> Bool -> Char -> Acc -> Acc
+step tabWidth left right toEnd c acc =
+    let
+        w = charCells tabWidth acc.x c
+        ch = String.fromChar c
+        first = regionOf left right toEnd acc.x
+        lastCell = regionOf left right toEnd (acc.x + w - 1)
+        moved a = { a | x = acc.x + w }
+    in
+        if w == 0 then
+            -- A combining mark goes with the character before it.
+            put acc.last ch acc
+
+        else if first == lastCell then
+            moved (put first ch acc)
+
+        else if c == '\t' then
+            -- The edge cuts the tab: one space per cell, each in its part.
+            moved
+                (List.foldl
+                    (\cell a -> put (regionOf left right toEnd cell) " " a)
+                    acc
+                    (List.range acc.x (acc.x + w - 1)))
+
+        else
+            moved (put 1 ch acc)
+
+
+{-| The parts of line `text` before, inside and after the block's cells. -}
+split : Int -> Int -> Int -> Bool -> String -> Split
+split tabWidth left right toEnd text =
+    let
+        acc =
+            String.foldl
+                (step tabWidth left right toEnd)
+                { x = 0, before = [], inside = [], after = [], last = 0 }
+                text
+        join parts = String.concat (List.reverse parts)
+    in
+        { before = join acc.before
+        , inside = join acc.inside
+        , after = join acc.after
+        , short = acc.x <= left
+        , cells = acc.x
+        }
+
+
+{-| The first cell and the width in cells of the character at `col` (one
+cell at or past the line end). -}
+cellSpan : Int -> String -> Int -> ( Int, Int )
+cellSpan tabWidth text col =
+    let
+        x =
+            String.foldl
+                (\c a -> a + charCells tabWidth a c)
+                0
+                (String.left col text)
+        w =
+            case String.toList (String.slice col (col + 1) text) of
+
+                c :: _ ->
+                    max 1 (charCells tabWidth x c)
+
+                [] ->
+                    1
+    in
+        ( x, w )
+
+
+{-| The characters of `text` that the block's cells touch, as a first and
+last column (both included), for the highlight. Nothing when the line ends
+before the block. -}
+charRange : Int -> Int -> Int -> Bool -> String -> Maybe ( Int, Int )
+charRange tabWidth left right toEnd text =
+    let
+        r =
+            String.foldl
+                (\c a ->
+                    let
+                        w = max 1 (charCells tabWidth a.x c)
+                        touches =
+                            a.x + w - 1 >= left && (toEnd || a.x <= right)
+                    in
+                        { x = a.x + charCells tabWidth a.x c
+                        , i = a.i + 1
+                        , lo =
+                            if touches && a.lo < 0 then
+                                a.i
+
+                            else
+                                a.lo
+                        , hi =
+                            if touches then
+                                a.i
+
+                            else
+                                a.hi
+                        })
+                { x = 0, i = 0, lo = -1, hi = -1 }
+                text
+    in
+        if r.lo < 0 then
+            Nothing
+
+        else
+            Just ( r.lo, r.hi )
+
+
+{-| Put `typed` into `text` at screen cell `cell` (a tab the cell cuts is
+split into spaces). A line that ends before the cell gets spaces up to it
+when `pad`, else it does not change. -}
+insertAtCell : Int -> Int -> Bool -> String -> String -> String
+insertAtCell tabWidth cell pad typed text =
+    let
+        s = split tabWidth cell cell True text
+    in
+        if s.cells < cell then
+            if pad then
+                text ++ String.repeat (cell - s.cells) " " ++ typed
+
+            else
+                text
+
+        else
+            s.before ++ typed ++ s.inside
+
+
+{-| Paste the lines of a block register into `lines`, one per line, at
+screen cell `cell`. Lines too short get spaces up to the cell. -}
+pasteLines : Int -> Int -> List String -> List String -> List String
+pasteLines tabWidth cell pieces lines =
+    List.map2 (\piece t -> insertAtCell tabWidth cell True piece t) pieces lines

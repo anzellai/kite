@@ -48,6 +48,32 @@ the last word of a line keeps the line break, and `dw` / `cw` from a blank
 take only the blanks (Vim). `u` after an operator puts the cursor back where
 it started. `.` repeats the whole operator and motion.
 
+## Block select (`C-v`)
+
+The block is the rectangle of lines and **screen cells** between the anchor
+and the head, so it covers what the screen shows: a tab takes the cells to
+its tab stop and a wide character two cells. A corner on a tab or a wide
+character counts all of its cells. A tab that the block's edge cuts is split
+into spaces (the part inside goes with the block); a wide character the edge
+cuts is inside the block whole. `$` makes the block go to each line's end
+(Vim's `$` block), until a key moves the head sideways.
+
+| Key | On a block |
+|---|---|
+| `d` / `c` / `y` | delete / change / yank the rectangle; the register holds it as a block |
+| `r` + char | every character inside becomes the char |
+| `~` | toggle the case inside |
+| `>` / `<` | indent / unindent the text from the block's left edge |
+| `C-c`, `gc` | toggle the comment of the block's lines |
+| `I` / `i` | insert before the block on every line (lines that end before it are left alone) |
+| `A` / `a` | append after the block on every line (short lines get spaces); after `$`, at each line's end with no padding |
+| `p` / `P` (after a block yank or delete) | paste the block as columns: one line of the block per line from the cursor's line, after (`p`) or at (`P`) the cursor's cell; short lines get spaces, lines past the end are added |
+| any other key that changes text | refused with a message; the block stays |
+
+`.` repeats a block change on a block of the same height and width, from the
+cursor: `<C-v>jd` then `jj.` deletes the next two lines' first column, and a
+block `r`, `~`, `>`, `I…Esc` or `c…Esc` repeat the same way.
+
 `SPC` is the space bar. `C-x` is Ctrl-x. In `kite.toml` every key here can be
 rebound (see `kite.toml.example`). `SPC ?` lists every binding in a picker.
 
@@ -131,7 +157,7 @@ there at once.
 |---|---|
 | `v` | toggle extend mode: motions move the head and keep the anchor (status shows `SEL`) |
 | `V` | select whole lines (Vim's `V`): `j` `k` and the other motions add lines; `V` or Esc ends it |
-| `C-v` | block (column) select: motions move one corner, the block is the rectangle of lines and columns between the corners (columns count characters). `d` deletes it, `c` changes it, `y` yanks it, `I` inserts before it and `A` after it on every line (typed on the first line, put in the others on Esc; `A` pads short lines with spaces). `C-v` or Esc ends it; status `BLK`, MCP mode `block` |
+| `C-v` | block (column) select: motions move one corner, the block is the rectangle of lines and screen cells between the corners (see "Block select" below). `C-v` or Esc ends it; status `BLK`, MCP mode `block` |
 | `s` + regex + Enter | select the first match of the regex inside the selection (Helix `s`; Kite has one selection, so `n` goes to the next match) |
 | `x` | select the line; again extends down |
 | `X` | select the line; again extends up |

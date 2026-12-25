@@ -337,20 +337,28 @@ frame m =
 
             else
                 bufferRow l
+        -- A block covers screen cells (`E.blockCharRange`).
         rowFrom l =
             if m.block then
-                if l >= min d.sel.anchor.line h.line
-                    && l <= max d.sel.anchor.line h.line then
-                    S.pos l (min d.sel.anchor.col h.col)
+                case E.blockCharRange m d l of
 
-                else
-                    S.pos (l + 1) 0
+                    Just ( a, _ ) ->
+                        S.pos l a
+
+                    Nothing ->
+                        S.pos (l + 1) 0
 
             else
                 from
         rowTo l =
             if m.block then
-                S.pos l (max d.sel.anchor.col h.col)
+                case E.blockCharRange m d l of
+
+                    Just ( _, b ) ->
+                        S.pos l b
+
+                    Nothing ->
+                        S.pos l 0
 
             else
                 to

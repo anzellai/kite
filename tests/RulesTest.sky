@@ -264,6 +264,62 @@ operatorTests =
     ]
 
 
+blockCases : List ( String, String, String )
+blockCases =
+    [ ( "abcd\nefgh", "<C-v>jlrz", "zzcd\nzzgh" )
+    , ( "abcd\nefgh", "<C-v>jl~", "ABcd\nEFgh" )
+    , ( "abcd\nefgh\nijkl\nmnop", "<C-v>jdjj.", "bcd\nfgh\njkl\nnop" )
+    , ( "abcd\nefgh\nijkl\nmnop", "<C-v>jlrzjj.", "zzcd\nzzgh\nzzkl\nzzop" )
+    , ( "abcd\nefgh\nijkl\nmnop", "<C-v>jl~jj.", "ABcd\nEFgh\nIJkl\nMNop" )
+    , ( "abcd\nefgh\nijkl\nmnop"
+      , "<C-v>jI-<esc>jj."
+      , "-abcd\n-efgh\n-ijkl\n-mnop"
+      )
+    , ( "abcd\nef\nijklmn", "<C-v>jj$A;<esc>", "abcd;\nef;\nijklmn;" )
+    , ( "abcd\nef\nijklmn", "ll<C-v>jjlA!<esc>", "abcd!\nef  !\nijkl!mn" )
+    , ( "abcd\nefgh", "<C-v>jly$p", "abcdab\nefghef" )
+    , ( "abcd\nefgh", "<C-v>jlyP", "ababcd\nefefgh" )
+    , ( "abcd\nef", "<C-v>jlyjjp", "abcd\nefab\n  ef" )
+    , ( "\tab\nxxxxab", "<C-v>jld", "ab\nab" )
+    , ( "漢字ab\nxyab", "<C-v>jld", "字ab\nab" )
+    , ( "ab\tc\nabcdefg", "<C-v>jlld", " c\ndefg" )
+    , ( "abcd\nefgh", "<C-v>j>", "    abcd\n    efgh" )
+    , ( "    abcd\n    efgh", "<C-v>j<lt>", "abcd\nefgh" )
+    , ( "abcd\nefgh", "<C-v>jlI// <esc>", "// abcd\n// efgh" )
+    , ( "abcd\nefgh", "<C-v>jlcX<esc>", "Xcd\nXgh" )
+    , ( "abcd\nefgh", "<C-v>jp", "abcd\nefgh" )
+    , ( "abcd\nefgh", "<C-v>jJ", "abcd\nefgh" )
+    ]
+
+
+blockTests : List Test
+blockTests =
+    [ Test.suite
+          "block operators act on the rectangle"
+          (List.map opCase blockCases)
+    , Test.test
+          "a key that does not work on a block is refused and the block stays"
+          (\_ ->
+              let
+                  m = run "<C-v>jp" (startAs "a.txt" "abcd\nefgh")
+              in
+                  Test.equal ( True, True ) ( m.isError, m.block ))
+    , Test.test
+          "the block highlight covers screen cells (a tab is four)"
+          (\_ ->
+              let
+                  m = run "<C-v>j" (startAs "a.txt" "\tab\nxxxxab")
+                  d = E.currentDoc m
+              in
+                  Test.equal
+                      ( Just ( 0, 0 ), Just ( 0, 3 ) )
+                      ( E.blockCharRange m d 0, E.blockCharRange m d 1 ))
+    ]
+
+
 tests : List Test
 tests =
-    [ Test.suite "typing rules" pairTests, Test.suite "d c y" operatorTests ]
+    [ Test.suite "typing rules" pairTests
+    , Test.suite "d c y" operatorTests
+    , Test.suite "block select" blockTests
+    ]
