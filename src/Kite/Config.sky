@@ -36,6 +36,8 @@ type alias EditorOptions =
     , scrolloff : Int
     , formatOnSave : Bool
     , keyTimeout : Int
+    , wrap : Bool
+    , autoPairs : Bool
     }
 
 {-| Colours are `#rrggbb` strings. -}
@@ -138,6 +140,8 @@ defaultEditor =
     , scrolloff = 3
     , formatOnSave = True
     , keyTimeout = 300
+    , wrap = False
+    , autoPairs = True
     }
 
 
@@ -521,6 +525,27 @@ buildEditor raw =
 
                 Nothing ->
                     ( d.formatOnSave, w3 )
+        boolOpt name def warns =
+            case Dict.get name raw of
+
+                Just "true" ->
+                    ( True, warns )
+
+                Just "false" ->
+                    ( False, warns )
+
+                Just other ->
+                    ( def
+                    , ("[editor] " ++ name ++ " must be true or false, not \""
+                          ++ other
+                          ++ "\"")
+                          :: warns
+                    )
+
+                Nothing ->
+                    ( def, warns )
+        ( wrap, w5 ) = boolOpt "wrap" d.wrap w4
+        ( autoPairs, w6 ) = boolOpt "auto-pairs" d.autoPairs w5
         unknown =
             List.filterMap
                 (\k ->
@@ -531,6 +556,8 @@ buildEditor raw =
                         , "line-numbers"
                         , "format-on-save"
                         , "key-timeout"
+                        , "wrap"
+                        , "auto-pairs"
                         ] then
                         Nothing
 
@@ -543,8 +570,10 @@ buildEditor raw =
           , scrolloff = scrolloff
           , formatOnSave = formatOnSave
           , keyTimeout = keyTimeout
+          , wrap = wrap
+          , autoPairs = autoPairs
           }
-        , List.reverse w4 ++ w0 ++ unknown
+        , List.reverse w6 ++ w0 ++ unknown
         )
 
 

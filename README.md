@@ -4,7 +4,11 @@ Kite is a modal text editor for the terminal, written in Sky. It is private
 for now.
 
 - Keys: Helix-style select-then-act, with the Vim motions that read better.
-  The full table is in [docs/keys.md](docs/keys.md).
+  With nothing selected, `d` `c` `y` wait for a Vim motion (`dd`, `dw`,
+  `ciw`, `3yy`); with a selection they act on it at once. Counts, macros
+  (`3@a`), block select (`C-v`), soft wrap, auto-pairs, and a `:` and `/`
+  history with Tab completion. The full table is in
+  [docs/keys.md](docs/keys.md).
 - No plugin runtime and no init script. Search, file finding and replace go to
   fast system tools (`fd`, `rg`, `sd`). A plugin is a shell line in
   `kite.toml` ([docs/commands.md](docs/commands.md)).
@@ -233,15 +237,23 @@ That deletes the first line of `notes.txt` and writes the file.
    (built in, long lines), `V`, `C-r`, `zz`, `ZZ`, `gf`, `+`/`-`, `R`, `:s`,
    `&`, `s`, macros, registers, `:noh`, `:set`, `:e!`, `:cq`, names with a
    colon, the recovery marker at end of input.
-6. `tests/tui/smoke.py`: the real terminal UI in a pty (start, type, save,
+6. `tests/e2e/test_editing.py`: pick lines from `rg --vimgrep`, `rg -n`,
+   `grep -n` and `fd` (also names and match text with colons), counts on
+   keys that wait (`3@a`, `2@@`, `3rx`, `3gcc`, `2"ayy`), the `:` and `/`
+   history (kept across restarts, mode 0600, bounded) and Tab completion,
+   Vim operators (`dd` `yy` `cc`, `dw` `d$` `dj` `ciw` `cw`, counts, `.`),
+   soft wrap, auto-pairs, block select (`C-v`), large counts on `l` `h` `w`,
+   and Alt-`:` from Insert mode.
+7. `tests/tui/smoke.py`: the real terminal UI in a pty (start, type, save,
    cursor shapes, resize, Ctrl-C as a kitty-protocol key and as the raw
    byte with the recovery file, SIGHUP and SIGTERM then `:recover`, no
    terminal, a gopls diagnostic and `gd`, quit). Every pty helper has a hard
    timeout and the run has a watchdog, and a test proves that a child that
    ignores signals and floods the pty cannot hang it.
    It also sends SGR mouse reports (wheel, click), a paste with no
-   bracketed-paste marks (its indent must not double) and Ctrl-Z.
-7. `tests/bench/open_budget.py` and `tests/bench/long_line_budget.py`: the
+   bracketed-paste marks (its indent must not double), Ctrl-Z, and Esc
+   `:w` Enter in one write.
+8. `tests/bench/open_budget.py` and `tests/bench/long_line_budget.py`: the
    time to open 200,000 lines, and keys, `:w` and memory on one 10 MB line.
 
 `make bench FILE=big.txt` measures key latency and memory in a pty

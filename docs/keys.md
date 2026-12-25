@@ -4,6 +4,25 @@ Kite is select-then-act, like Helix: a motion makes a selection, and an action
 works on it. A collapsed selection is the cursor (one cell). Some motions come
 from Vim where they read better (`0`, `^`, `$`, `G`, `C-d`, `{ }`, `;`).
 
+## The one rule for `d`, `c` and `y`
+
+- **With an explicit selection** (more than the cursor, or extend mode `v`,
+  line select `V`, a block `C-v`), `d` `c` `y` act on it at once, as in
+  Helix: `wd`, `xd`, `miwc`, `3xy`.
+- **With no selection** (only the cursor), `d` `c` `y` wait for a motion, as
+  in Vim: `dd` `cc` `yy` (whole lines, `3dd`), `dw` `d$` `dj` `dG` `dfx`
+  `dt)` `d/foo<Enter>`, `ciw` `ca(` `cw` (as `ce`), `2dw`, `d2w`. The status
+  line shows the waiting operator. Esc, or a key that is not a motion, ends it
+  and changes nothing.
+
+So a Helix user selects first and a Vim user types the operator first, and
+both get what they expect: `d` never deletes one character and moves on.
+`dd` deletes the line, `cc` keeps its indent. `j` `k` `gg` `G` and the page
+keys make the operator work on whole lines; `h` `l` `b` `0` `^` `F` `T` `{`
+`}` and searches stop before their far end (Vim's exclusive motions); `dw` on
+the last word of a line keeps the line break. `u` after an operator puts the
+cursor back where it started. `.` repeats the whole operator and motion.
+
 `SPC` is the space bar. `C-x` is Ctrl-x. In `kite.toml` every key here can be
 rebound (see `kite.toml.example`). `SPC ?` lists every binding in a picker.
 
@@ -25,6 +44,12 @@ inside a count (`10j`); alone it is "line start".
 | `2]d` `2[d`, `2gn` `2gp`, `2C-o` `2C-i` | 2 diagnostics, buffers, jumps |
 | `3x`, `3X` | select 3 lines (down / up); `3xd` deletes them |
 | `2>` `2<` | indent / unindent 2 levels |
+| `3@a`, `2@@` | play a macro 3 times (also a macro with a search in it) |
+| `3rx` | replace 3 characters with `x` |
+| `3gcc` | toggle the comment of 3 lines |
+| `2mi(`, `2ma{` | the 2nd bracket pair out from the cursor |
+| `2"ayy`, `"a2yy` | a count before or after the register |
+| `3dd`, `2yy`, `2cc`, `2dw`, `d3w` | an operator over lines or motions (the counts multiply: `2d3w` is six words) |
 | `3J` | join 3 lines into one |
 | `3p` `3P` | paste 3 copies (one undo step) |
 | `3u` `3U` | undo / redo 3 steps |
@@ -37,9 +62,14 @@ the last line), and a repeated key stops as soon as a repeat changes nothing
 (`1000000u` stops at the oldest change), so a large count never hangs.
 
 A digit in Normal mode is always a count (a binding on a digit has no
-effect). Every other key ignores a count. `d`, `c`, `y` act on the selection, so the
-count goes on the motion that makes it: `3xd`, `2wd`, `2wc`. `o`, `O`, `i`,
-`a` take no count.
+effect). Every other key ignores a count. With a selection, `d`, `c`, `y` act
+on it, so the count goes on the motion that makes it: `3xd`, `2wd`, `2wc`.
+With no selection the count goes on the operator or its motion: `3dd`, `d2w`
+(see the rule above). A key that waits for another key keeps the count for
+it: `3fx`, `3@a`, `3rx`. `o`, `O`, `i`, `a` take no count.
+
+Large counts on `h`, `l` and the word motions cost one step: `1500000l` moves
+there at once.
 
 ## Normal mode
 
@@ -47,7 +77,8 @@ count goes on the motion that makes it: `3xd`, `2wd`, `2wc`. `o`, `O`, `i`,
 
 | Key | Action |
 |---|---|
-| `h j k l`, arrows | move (a vertical move keeps the column) |
+| `h j k l`, arrows | move (a vertical move keeps the column); with soft wrap `j` `k` move by screen line |
+| `gj` / `gk` | down / up one buffer line (with soft wrap off, the same as `j` / `k`) |
 | `w` `b` `e` | select to the next word start / previous word start / word end |
 | `W` `B` `E` | the same for WORDs (anything between blanks) |
 | `0`, `gh`, Home | line start |
@@ -75,6 +106,7 @@ count goes on the motion that makes it: `3xd`, `2wd`, `2wc`. `o`, `O`, `i`,
 |---|---|
 | `v` | toggle extend mode: motions move the head and keep the anchor (status shows `SEL`) |
 | `V` | select whole lines (Vim's `V`): `j` `k` and the other motions add lines; `V` or Esc ends it |
+| `C-v` | block (column) select: motions move one corner, the block is the rectangle of lines and columns between the corners (columns count characters). `d` deletes it, `c` changes it, `y` yanks it, `I` inserts before it and `A` after it on every line (typed on the first line, put in the others on Esc; `A` pads short lines with spaces). `C-v` or Esc ends it; status `BLK`, MCP mode `block` |
 | `s` + regex + Enter | select the first match of the regex inside the selection (Helix `s`; Kite has one selection, so `n` goes to the next match) |
 | `x` | select the line; again extends down |
 | `X` | select the line; again extends up |
@@ -88,9 +120,9 @@ count goes on the motion that makes it: `3xd`, `2wd`, `2wc`. `o`, `O`, `i`,
 
 | Key | Action |
 |---|---|
-| `d` | delete the selection (and yank it) |
-| `c` | change: delete the selection and insert (a whole-line selection keeps its line break, on the last line too: `Gxc` changes the last line) |
-| `y` | yank the selection |
+| `d` | delete the selection (and yank it); with no selection, wait for a motion (`dd`, `dw`: see the rule at the top) |
+| `c` | change: delete the selection and insert (a whole-line selection keeps its line break, on the last line too: `Gxc` changes the last line); with no selection, wait for a motion (`cc`, `ciw`) |
+| `y` | yank the selection; with no selection, wait for a motion (`yy`, `yw`) |
 | `p` / `P` | paste after / before the selection (a yank that ends in a line break pastes as lines below / above) |
 | `r` + char | replace every selected character |
 | `D` / `C` | delete / change to the line end |
@@ -128,6 +160,18 @@ In Insert mode: text, Backspace, Delete, Enter (keeps the indent), Tab
 spaces), arrows, Home, End, `C-w` (delete a word back), `C-u`
 (delete to the line start), `Esc` or `C-c` (back to Normal, the cursor steps
 back one).
+
+Auto-pairs (`[editor] auto-pairs = true`, the default, as in Helix; `:set
+noauto-pairs` for this session): `(` `[` `{` `"` `'` `` ` `` put in their
+closer too when the next character is blank, the line end or a closer. A
+quote after a letter or a digit is one quote (`don't`). Typing the closer
+that is under the cursor steps over it, and Backspace in an empty pair (`(|)`)
+removes both. Pastes and the MCP `type` tool put text in as it is.
+
+An Esc and the next key in one read of the terminal (`<Esc>:w<Enter>` typed
+fast) can reach Kite as Alt and the key. When that Alt key has no binding,
+Kite takes it as Esc and then the key, in Insert and Normal mode, so the
+command line opens as expected.
 
 `[keys.insert]` takes single keys and sequences. With `"j k" = "normal_mode"`
 (Vim's "jk to escape"), `j` waits: `k` next leaves Insert mode and types
@@ -176,7 +220,7 @@ These need a language server (see [lsp.md](lsp.md)); without one they say so.
 | `gd` | go to the definition (several: a picker) |
 | `gy` | go to the type definition |
 | `gi` | go to the implementation |
-| `gr` | references in a picker |
+| `gr` | references in a picker; each entry shows its line, read from disk for a file that is not open |
 | `K` | hover: type and docs in a box; the next key closes it (Esc only closes) |
 | `]d` / `[d` | next / previous diagnostic in the file (wraps round); the message shows it |
 
@@ -186,6 +230,34 @@ move, Tab or Enter accepts, Esc closes the list and leaves Insert mode (one
 press, as in Helix and Vim),
 and typing more narrows the list. After `(` or `,` a box shows the signature
 of the call; `)` or Esc closes it.
+
+## Soft wrap
+
+`:set wrap` (or `[editor] wrap = true`) wraps a line longer than the window
+on to the next screen rows; `:set nowrap` (the default) scrolls sideways.
+With wrap on, `j` `k` and the arrows move by screen row and `gj` `gk` by
+buffer line (the other way round from Vim, so the keys you press most follow
+what you see). An operator with `j` or `k` (`dj`) still takes whole buffer
+lines.
+
+## Command line and search prompt
+
+| Key | Action |
+|---|---|
+| Up / `C-p` | the previous entry of the history that starts with the text typed (Vim's prefix rule) |
+| Down / `C-n` | the next entry; past the newest, the text typed |
+| Tab / S-Tab | complete: the first Tab puts in the first candidate and lists all of them in the status line, the next Tab (S-Tab) goes to the next (previous) one |
+| Backspace, `C-w`, `C-u` | delete a character, a word, the whole line |
+| Esc, `C-c` | cancel |
+
+`:` and `/` (with `?`) keep separate histories of the last 200 entries each.
+Both are kept across restarts in `~/.cache/kite/history`
+(`$XDG_CACHE_HOME/kite/history`), mode 0600.
+
+Tab completes command names (the built-in ones and your `[commands]`), file
+names after `:e`, `:o`, `:w`, `:wq` and the arguments of `[commands]` entries
+(a directory gets a trailing `/`, a name with a space is quoted: `:w "my
+notes.txt"`), and `:set` options.
 
 ## Pickers
 
@@ -218,7 +290,7 @@ Tab gives the focus back to the editor, `q` or Esc closes the tree. `SPC` and
 | `:cq` | quit with exit status 1, writing nothing (to stop a `git commit` or a script) |
 | `:s/pat/rep/[gi]`, `:%s/…`, `:N,Ms/…` | replace on the cursor line (or the selected lines), every line, or lines N to M. `pat` is a regex (as `/` and `:sd`); `rep` names groups as `$1` or `\1`, `&` is the whole match; `g` every match on a line (else the first), `i` ignore case; any punctuation can stand for `/`. One undo step. `&` repeats it |
 | `:noh` | hide the search matches until the next search |
-| `:set [option…]` | show or change an option for this session: `tabstop=N` (`ts`), `scrolloff=N` (`so`), `number` (`nu`), `relativenumber` (`rnu`), `nonumber` (`nonu`), `norelativenumber`, `expandtab` (`et`) / `noexpandtab` (the buffer's indent), `format-on-save` / `noformat-on-save`, `key-timeout=N` |
+| `:set [option…]` | show or change an option for this session: `tabstop=N` (`ts`), `scrolloff=N` (`so`), `number` (`nu`), `relativenumber` (`rnu`), `nonumber` (`nonu`), `norelativenumber`, `expandtab` (`et`) / `noexpandtab` (the buffer's indent), `format-on-save` / `noformat-on-save`, `key-timeout=N`, `wrap` / `nowrap`, `auto-pairs` / `noauto-pairs` |
 | `:e!` | read the file from disk again, dropping unsaved changes (as `:reload!`) |
 | `:vs`, `:sp`, `:new`, `:tabnew` | not supported yet: one window (buffers: `SPC b`, `gn`, `gp`); the message says so |
 | `:e path[:line[:col]]`, `:o path` | open a file (a missing file opens as a new buffer; a directory opens the file tree there). The colon rule: [files.md](files.md#names-with-a-colon) |

@@ -176,14 +176,22 @@ and 4 Ki characters each side of the cursor.
 ## Names with a colon
 
 `kite FILE`, `:e`, the MCP `open` tool, `gf`, the `pick` protocol of user
-commands and the pickers all take `path`, `path:LINE` or `path:LINE:COL`. A
-colon can be part of a file name, so the rule is:
+commands and the pickers all take `path`, `path:LINE`, `path:LINE:COL`, and
+the match lines of search tools: `path:LINE:COL:text` (`rg --vimgrep`) and
+`path:LINE:text` (`rg -n`, `grep -n`). A colon can be part of a file name,
+so the rule is:
 
 1. When a file of the whole name exists (`a:2`), that file opens.
-2. Else, when the name ends in `:LINE` or `:LINE:COL` (numbers), the path
-   before them opens at that place (`b:2` opens `b` at line 2).
-3. Else the whole name is the file (a new buffer when it does not exist):
-   `notes:draft` is one name.
+2. Else Kite looks for the longest part before a `:LINE` (a number) that is a
+   file on disk, and opens it at that line (and at `COL` when a second number
+   follows). The text after that is ignored, colons included. So
+   `a.txt:2:3:x: y` opens `a.txt` at line 2, column 3, and
+   `w:1:x.txt:2:1:NOTE` opens the file `w:1:x.txt` at line 2.
+3. Else, when nothing of that is on disk: a name that ends in `:LINE` or
+   `:LINE:COL` opens the path before them at that place (`b:2` is `b` at line
+   2, a new buffer); a name with a `:LINE` and text after it opens the part
+   before the first `:LINE`; any other name is the file (`notes:draft` is one
+   name).
 
 The grep picker never parses a path from its text: `rg --null` ends the path
 with a NUL byte, so `w:1:x.txt:3:1:text` opens `w:1:x.txt` at line 3.

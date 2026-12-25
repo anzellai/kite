@@ -1157,6 +1157,9 @@ modeName m =
             if m.tree.focused then
                 "tree"
 
+            else if m.block then
+                "block"
+
             else if m.extend then
                 "select"
 

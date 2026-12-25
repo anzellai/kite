@@ -20,6 +20,8 @@ echo "== files on disk end-to-end (kite mcp)"
 python3 -B -I tests/e2e/test_files.py kite-out/kite
 echo "== more keys, commands, directories, long lines, highlighting (kite mcp)"
 python3 -B -I tests/e2e/test_more.py kite-out/kite
+echo "== editing: pick lines, counts, history, completion, operators, wrap, pairs, blocks (kite mcp)"
+python3 -B -I tests/e2e/test_editing.py kite-out/kite
 echo "== language servers end-to-end (kite mcp + gopls, sky lsp)"
 python3 -B -I tests/e2e/test_lsp.py kite-out/kite
 echo "== terminal smoke test (pty)"

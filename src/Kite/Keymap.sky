@@ -425,6 +425,8 @@ defaultNormal =
     , ( "g l", "line_end" )
     , ( "g s", "line_first_non_blank" )
     , ( "g g", "goto_top" )
+    , ( "g j", "move_line_down" )
+    , ( "g k", "move_line_up" )
     , ( "G", "goto_bottom" )
     , ( "g e", "goto_bottom" )
     , ( "g n", "buffer_next" )
@@ -448,6 +450,7 @@ defaultNormal =
     , ( "C-i", "jump_forward" )
     , ( "tab", "jump_forward" )
     , ( "v", "extend_mode" )
+    , ( "C-v", "block_select" )
     , ( "x", "select_line" )
     , ( "X", "extend_line_up" )
     , ( "%", "select_all" )
@@ -544,6 +547,12 @@ actionNames =
     , ( "move_down", "move down" )
     , ( "move_up", "move up" )
     , ( "move_right", "move right" )
+    , ( "move_line_down"
+      , "down one buffer line (j moves by screen line with :set wrap)"
+      )
+    , ( "move_line_up"
+      , "up one buffer line (k moves by screen line with :set wrap)"
+      )
     , ( "word_next", "select to the next word start" )
     , ( "word_prev", "select to the previous word start" )
     , ( "word_end", "select to the word end" )
@@ -575,6 +584,7 @@ actionNames =
     , ( "jump_back", "jump back in the jump list" )
     , ( "jump_forward", "jump forward in the jump list" )
     , ( "extend_mode", "toggle extend (select) mode" )
+    , ( "block_select", "block (column) select: d c y I A on the block" )
     , ( "select_line", "select the line; again extends down" )
     , ( "extend_line_up", "select the line; again extends up" )
     , ( "select_all", "select the whole buffer" )

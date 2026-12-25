@@ -32,8 +32,10 @@ only the cursor.
 Kite reads standard output:
 
 - First line `pick`: the other lines are items in a picker. Choosing one opens
-  it as `path`, `path:line` or `path:line:col` (text after that is ignored, so
-  `rg --vimgrep` output works as it is).
+  it as `path`, `path:line` or `path:line:col`. Text after that is ignored, so
+  the output of `rg --vimgrep`, `rg -n`, `grep -n` and `fd` works as it is,
+  also for a file name or a match text with colons in it (the rule:
+  [files.md](files.md#names-with-a-colon)).
 - First line `replace`: the rest of the output replaces the selection, or the
   whole buffer when the selection is only the cursor. The change is one undo
   step. If the buffer changed while the command ran, the result is dropped.

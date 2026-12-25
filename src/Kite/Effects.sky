@@ -68,6 +68,26 @@ perform effect =
         LookupInstance ->
             Just (lookupInstance () |> Task.map (\r -> InstanceFound r))
 
+        ReadHistory file ->
+            Just
+                (File.readFile file |> Task.onError (\_ -> Task.succeed "")
+                    |> Task.map HistoryRead)
+
+        WriteHistory h ->
+            Just
+                (writeRecover h.file h.text
+                    |> Task.onError (\_ -> Task.succeed ())
+                    |> Task.map (\_ -> RecoverWritten h.file (Ok ())))
+
+        ListCompletion c ->
+            Just
+                (listCompletion c.dir c.prefix c.lead
+                    |> Task.onError (\_ -> Task.succeed [])
+                    |> Task.map (CompletionListed c.token))
+
+        ReadLines r ->
+            Just (readLines r.lines |> Task.map (LinesRead r.token))
+
         HashText h ->
             -- Lazy: the hash runs when the front end runs the task, after the
             -- update that asked for it has drawn its screen.
@@ -568,6 +588,91 @@ writeRecover file text =
         _ <- File.chmod 384 tmp
     in
         File.rename tmp file
+
+
+{-| The names in `dir` that start with `prefix` (a hidden name only when the
+prefix starts with `.`), at most 200, each with `lead` (the directory as
+typed) before it, and whether it is a directory. -}
+listCompletion : String -> String -> String -> Task Error (List { name : String, isDir : Bool })
+listCompletion dir prefix lead =
+    let
+        names <- File.readDir dir
+        wanted =
+            List.take
+                200
+                (List.filter
+                    (\n ->
+                        String.startsWith prefix n
+                            && (String.startsWith "." prefix
+                                   || not (String.startsWith "." n)))
+                    names)
+        entries <-
+            Task.sequence
+                (List.map
+                    (\n ->
+                        File.isDir (joinPath dir n)
+                            |> Task.onError (\_ -> Task.succeed False)
+                            |> Task.map
+                                   (\isDir -> { name = lead ++ n, isDir = isDir }))
+                    wanted)
+    in
+        Task.succeed entries
+
+
+{-| One line (from 1) of each file, for the references picker: each file is
+read once, and a file over 16 MiB or one that cannot be read gives no text. -}
+readLines : List { path : String, line : Int } -> Task Error (List { path : String, line : Int, text : String })
+readLines wanted =
+    let
+        paths =
+            List.foldl
+                (\w acc ->
+                    if List.member w.path acc then
+                        acc
+
+                    else
+                        acc ++ [ w.path ])
+                []
+                wanted
+        readOne path =
+            File.stat path
+                |> Task.andThen
+                       (\info ->
+                           if info.size > 16777216 then
+                               Task.succeed []
+
+                           else
+                               File.readFile path |> Task.map String.lines)
+                |> Task.onError (\_ -> Task.succeed [])
+                |> Task.map (\ls -> ( path, ls ))
+    in
+        Task.sequence (List.map readOne paths)
+            |> Task.map
+                   (\files ->
+                       List.filterMap
+                           (\w ->
+                               case List.head
+                                        (List.filter
+                                            (\( p, _ ) -> p == w.path)
+                                            files) of
+
+                                   Just ( _, ls ) ->
+                                       case List.head
+                                                (List.drop (w.line - 1) ls) of
+
+                                           Just t ->
+                                               Just
+                                                   { path = w.path
+                                                   , line = w.line
+                                                   , text = t
+                                                   }
+
+                                           Nothing ->
+                                               Nothing
+
+                                   Nothing ->
+                                       Nothing)
+                           wanted)
 
 
 {-| The first option whose path exists, else `otherwise`. -}

@@ -1,7 +1,9 @@
 module Kite.Motion exposing
     ( FindKind(..)
+    , category
     , charAt
     , findChar
+    , isBlank
     , firstNonBlank
     , lastPos
     , lineEndCol

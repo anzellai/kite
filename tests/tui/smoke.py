@@ -129,6 +129,26 @@ def mouse_paste_and_modes(binary, d):
     check(b"\x1b[?1000l" in k.buf and b"\x1b[?2004l" in k.buf, "the mouse and paste modes are off at exit")
 
 
+def esc_colon_in_one_read(binary, d):
+    """Esc then :w and Enter, all in one write (fast typing or a paste of
+    keys): the runtime may read Esc + ':' as Alt-':'. Kite takes an unbound
+    Alt key as Esc and then the key, so the file is written."""
+    name = "esc.txt"
+    with open(os.path.join(d, name), "w") as f:
+        f.write("abc\n")
+    k = PtyKite(binary, [name], d, rows=20, cols=70)
+    check(k.wait_frames(1, contains=name.encode(), timeout=20), "starts on esc.txt")
+    k.key(b"i", contains=b" INS ")
+    k.typed(b"x")
+    os.write(k.fd, b"\x1b:w\r")
+    k.read_until(lambda b: b"written" in b, 3.0)
+    check(open(os.path.join(d, name)).read() == "xabc\n", "ESC :w Enter in one read writes the file")
+    rows = k.screen_text()
+    check(any(" NOR " in line for line in rows), "and Kite is back in Normal mode")
+    check(not any(":wx" in line or "w\r" in line for line in rows), "no :w typed into the text")
+    k.close()
+
+
 def main():
     binary = os.path.abspath(sys.argv[1])
     d = tempfile.mkdtemp(prefix="kite-tui-")
@@ -136,6 +156,7 @@ def main():
     try:
         stuck_child_cannot_hang()
         mouse_paste_and_modes(binary, d)
+        esc_colon_in_one_read(binary, d)
         with open(os.path.join(d, "a.txt"), "w") as f:
             f.write("first line\nsecond line\n")
 

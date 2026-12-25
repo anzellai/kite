@@ -279,9 +279,89 @@ frame m =
 
                 Nothing ->
                     []
-        bufferRow i =
+        wrap = m.config.editor.wrap
+        -- The rows on screen: (buffer line, row of that line), the row -1
+        -- for an unwrapped line (drawn from `left`).
+        screenRows =
+            if wrap then
+                wrappedRows m d textW body top
+
+            else
+                List.map (\i -> ( top + i, -1 )) (List.range 0 (body - 1))
+        cursorDc = Buffer.displayCol tabW h.line h.col d.buffer
+        cursorScreen =
+            if wrap then
+                let
+                    want =
+                        ( h.line
+                        , min
+                              (E.wrapRows m d h.line - 1)
+                              (cursorDc // max 1 textW)
+                        )
+                    found =
+                        List.filterMap
+                            (\( i, r ) ->
+                                if r == want then
+                                    Just i
+
+                                else
+                                    Nothing)
+                            (List.indexedMap Tuple.pair screenRows)
+                in
+                    ( Maybe.withDefault 0 (List.head found)
+                    , cursorDc - Tuple.second want * max 1 textW
+                    )
+
+            else
+                ( h.line - top, cursorDc - left )
+        bufferRowAt ( l, k ) =
+            if k > 0 then
+                if l >= Buffer.lineCount d.buffer then
+                    fit (gw + textW) SText []
+
+                else
+                    fit gw SLineNr []
+                        ++ rowSpans
+                               tabW
+                               textW
+                               (k * textW)
+                               (rowFrom l)
+                               (rowTo l)
+                               l
+                               (List.filter
+                                   (\x -> x.line <= l && x.endLine >= l)
+                                   diags)
+                               (Maybe.withDefault [] (Dict.get l hl))
+                               (marksOn l)
+                               d.buffer
+
+            else
+                bufferRow l
+        rowFrom l =
+            if m.block then
+                if l >= min d.sel.anchor.line h.line
+                    && l <= max d.sel.anchor.line h.line then
+                    S.pos l (min d.sel.anchor.col h.col)
+
+                else
+                    S.pos (l + 1) 0
+
+            else
+                from
+        rowTo l =
+            if m.block then
+                S.pos l (max d.sel.anchor.col h.col)
+
+            else
+                to
+        rowLeft =
+            if wrap then
+                0
+
+            else
+                left
+        bufferRow l =
             let
-                l = top + i
                 lineDiags =
                     List.filter (\x -> x.line <= l && x.endLine >= l) diags
                 sign =
@@ -299,19 +379,16 @@ frame m =
                         ++ rowSpans
                                tabW
                                textW
-                               left
-                               from
-                               to
+                               rowLeft
+                               (rowFrom l)
+                               (rowTo l)
                                l
                                lineDiags
                                (Maybe.withDefault [] (Dict.get l hl))
                                (marksOn l)
                                d.buffer
         bodyRows =
-            List.map2
-                (\tr i -> tr ++ bufferRow i)
-                treeRows
-                (List.range 0 (body - 1))
+            List.map2 (\tr r -> tr ++ bufferRowAt r) treeRows screenRows
         withPicker =
             case ( m.mode, m.picker ) of
 
@@ -321,11 +398,10 @@ frame m =
                 _ ->
                     overlayPopups
                         m
-                        (h.line - top)
+                        (Tuple.first cursorScreen)
                         (max 0 (min (m.cols - 1) cursorX))
                         bodyRows
-        cursorX =
-            tw + gw + (Buffer.displayCol tabW h.line h.col d.buffer - left)
+        cursorX = tw + gw + Tuple.second cursorScreen
         promptText = promptLine m
         ( crow, ccol ) =
             case m.mode of
@@ -353,7 +429,9 @@ frame m =
                         )
 
                     else
-                        ( h.line - top, max 0 (min (m.cols - 1) cursorX) )
+                        ( Tuple.first cursorScreen
+                        , max 0 (min (m.cols - 1) cursorX)
+                        )
     in
         { rows = withPicker ++ [ statusLine m, commandLine m promptText ]
         , cursorRow = crow
@@ -361,6 +439,33 @@ frame m =
         , insertCursor = m.mode == Insert
         , width = m.cols
         }
+
+
+{-| The rows on screen with soft wrap, from line `top`: each buffer line
+takes `E.wrapRows` rows of `width` cells; rows after the last line are
+`(lineCount, 1)` (drawn empty). -}
+wrappedRows : Model -> E.Doc -> Int -> Int -> Int -> List ( Int, Int )
+wrappedRows m d width body top =
+    let
+        count = Buffer.lineCount d.buffer
+        go l acc n =
+            if n >= body then
+                List.reverse acc
+
+            else if l >= count then
+                go l (( count, 1 ) :: acc) (n + 1)
+
+            else
+                let
+                    rows = E.wrapRows m d l
+                    take = min rows (body - n)
+                    these =
+                        List.reverse
+                            (List.map (\k -> ( l, k )) (List.range 0 (take - 1)))
+                in
+                    go (l + 1) (these ++ acc) (n + take)
+    in
+        go top [] 0
 
 
 severityRank : String -> Int
@@ -1002,6 +1107,9 @@ modeLabel m =
             if m.tree.focused then
                 ( " TREE ", SModeSelect )
 
+            else if m.block then
+                ( " BLK ", SModeSelect )
+
             else if m.extend then
                 ( " SEL ", SModeSelect )
 
@@ -1011,6 +1119,37 @@ modeLabel m =
 
 statusLine : Model -> List Span
 statusLine m =
+    if m.mode == Prompt CommandPrompt && not (List.isEmpty m.promptCands) then
+        candidateLine m
+
+    else
+        statusLineBase m
+
+
+{-| The Tab candidates of the `:` prompt, the current one marked, in the
+status line's place. -}
+candidateLine : Model -> List Span
+candidateLine m =
+    fit
+        m.cols
+        SStatus
+        (List.concat
+            (List.indexedMap
+                (\i c ->
+                    [ text SStatus " "
+                    , text
+                          (if i == m.promptCandIndex then
+                              SPickerSel
+
+                          else
+                              SStatus)
+                          c
+                    ])
+                m.promptCands))
+
+
+statusLineBase : Model -> List Span
+statusLineBase m =
     let
         d = E.currentDoc m
         ( label, st ) = modeLabel m
@@ -1067,17 +1206,38 @@ statusLine m =
             else
                 ""
         h = d.sel.head
+        operatorText =
+            case m.operator of
+
+                Just o ->
+                    (if o.count > 0 then
+                        String.fromInt o.count
+
+                    else
+                        "")
+                        ++ (if o.op == "change" then
+                               "c"
+
+                           else if o.op == "yank" then
+                               "y"
+
+                           else
+                               "d")
+
+                Nothing ->
+                    ""
         pending =
-            (if m.count > 0 then
-                String.fromInt m.count
-                    ++ (if List.isEmpty m.pending then
-                           ""
+            operatorText
+                ++ (if m.count > 0 then
+                       String.fromInt m.count
+                           ++ (if List.isEmpty m.pending then
+                                  ""
 
-                       else
-                           " ")
+                              else
+                                  " ")
 
-            else
-                "")
+                   else
+                       "")
                 ++ String.join " " (m.pending ++ m.insertPending)
                 ++ awaitLabel m
         diags = E.diagnosticsFor d.path m

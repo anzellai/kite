@@ -250,7 +250,7 @@ countTests =
                   (lines (run "3J" (start "a\nb\nc\nd\n"))))
     , Test.test
           "3p pastes three times"
-          (\_ -> Test.equal [ "aaaa" ] (lines (run "y3p" (start "a\n"))))
+          (\_ -> Test.equal [ "aaaa" ] (lines (run "yl3p" (start "a\n"))))
     , Test.test
           "2u undoes two changes"
           (\_ ->

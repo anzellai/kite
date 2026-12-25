@@ -138,6 +138,19 @@ def go_diagnostic_unused_variable():
 
 
 @test
+def references_show_lines_of_files_not_open():
+    with Project("go", ["main.go"]) as p:
+        ready(p)
+        s = p.k.keys(":12<ret>fD;gr")
+        eq(s["picker"]["title"], "references", "gr")
+        items = s["picker"]["items"]
+        ok(any(i.startswith("util.go:6:6") and "func Describe(p Point) string" in i for i in items),
+           f"the line of a file that is not open: {items}")
+        ok(any(i.startswith("main.go:12:14") and "fmt.Println(Describe(p))" in i for i in items), items)
+        p.k.keys("<esc>")
+
+
+@test
 def go_definition_references_hover():
     with Project("go", ["main.go"]) as p:
         ready(p)
