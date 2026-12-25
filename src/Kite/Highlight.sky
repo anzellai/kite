@@ -1,12 +1,13 @@
-module Kite.Highlight exposing (Token, decodeSemantic, fallback, kindOf, lspKinds)
+module Kite.Highlight exposing (Token, decodeSemantic, fallback, kindOf, lspKinds, window)
 
 {-| Highlighting with no grammar files.
 
 When the file's language server has semantic tokens, the colours come from
 them (`decodeSemantic`; the editor asks for the lines on screen). A file with
-no such server gets a small built-in colouring of each line on its own
-(`fallback`): comments (the language's comment token from `Kite.Comment`, and
-`/* */` in the languages that use `//`), strings, numbers and brackets. Both
+no such server gets a small built-in colouring of the lines on screen
+(`window`): comments and strings (also blocks over several lines, found from
+some lines above the window), numbers, brackets, the keywords of common
+languages, and Markdown. Both
 give `Token`s, a column range of one line and a kind; the kind names a
 `syntax-<kind>` colour of `[theme]`.
 
@@ -18,6 +19,7 @@ import Sky.Core.Dict as Dict exposing (Dict)
 import Sky.Core.List as List
 import Sky.Core.Regex as Regex exposing (Regex)
 import Sky.Core.String as String
+import Sky.Core.Tuple as Tuple
 import Kite.Comment as Comment
 
 type alias Token =
@@ -216,8 +218,81 @@ pow2 n =
     else
         2 * pow2 (n - 1)
 
-
 -- ── Built-in colouring ─────────────────────────────────────────────
+{-| How the built-in colouring reads a line. Each language has one regex, an
+alternation with no capture groups (a group costs a copy of its text for
+every match). What a match is comes from its text: a block opener at its
+start, a line comment token, a test of its own (`Extra`), or its first
+character (a quote, a digit, a bracket, else a keyword). A block (a comment
+or a string over several lines) has a form that closes on its own line and
+one that opens and runs to the end of the line. From the next line on, the
+block's `close` regex finds where it ends. -}
+type Alt
+    = Plain String
+    | Link
+    | Key
+
+{-| A pattern of one language, with the test that tells its matches from the
+other matches of the language. -}
+type alias Extra =
+    { pattern : String
+    , test : String -> Bool
+    , alt : Alt
+    }
+
+type alias BlockSpec =
+    { open : String
+    , openLit : String
+    , closed : Maybe String
+    , close : String
+    , closeLit : String
+    , kind : String
+    }
+
+type alias Spec =
+    { line : List String
+    , blocks : List BlockSpec
+    , first : List Extra
+    , inline : List Extra
+    , quotes : Bool
+    , backtick : Bool
+    , numbers : Bool
+    , brackets : Bool
+    , keywords : List String
+    , caseless : Bool
+    , lineStart : Bool
+    }
+
+type alias Block =
+    { index : Int
+    , kind : String
+    , openLit : String
+    , closeLit : String
+    , close : Regex
+    , closed : Maybe Regex
+    }
+
+type alias Scanner =
+    { regex : Regex
+    , stateRegex : Regex
+    , blocks : Array Block
+    , blockList : List Block
+    , lineToks : List String
+    , extras : List Extra
+    , openLits : List String
+    }
+
+
+extra : String -> (String -> Bool) -> Alt -> Extra
+extra pattern test alt =
+    { pattern = pattern, test = test, alt = alt }
+
+
+startsTrimmed : String -> String -> Bool
+startsTrimmed prefix m =
+    String.startsWith prefix (String.trimStart m)
+
+
 strings : String
 strings =
     "\"(?:[^\"\\\\]|\\\\.)*\"?"
@@ -243,38 +318,6 @@ compile p =
     Result.withDefault Regex.never (Regex.fromString p)
 
 
-{-| The languages that write `//` comments also have `/* */` comments and
-backquoted strings (Go, JavaScript). -}
-slashRegex : Regex
-slashRegex =
-    compile
-        ("//.*|/\\*.*?(?:\\*/|$)|" ++ strings ++ "|" ++ singleQuoted
-            ++ "|`[^`]*`?|"
-            ++ numbers
-            ++ "|"
-            ++ brackets)
-
-
-hashRegex : Regex
-hashRegex =
-    compile
-        ("#.*|" ++ strings ++ "|" ++ singleQuoted ++ "|" ++ numbers ++ "|"
-            ++ brackets)
-
-
-dashRegex : Regex
-dashRegex =
-    compile
-        ("--.*|" ++ strings ++ "|" ++ singleQuoted ++ "|" ++ numbers ++ "|"
-            ++ brackets)
-
-
-{-| JSON and other files with no comment token: strings, numbers, brackets. -}
-plainRegex : Regex
-plainRegex =
-    compile (strings ++ "|" ++ numbers ++ "|" ++ brackets)
-
-
 quoteMeta : String -> String
 quoteMeta s =
     String.concat
@@ -288,73 +331,1125 @@ quoteMeta s =
             (String.toList s))
 
 
-regexFor : String -> Comment.Token -> Regex
-regexFor lang token =
-    if lang == "json" then
-        plainRegex
+{-| A block from `a` to `b`. With `escapes`, a backslash takes the next
+character, so `\"""` does not close a `"""` string. -}
+blockOf : String -> String -> Bool -> String -> BlockSpec
+blockOf a b escapes kind =
+    let
+        body =
+            if escapes then
+                "(?:[^\\\\]|\\\\.)*?"
 
-    else
-        case token of
-
-            Comment.Line "//" ->
-                slashRegex
-
-            Comment.Line "#" ->
-                hashRegex
-
-            Comment.Line "--" ->
-                dashRegex
-
-            Comment.Line t ->
-                compile
-                    (quoteMeta t ++ ".*|" ++ strings ++ "|" ++ numbers ++ "|"
-                        ++ brackets)
-
-            Comment.Pair a b ->
-                compile
-                    (quoteMeta a ++ ".*?(?:" ++ quoteMeta b ++ "|$)|" ++ strings
-                        ++ "|"
-                        ++ numbers
-                        ++ "|"
-                        ++ brackets)
+            else
+                ".*?"
+    in
+        { open = quoteMeta a
+        , openLit = a
+        , closed = Just (quoteMeta a ++ body ++ quoteMeta b)
+        , close = "^" ++ body ++ quoteMeta b
+        , closeLit = b
+        , kind = kind
+        }
 
 
-{-| The built-in colouring of one piece of a line: `text` starts at column
-`start` of line `line`. `lang` is the file's language name (`Kite.Comment`),
-"" for a file Kite does not know, which gets no colours. Each line is read on
-its own: a string or a comment that spans lines is coloured on its first line
-only. -}
-fallback : String -> Comment.Token -> Int -> Int -> String -> List Token
-fallback lang token line start text =
-    if lang == "" || lang == "markdown" || lang == "text" then
-        []
+{-| A Markdown fenced code block: it opens and closes on a line of its own
+that starts with the fence. -}
+fence : String -> BlockSpec
+fence f =
+    { open = "^ {0,3}" ++ quoteMeta f
+    , openLit = f
+    , closed = Nothing
+    , close = "^\\s*" ++ quoteMeta f ++ ".*"
+    , closeLit = f
+    , kind = "string"
+    }
 
-    else
-        List.filterMap
-            (\mt ->
-                let
-                    first = String.left 1 mt.match
-                    kind =
-                        if first == "\"" || first == "'" || first == "`" then
-                            "string"
 
-                        else if String.contains first "0123456789" then
-                            "number"
+slashBlock : BlockSpec
+slashBlock =
+    blockOf "/*" "*/" False "comment"
 
-                        else if String.contains first "()[]{}" then
-                            "bracket"
 
-                        else
-                            "comment"
-                in
-                    if mt.match == "" then
-                        Nothing
+triple : String -> BlockSpec
+triple q =
+    blockOf q q True "string"
+
+
+plain : Spec
+plain =
+    { line = []
+    , blocks = []
+    , first = []
+    , inline = []
+    , quotes = True
+    , backtick = False
+    , numbers = True
+    , brackets = True
+    , keywords = []
+    , caseless = False
+    , lineStart = False
+    }
+
+
+{-| The spec of a language, for the comment token `token` (the language's
+own, or the kite.toml override). -}
+specFor : String -> Comment.Token -> Spec
+specFor lang token =
+    let
+        base = baseSpec lang
+    in
+        if lang == "json" then
+            base
+
+        else
+            case token of
+
+                Comment.Line t ->
+                    if t == "//" && List.isEmpty base.blocks then
+                        { base
+                            | line = [ t ]
+                            , blocks = [ slashBlock ]
+                            , backtick = True
+                        }
 
                     else
-                        Just
-                            { line = line
-                            , start = start + mt.index
-                            , end = start + mt.index + String.length mt.match
-                            , kind = kind
-                            })
-            (Regex.findAllMatches (regexFor lang token) text)
+                        { base | line = [ t ] }
+
+                Comment.Pair a b ->
+                    if List.any (\bl -> bl.openLit == a) base.blocks then
+                        { base | line = [] }
+
+                    else
+                        { base
+                            | line = []
+                            , blocks =
+                                base.blocks ++ [ blockOf a b False "comment" ]
+                        }
+
+
+baseSpec : String -> Spec
+baseSpec lang =
+    case lang of
+
+        "go" ->
+            { plain
+                | blocks = [ slashBlock, blockOf "`" "`" False "string" ]
+                , keywords = goWords
+            }
+
+        "rust" ->
+            { plain
+                | blocks = [ slashBlock ]
+                , backtick = True
+                , keywords = rustWords
+            }
+
+        "c" ->
+            cSpec
+
+        "cpp" ->
+            cSpec
+
+        "javascript" ->
+            jsSpec
+
+        "jsx" ->
+            jsSpec
+
+        "typescript" ->
+            jsSpec
+
+        "tsx" ->
+            jsSpec
+
+        "java" ->
+            jvmSpec
+
+        "kotlin" ->
+            jvmSpec
+
+        "swift" ->
+            jvmSpec
+
+        "scala" ->
+            jvmSpec
+
+        "dart" ->
+            { jvmSpec | blocks = jvmSpec.blocks ++ [ triple "'''" ] }
+
+        "python" ->
+            { plain
+                | blocks = [ triple "\"\"\"", triple "'''" ]
+                , keywords = pythonWords
+            }
+
+        "bash" ->
+            { plain | keywords = shellWords }
+
+        "toml" ->
+            { plain
+                | blocks =
+                    [ triple "\"\"\"", blockOf "'''" "'''" False "string" ]
+                , first =
+                    [ extra
+                          "^\\s*\\[\\[?[^\\]]*\\]\\]?"
+                          (\m -> startsTrimmed "[" m && String.length m > 1)
+                          (Plain "type")
+                    , extra
+                          "^\\s*[A-Za-z0-9_.-]+\\s*="
+                          (String.endsWith "=")
+                          Key
+                    ]
+                , keywords = [ "true", "false" ]
+            }
+
+        "yaml" ->
+            { plain
+                | first =
+                    [ extra
+                          "^\\s*(?:-\\s+)?[A-Za-z_][A-Za-z0-9_.-]*\\s*:(?:\\s|$)"
+                          (\m -> String.endsWith ":" (String.trimEnd m))
+                          Key
+                    ]
+                , keywords = [ "true", "false", "null", "yes", "no" ]
+                , caseless = True
+            }
+
+        "make" ->
+            { plain | keywords = makeWords }
+
+        "docker" ->
+            { plain
+                | keywords = dockerWords
+                , caseless = True
+                , lineStart = True
+            }
+
+        "nix" ->
+            { plain
+                | blocks = [ slashBlock, blockOf "''" "''" False "string" ]
+                , keywords = nixWords
+            }
+
+        "sql" ->
+            { plain
+                | blocks = [ slashBlock ]
+                , keywords = sqlWords
+                , caseless = True
+            }
+
+        "lua" ->
+            { plain
+                | blocks =
+                    [ blockOf "--[[" "]]" False "comment"
+                    , blockOf "[[" "]]" False "string"
+                    ]
+                , keywords = luaWords
+            }
+
+        "sky" ->
+            mlSpec
+
+        "elm" ->
+            mlSpec
+
+        "haskell" ->
+            mlSpec
+
+        "markdown" ->
+            { plain
+                | blocks =
+                    [ fence "```"
+                    , fence "~~~"
+                    , blockOf "<!--" "-->" False "comment"
+                    ]
+                , first =
+                    [ extra
+                          "^ {0,3}#{1,6}(?:[ \\t].*)?$"
+                          (startsTrimmed "#")
+                          (Plain "keyword")
+                    ]
+                , inline =
+                    [ extra "`[^`]+`" (String.startsWith "`") (Plain "string")
+                    , extra
+                          "\\*\\*[^*]+\\*\\*|__[^_]+__|\\*[^*\\s][^*]*\\*|\\b_[^_\\s][^_]*_\\b"
+                          (\m ->
+                              String.startsWith "*" m || String.startsWith "_" m)
+                          (Plain "constant")
+                    , extra
+                          "!?\\[[^\\]]*\\]\\([^)]*\\)"
+                          (\m ->
+                              String.startsWith "[" m || String.startsWith "!" m)
+                          Link
+                    ]
+                , quotes = False
+                , numbers = False
+                , brackets = False
+            }
+
+        "html" ->
+            { plain | blocks = [ blockOf "<!--" "-->" False "comment" ] }
+
+        "css" ->
+            { plain | blocks = [ slashBlock ] }
+
+        "json" ->
+            plain
+
+        _ ->
+            plain
+
+
+cSpec : Spec
+cSpec =
+    { plain
+        | blocks = [ slashBlock ]
+        , backtick = True
+        , first =
+            [ extra "^\\s*#\\s*[A-Za-z]+" (startsTrimmed "#") (Plain "macro") ]
+        , keywords = cWords
+    }
+
+
+jsSpec : Spec
+jsSpec =
+    { plain
+        | blocks = [ slashBlock, blockOf "`" "`" True "string" ]
+        , keywords = jsWords
+    }
+
+
+jvmSpec : Spec
+jvmSpec =
+    { plain | blocks = [ slashBlock, triple "\"\"\"" ], backtick = True }
+
+
+mlSpec : Spec
+mlSpec =
+    { plain
+        | blocks = [ blockOf "{-" "-}" False "comment", triple "\"\"\"" ]
+        , keywords = mlWords
+    }
+
+
+goWords : List String
+goWords =
+    String.words
+        "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil iota"
+
+
+rustWords : List String
+rustWords =
+    String.words
+        "as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while"
+
+
+cWords : List String
+cWords =
+    String.words
+        "auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while bool true false NULL class namespace template typename public private protected virtual new delete this nullptr using try catch throw operator"
+
+
+jsWords : List String
+jsWords =
+    String.words
+        "break case catch class const continue debugger default delete do else export extends false finally for function if import in instanceof let new null return super switch this throw true try typeof undefined var void while with yield async await of static get set interface type enum implements private public protected readonly declare namespace abstract as from"
+
+
+pythonWords : List String
+pythonWords =
+    String.words
+        "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case"
+
+
+shellWords : List String
+shellWords =
+    String.words
+        "if then else elif fi case esac for while until do done in function select time return break continue local export readonly declare unset shift exit source"
+
+
+makeWords : List String
+makeWords =
+    String.words
+        "ifeq ifneq ifdef ifndef else endif include define endef export override"
+
+
+dockerWords : List String
+dockerWords =
+    String.words
+        "FROM RUN CMD COPY ADD ENV ARG WORKDIR EXPOSE ENTRYPOINT USER VOLUME LABEL HEALTHCHECK SHELL STOPSIGNAL ONBUILD AS"
+
+
+nixWords : List String
+nixWords =
+    String.words
+        "let in with rec inherit if then else assert import true false null or"
+
+
+sqlWords : List String
+sqlWords =
+    String.words
+        "select from where insert into update delete create table drop alter join left right inner outer full cross on as and or not null is in group by order having limit offset values set primary key foreign references index view union all distinct case when then else end begin commit rollback default unique exists like between asc desc returning with true false"
+
+
+luaWords : List String
+luaWords =
+    String.words
+        "and break do else elseif end false for function goto if in local nil not or repeat return then true until while"
+
+
+mlWords : List String
+mlWords =
+    String.words
+        "module exposing import as type alias if then else case of let in where data class instance deriving do newtype infix infixl infixr port"
+
+
+{-| The regex and tables of a spec. -}
+build : Spec -> Scanner
+build s =
+    let
+        when c xs =
+            if c then
+                xs
+
+            else
+                []
+        closedPs = List.filterMap .closed s.blocks
+        openPs = List.map (\b -> b.open ++ ".*") s.blocks
+        linePs = List.map (\t -> quoteMeta t ++ ".*") s.line
+        stringPs =
+            when s.quotes [ strings, singleQuoted ]
+                ++ when s.backtick [ "`[^`]*`?" ]
+        -- The order is the order of preference at one position: a closed
+        -- block before its opener, the openers before the line comments
+        -- (`--` after Lua's `--[[`).
+        alts =
+            List.map .pattern s.first ++ closedPs ++ openPs ++ linePs
+                ++ List.map .pattern s.inline
+                ++ stringPs
+                ++ when s.numbers [ numbers ]
+                ++ when (not (List.isEmpty s.keywords)) [ keywordPattern s ]
+                ++ when s.brackets [ brackets ]
+        stateAlts =
+            List.map .pattern s.first ++ closedPs ++ openPs ++ linePs
+                ++ List.map .pattern s.inline
+                ++ stringPs
+        oneOf ps =
+            compile (String.join "|" (List.map (\p -> "(?:" ++ p ++ ")") ps))
+        blocks =
+            List.indexedMap
+                (\i b ->
+                    { index = i
+                    , kind = b.kind
+                    , openLit = b.openLit
+                    , closeLit = b.closeLit
+                    , close = compile b.close
+                    , closed =
+                        Maybe.map (\c -> compile ("^(?:" ++ c ++ ")$")) b.closed
+                    })
+                s.blocks
+    in
+        { regex = oneOf alts
+        , stateRegex = oneOf stateAlts
+        , blocks = Array.fromList blocks
+        , blockList = blocks
+        , lineToks = s.line
+        , extras = s.first ++ s.inline
+        , openLits = List.map .openLit s.blocks
+        }
+
+
+{-| The keywords of a spec as one regex: only keywords match, so the other
+words of a line cost nothing. -}
+keywordPattern : Spec -> String
+keywordPattern s =
+    let
+        ws = "(?:" ++ String.join "|" (List.map quoteMeta s.keywords) ++ ")"
+        p =
+            if s.lineStart then
+                "^\\s*" ++ ws ++ "\\b|\\bAS\\b"
+
+            else
+                "\\b" ++ ws ++ "\\b"
+    in
+        if s.caseless then
+            "(?i:" ++ p ++ ")"
+
+        else
+            p
+
+
+-- Each scanner is built once, the first time a file of its language is
+-- coloured.
+scGo : Scanner
+scGo =
+    build (specFor "go" (Comment.Line "//"))
+
+
+scRust : Scanner
+scRust =
+    build (specFor "rust" (Comment.Line "//"))
+
+
+scC : Scanner
+scC =
+    build (specFor "c" (Comment.Line "//"))
+
+
+scJs : Scanner
+scJs =
+    build (specFor "javascript" (Comment.Line "//"))
+
+
+scJvm : Scanner
+scJvm =
+    build (specFor "java" (Comment.Line "//"))
+
+
+scDart : Scanner
+scDart =
+    build (specFor "dart" (Comment.Line "//"))
+
+
+scSlash : Scanner
+scSlash =
+    build (specFor "zig" (Comment.Line "//"))
+
+
+scPython : Scanner
+scPython =
+    build (specFor "python" (Comment.Line "#"))
+
+
+scBash : Scanner
+scBash =
+    build (specFor "bash" (Comment.Line "#"))
+
+
+scToml : Scanner
+scToml =
+    build (specFor "toml" (Comment.Line "#"))
+
+
+scYaml : Scanner
+scYaml =
+    build (specFor "yaml" (Comment.Line "#"))
+
+
+scMake : Scanner
+scMake =
+    build (specFor "make" (Comment.Line "#"))
+
+
+scDocker : Scanner
+scDocker =
+    build (specFor "docker" (Comment.Line "#"))
+
+
+scNix : Scanner
+scNix =
+    build (specFor "nix" (Comment.Line "#"))
+
+
+scHash : Scanner
+scHash =
+    build (specFor "conf" (Comment.Line "#"))
+
+
+scSql : Scanner
+scSql =
+    build (specFor "sql" (Comment.Line "--"))
+
+
+scLua : Scanner
+scLua =
+    build (specFor "lua" (Comment.Line "--"))
+
+
+scMl : Scanner
+scMl =
+    build (specFor "sky" (Comment.Line "--"))
+
+
+scDash : Scanner
+scDash =
+    build (specFor "ada" (Comment.Line "--"))
+
+
+scMarkdown : Scanner
+scMarkdown =
+    build (specFor "markdown" (Comment.Pair "<!--" "-->"))
+
+
+scHtml : Scanner
+scHtml =
+    build (specFor "html" (Comment.Pair "<!--" "-->"))
+
+
+scCss : Scanner
+scCss =
+    build (specFor "css" (Comment.Pair "/*" "*/"))
+
+
+scJson : Scanner
+scJson =
+    build (specFor "json" (Comment.Line "#"))
+
+
+{-| The built scanner of a language and the comment token it was built for. -}
+cached : String -> Maybe ( Comment.Token, Scanner )
+cached lang =
+    let
+        slash sc = Just ( Comment.Line "//", sc )
+        hash sc = Just ( Comment.Line "#", sc )
+        dash sc = Just ( Comment.Line "--", sc )
+    in
+        case lang of
+
+            "go" ->
+                slash scGo
+
+            "rust" ->
+                slash scRust
+
+            "c" ->
+                slash scC
+
+            "cpp" ->
+                slash scC
+
+            "javascript" ->
+                slash scJs
+
+            "jsx" ->
+                slash scJs
+
+            "typescript" ->
+                slash scJs
+
+            "tsx" ->
+                slash scJs
+
+            "java" ->
+                slash scJvm
+
+            "kotlin" ->
+                slash scJvm
+
+            "swift" ->
+                slash scJvm
+
+            "scala" ->
+                slash scJvm
+
+            "dart" ->
+                slash scDart
+
+            "zig" ->
+                slash scSlash
+
+            "csharp" ->
+                slash scSlash
+
+            "proto" ->
+                slash scSlash
+
+            "jsonc" ->
+                slash scSlash
+
+            "python" ->
+                hash scPython
+
+            "bash" ->
+                hash scBash
+
+            "toml" ->
+                hash scToml
+
+            "yaml" ->
+                hash scYaml
+
+            "make" ->
+                hash scMake
+
+            "docker" ->
+                hash scDocker
+
+            "nix" ->
+                hash scNix
+
+            "ruby" ->
+                hash scHash
+
+            "perl" ->
+                hash scHash
+
+            "r" ->
+                hash scHash
+
+            "elixir" ->
+                hash scHash
+
+            "conf" ->
+                hash scHash
+
+            "gitignore" ->
+                hash scHash
+
+            "sql" ->
+                dash scSql
+
+            "lua" ->
+                dash scLua
+
+            "sky" ->
+                dash scMl
+
+            "elm" ->
+                dash scMl
+
+            "haskell" ->
+                dash scMl
+
+            "ada" ->
+                dash scDash
+
+            "markdown" ->
+                Just ( Comment.Pair "<!--" "-->", scMarkdown )
+
+            "html" ->
+                Just ( Comment.Pair "<!--" "-->", scHtml )
+
+            "css" ->
+                Just ( Comment.Pair "/*" "*/", scCss )
+
+            _ ->
+                Nothing
+
+
+{-| The scanner of a language, or Nothing for a file Kite gives no colours
+(no known language, plain text). A kite.toml comment token that differs from
+the language's own builds a scanner for it. -}
+scannerFor : String -> Comment.Token -> Maybe Scanner
+scannerFor lang token =
+    if lang == "" || lang == "text" then
+        Nothing
+
+    else if lang == "json" then
+        Just scJson
+
+    else
+        case cached lang of
+
+            Just ( t, sc ) ->
+                if t == token then
+                    Just sc
+
+                else
+                    Just (build (specFor lang token))
+
+            Nothing ->
+                Just (build (specFor lang token))
+
+
+-- ── Scanning lines ─────────────────────────────────────────────────
+-- A state is the index of the open block, or -1 when no block is open.
+noBlock : Int
+noBlock =
+    -1
+
+
+{-| The block a match opens or holds: the first block whose opener starts
+the match. -}
+blockAt : List Block -> String -> Maybe Block
+blockAt blocks m =
+    case blocks of
+
+        b :: rest ->
+            if startsTrimmed b.openLit m then
+                Just b
+
+            else
+                blockAt rest m
+
+        [] ->
+            Nothing
+
+
+{-| True when a block's match closes on its own line. -}
+closesHere : Block -> String -> Bool
+closesHere b m =
+    case b.closed of
+
+        Just re ->
+            Regex.contains re m
+
+        Nothing ->
+            False
+
+
+firstExtra : List Extra -> String -> Maybe Extra
+firstExtra xs m =
+    case xs of
+
+        x :: rest ->
+            if x.test m then
+                Just x
+
+            else
+                firstExtra rest m
+
+        [] ->
+            Nothing
+
+
+countWhile : (Char -> Bool) -> List Char -> Int -> Int
+countWhile ok cs n =
+    case cs of
+
+        c :: rest ->
+            if ok c then
+                countWhile ok rest (n + 1)
+
+            else
+                n
+
+        [] ->
+            n
+
+type alias Piece =
+    ( Int, Int, String )
+
+
+{-| One match of the language regex, at column `offset` of the line, as
+pieces (start, end, kind), and the state after it. -}
+matchPieces : Scanner -> Int -> Regex.Match -> ( List Piece, Int ) -> ( List Piece, Int )
+matchPieces sc offset mt ( acc, st ) =
+    let
+        s = offset + mt.index
+        len = String.length mt.match
+        e = s + len
+    in
+        if len == 0 then
+            ( acc, st )
+
+        else
+            case blockAt sc.blockList mt.match of
+
+                Just b ->
+                    if closesHere b mt.match then
+                        ( ( s, e, b.kind ) :: acc, st )
+
+                    else
+                        ( ( s, e, b.kind ) :: acc, b.index )
+
+                Nothing ->
+                    if List.any (\t -> String.startsWith t mt.match) sc.lineToks then
+                        ( ( s, e, "comment" ) :: acc, st )
+
+                    else
+                        case firstExtra sc.extras mt.match of
+
+                            Just x ->
+                                ( extraPieces x.alt s e mt.match acc, st )
+
+                            Nothing ->
+                                let
+                                    k = restKind mt.match
+                                    s2 =
+                                        if k == "keyword" then
+                                            e
+                                                - String.length
+                                                      (String.trimStart mt.match)
+
+                                        else
+                                            s
+                                in
+                                    ( ( s2, e, k ) :: acc, st )
+
+
+{-| Strings, numbers, brackets and keywords differ in their first
+character. A keyword match can start with spaces (Dockerfile). -}
+restKind : String -> String
+restKind m =
+    let
+        c = String.left 1 m
+    in
+        if c == "\"" || c == "'" || c == "`" then
+            "string"
+
+        else if String.contains c "0123456789" then
+            "number"
+
+        else if String.contains c "()[]{}" then
+            "bracket"
+
+        else
+            "keyword"
+
+
+extraPieces : Alt -> Int -> Int -> String -> List Piece -> List Piece
+extraPieces alt s e m acc =
+    case alt of
+
+        Plain kind ->
+            ( s, e, kind ) :: acc
+
+        Link ->
+            case List.head (String.indexes "](" m) of
+
+                Just i ->
+                    ( s + i + 1, e, "property" ) :: ( s, s + i + 1, "function" )
+                        :: acc
+
+                Nothing ->
+                    acc
+
+        Key ->
+            let
+                cs = String.toList m
+                lead =
+                    countWhile (\c -> c == ' ' || c == '\t' || c == '-') cs 0
+                trail =
+                    countWhile
+                        (\c -> c == ' ' || c == '\t' || c == ':' || c == '=')
+                        (List.reverse cs)
+                        0
+            in
+                if s + lead < e - trail then
+                    ( s + lead, e - trail, "property" ) :: acc
+
+                else
+                    acc
+
+
+{-| The pieces of `text` read with no block open, at column `offset`, and
+the state at the end of the line. -}
+scanFree : Scanner -> Int -> String -> ( List Piece, Int )
+scanFree sc offset text =
+    let
+        ( acc, st ) =
+            List.foldl
+                (matchPieces sc offset)
+                ( [], noBlock )
+                (Regex.findAllMatches sc.regex text)
+    in
+        ( List.reverse acc, st )
+
+
+{-| The pieces of one line read in state `state`, and the state after it. -}
+scanLine : Scanner -> Int -> String -> ( List Piece, Int )
+scanLine sc state text =
+    if state < 0 then
+        scanFree sc 0 text
+
+    else
+        case Array.get state sc.blocks of
+
+            Just b ->
+                case Regex.findMatch b.close text of
+
+                    Just mt ->
+                        let
+                            n = String.length mt.match
+                            ( rest, st ) =
+                                scanFree sc n (String.dropLeft n text)
+                        in
+                            if n == 0 then
+                                ( rest, st )
+
+                            else
+                                ( ( 0, n, b.kind ) :: rest, st )
+
+                    Nothing ->
+                        if text == "" then
+                            ( [], state )
+
+                        else
+                            ( [ ( 0, String.length text, b.kind ) ], state )
+
+            Nothing ->
+                scanFree sc 0 text
+
+
+{-| The state at the end of `text` read with no block open: only strings,
+comments and blocks are matched, and only the last match counts. -}
+stateFree : Scanner -> String -> Int
+stateFree sc text =
+    case List.head (List.reverse (Regex.findAll sc.stateRegex text)) of
+
+        Just m ->
+            case blockAt sc.blockList m of
+
+                Just b ->
+                    if closesHere b m then
+                        noBlock
+
+                    else
+                        b.index
+
+                Nothing ->
+                    noBlock
+
+        Nothing ->
+            noBlock
+
+
+{-| The state after one line read in state `state`, with no pieces. -}
+stateLine : Scanner -> Int -> String -> Int
+stateLine sc state text =
+    if state < 0 then
+        stateFree sc text
+
+    else
+        case Array.get state sc.blocks of
+
+            Just b ->
+                case Regex.findMatch b.close text of
+
+                    Just mt ->
+                        stateFree
+                            sc
+                            (String.dropLeft (String.length mt.match) text)
+
+                    Nothing ->
+                        state
+
+            Nothing ->
+                noBlock
+
+
+{-| The state after a line, cheaply: a line that holds no opener (with no
+block open) or not the open block's closer leaves the state as it is, with
+a substring check and no regex. -}
+stateAfter : Scanner -> Int -> String -> Int
+stateAfter sc state text =
+    if state < 0 then
+        if List.any (\o -> String.contains o text) sc.openLits then
+            stateLine sc state text
+
+        else
+            state
+
+    else
+        case Array.get state sc.blocks of
+
+            Just b ->
+                if String.contains b.closeLit text then
+                    stateLine sc state text
+
+                else
+                    state
+
+            Nothing ->
+                noBlock
+
+
+toTokens : Int -> Int -> List Piece -> List Token
+toTokens line start pieces =
+    List.filterMap
+        (\( a, b, kind ) ->
+            if b <= a then
+                Nothing
+
+            else
+                Just
+                    { line = line
+                    , start = start + a
+                    , end = start + b
+                    , kind = kind
+                    })
+        pieces
+
+
+{-| How many lines above the window are read to find a block that is open at
+the window's top. The read starts with no block open. -}
+scanBack : Int
+scanBack =
+    300
+
+
+stateAt : Scanner -> List (Maybe String) -> Int -> Int
+stateAt sc lines st =
+    case lines of
+
+        (Just t) :: rest ->
+            stateAt sc rest (stateAfter sc st t)
+
+        Nothing :: rest ->
+            stateAt sc rest st
+
+        [] ->
+            st
+
+
+windowFrom : Scanner -> (Int -> ( Int, String )) -> List (Maybe String) -> Int -> Int -> List ( Int, List Token ) -> List ( Int, List Token )
+windowFrom sc piece lines l st acc =
+    case lines of
+
+        (Just t) :: rest ->
+            let
+                ( ps, st2 ) = scanLine sc st t
+            in
+                windowFrom
+                    sc
+                    piece
+                    rest
+                    (l + 1)
+                    st2
+                    (( l, toTokens l 0 ps ) :: acc)
+
+        Nothing :: rest ->
+            let
+                ( c0, t ) = piece l
+                ( ps, _ ) = scanLine sc st t
+            in
+                windowFrom
+                    sc
+                    piece
+                    rest
+                    (l + 1)
+                    st
+                    (( l, toTokens l c0 ps ) :: acc)
+
+        [] ->
+            List.reverse acc
+
+
+{-| The built-in colouring of lines `top` up to (not including) `bottom`.
+`lang` is the file's language name (`Kite.Comment`); "" (a file Kite does
+not know) and "text" get no colours. `lines a b` gives lines `a` up to `b`,
+each Nothing for a long line: of a long line only `piece l` (its first column
+and the text on screen) is read, and a block does not open or close on it.
+
+A block comment or string that opens above the window is found by reading
+from `scanBack` lines above `top`, with no block open there. A line with no
+opener (or, inside a block, no closer) is skipped with a substring check. -}
+window : String -> Comment.Token -> (Int -> Int -> List (Maybe String)) -> (Int -> ( Int, String )) -> Int -> Int -> List ( Int, List Token )
+window lang token lines piece top bottom =
+    case scannerFor lang token of
+
+        Just sc ->
+            windowFrom
+                sc
+                piece
+                (lines top bottom)
+                top
+                (stateAt sc (lines (max 0 (top - scanBack)) top) noBlock)
+                []
+
+        Nothing ->
+            []
+
+
+{-| The built-in colouring of one piece of a line on its own, with no block
+open: `text` starts at column `start` of line `line`. -}
+fallback : String -> Comment.Token -> Int -> Int -> String -> List Token
+fallback lang token line start text =
+    case scannerFor lang token of
+
+        Just sc ->
+            toTokens line start (Tuple.first (scanLine sc noBlock text))
+
+        Nothing ->
+            []

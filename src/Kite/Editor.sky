@@ -890,7 +890,7 @@ displayCol tabWidth line col =
 {-| The highlight tokens of lines `top` up to (not including) `bottom`, by
 line, for a text area `width` cells wide. They come from the language
 server's semantic tokens when the document has them, else from the built-in
-colouring (`Kite.Highlight.fallback`) of the visible lines: of the whole
+colouring (`Kite.Highlight.window`) of the visible lines: of the whole
 line, or on a long line only of the piece on screen. -}
 highlights : Model -> Doc -> Int -> Int -> Int -> Dict Int (List Hl.Token)
 highlights m d top bottom width =
@@ -918,32 +918,19 @@ builtinHighlights m d top bottom width =
                 Comment.languageOf d.path
         token = Comment.tokenFor m.config.comments d.path
         last = min bottom (Buffer.lineCount d.buffer)
-        one l =
-            if Buffer.isLong l d.buffer then
-                let
-                    ( c0, _ ) =
-                        Buffer.colAtDisplay
-                            m.config.editor.tabWidth
-                            l
-                            d.left
-                            d.buffer
-                in
-                    Hl.fallback
-                        lang
-                        token
+        lines a b = Buffer.shortLines a b d.buffer
+        piece l =
+            let
+                ( c0, _ ) =
+                    Buffer.colAtDisplay
+                        m.config.editor.tabWidth
                         l
-                        c0
-                        (Buffer.sliceLine l c0 (c0 + 2 * width + 64) d.buffer)
-
-            else
-                Hl.fallback lang token l 0 (Buffer.get l d.buffer)
+                        d.left
+                        d.buffer
+            in
+                ( c0, Buffer.sliceLine l c0 (c0 + 2 * width + 64) d.buffer )
     in
-        if lang == "" then
-            Dict.empty
-
-        else
-            Dict.fromList
-                (List.map (\l -> ( l, one l )) (List.range top (last - 1)))
+        Dict.fromList (Hl.window lang token lines piece top last)
 
 
 {-| Semantic tokens of the current document, when its server has them: the

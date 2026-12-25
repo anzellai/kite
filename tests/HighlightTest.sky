@@ -1,0 +1,242 @@
+module HighlightTest exposing (tests)
+
+{-| The built-in colouring: blocks over lines, the scan back from above the
+window, keywords and Markdown. -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Array as Array
+import Sky.Core.List as List
+import Sky.Core.Maybe as Maybe
+import Sky.Core.String as String
+import Sky.Test as Test exposing (Test)
+import Kite.Comment as Comment
+import Kite.Highlight as Hl
+
+
+{-| The pieces (start, end, kind) of lines `top` up to `bottom` of `src`. -}
+win : String -> Comment.Token -> List String -> Int -> Int -> List ( Int, List ( Int, Int, String ) )
+win lang token src top bottom =
+    let
+        arr = Array.fromList src
+        lines a b =
+            List.map
+                (\l -> Array.get l arr)
+                (List.range (max 0 a) (min (Array.length arr) b - 1))
+        piece l = ( 0, Maybe.withDefault "" (Array.get l arr) )
+    in
+        List.map
+            (\( l, ts ) -> ( l, List.map (\t -> ( t.start, t.end, t.kind )) ts ))
+            (Hl.window lang token lines piece top bottom)
+
+
+lineOf : Int -> List ( Int, List ( Int, Int, String ) ) -> List ( Int, Int, String )
+lineOf l rows =
+    Maybe.withDefault
+        []
+        (Maybe.map
+            (\( _, ts ) -> ts)
+            (List.head (List.filter (\( n, _ ) -> n == l) rows)))
+
+
+slash : Comment.Token
+slash =
+    Comment.Line "//"
+
+
+filler : Int -> List String
+filler n =
+    List.repeat n "x = y"
+
+
+tests : List Test
+tests =
+    [ Test.suite
+          "blocks over lines"
+          [ Test.test
+                "a block comment opened above the window"
+                (\_ ->
+                    let
+                        rows =
+                            win
+                                "c"
+                                slash
+                                ([ "/* open" ] ++ filler 10 ++ [ "done */ int" ])
+                                5
+                                12
+                    in
+                        Test.equal
+                            ( [ ( 0, 5, "comment" ) ]
+                            , [ ( 0, 7, "comment" ), ( 8, 11, "keyword" ) ]
+                            )
+                            ( lineOf 5 rows, lineOf 11 rows ))
+          , Test.test
+                "an opener more than the scan back above the window is not seen"
+                (\_ ->
+                    Test.equal
+                        []
+                        (lineOf
+                            400
+                            (win "c" slash ([ "/* open" ] ++ filler 500) 400 401)))
+          , Test.test
+                "an opener inside a string or a line comment opens nothing"
+                (\_ ->
+                    let
+                        rows =
+                            win "go" slash [ "s := \"/* x\" // /* y", "z" ] 1 2
+                    in
+                        Test.equal [] (lineOf 1 rows))
+          , Test.test
+                "an escaped quote does not close a triple-quoted string"
+                (\_ ->
+                    Test.equal
+                        [ ( 0, 3, "string" ) ]
+                        (lineOf
+                            1
+                            (win
+                                "python"
+                                (Comment.Line "#")
+                                [ "s = \"\"\"a \\\"\"\" b", "end" ]
+                                1
+                                2)))
+          , Test.test
+                "a string closed on its line leaves no block open"
+                (\_ ->
+                    Test.equal
+                        []
+                        (lineOf
+                            1
+                            (win
+                                "python"
+                                (Comment.Line "#")
+                                [ "s = '''a'''", "x" ]
+                                0
+                                2)))
+          , Test.test
+                "Sky {- -} and Nix '' blocks"
+                (\_ ->
+                    Test.equal
+                        ( [ ( 0, 4, "comment" ) ], [ ( 0, 4, "string" ) ] )
+                        ( lineOf
+                              1
+                              (win
+                                  "sky"
+                                  (Comment.Line "--")
+                                  [ "{- a", "b -}" ]
+                                  0
+                                  2)
+                        , lineOf
+                              1
+                              (win
+                                  "nix"
+                                  (Comment.Line "#")
+                                  [ "x = ''", "y '';" ]
+                                  0
+                                  2)
+                        ))
+          , Test.test
+                "CSS, SQL and HTML block comments"
+                (\_ ->
+                    Test.equal
+                        ( [ ( 0, 1, "comment" ) ]
+                        , [ ( 0, 4, "comment" ) ]
+                        , [ ( 0, 3, "comment" ) ]
+                        )
+                        ( lineOf
+                              1
+                              (win
+                                  "css"
+                                  (Comment.Pair "/*" "*/")
+                                  [ "a { /*", "b", "*/ }" ]
+                                  0
+                                  3)
+                        , lineOf
+                              1
+                              (win "sql" (Comment.Line "--") [ "/*", "x */" ] 0 2)
+                        , lineOf
+                              1
+                              (win
+                                  "html"
+                                  (Comment.Pair "<!--" "-->")
+                                  [ "<!--", "-->" ]
+                                  0
+                                  2)
+                        ))
+          , Test.test
+                "an empty line inside a block has no pieces"
+                (\_ ->
+                    Test.equal
+                        []
+                        (lineOf 1 (win "c" slash [ "/*", "", "*/" ] 0 3)))
+          ]
+    , Test.suite
+          "keywords"
+          [ Test.test
+                "SQL and Dockerfile keywords ignore case"
+                (\_ ->
+                    Test.equal
+                        ( [ ( 0, 6, "keyword" ), ( 7, 11, "keyword" ) ]
+                        , [ ( 0, 4, "keyword" ) ]
+                        )
+                        ( Hl.fallback
+                              "sql"
+                              (Comment.Line "--")
+                              0
+                              0
+                              "select from t"
+                              |> List.map (\t -> ( t.start, t.end, t.kind ))
+                        , Hl.fallback "docker" (Comment.Line "#") 0 0 "from x"
+                              |> List.map (\t -> ( t.start, t.end, t.kind ))
+                        ))
+          , Test.test
+                "a Go word that is not a keyword has no colour"
+                (\_ ->
+                    Test.equal
+                        [ ( 0, 4, "keyword" ) ]
+                        (Hl.fallback "go" slash 0 0 "func main"
+                            |> List.map (\t -> ( t.start, t.end, t.kind ))))
+          , Test.test
+                "JSON keeps strings, numbers and brackets"
+                (\_ ->
+                    Test.equal
+                        [ ( 0, 1, "bracket" )
+                        , ( 1, 4, "string" )
+                        , ( 6, 7, "number" )
+                        , ( 7, 8, "bracket" )
+                        ]
+                        (Hl.fallback "json" (Comment.Line "#") 0 0 "{\"a\": 1}"
+                            |> List.map (\t -> ( t.start, t.end, t.kind ))))
+          , Test.test
+                "a file of no known language has no colours"
+                (\_ -> Test.equal [] (win "" slash [ "\"a\" 1" ] 0 1))
+          ]
+    , Test.suite
+          "markdown"
+          [ Test.test
+                "a heading, a code span and a fenced block"
+                (\_ ->
+                    let
+                        rows =
+                            win
+                                "markdown"
+                                (Comment.Pair "<!--" "-->")
+                                [ "## Head"
+                                , "a `b` c"
+                                , "~~~"
+                                , "*x*"
+                                , "~~~"
+                                , "_y_"
+                                ]
+                                0
+                                6
+                    in
+                        Test.equal
+                            [ ( 0, [ ( 0, 7, "keyword" ) ] )
+                            , ( 1, [ ( 2, 5, "string" ) ] )
+                            , ( 2, [ ( 0, 3, "string" ) ] )
+                            , ( 3, [ ( 0, 3, "string" ) ] )
+                            , ( 4, [ ( 0, 3, "string" ) ] )
+                            , ( 5, [ ( 0, 3, "constant" ) ] )
+                            ]
+                            rows)
+          ]
+    ]

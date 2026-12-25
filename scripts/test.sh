@@ -5,14 +5,16 @@
 # 4. files on disk end-to-end  5. LSP end-to-end tests with real servers
 # 6. pty smoke test of the terminal UI  7. open-time budget on a 200,000-line file
 # 8. key, write and memory budget on one 10 MB line
-# 9. kite mcp call budget on a 1,000,000-line file
+# 9. scroll budget of the built-in colouring on a 200,000-line .c file
+# (the built-in colouring has its own end-to-end step after step 3)
+# 10. kite mcp call budget on a 1,000,000-line file
 # Every step has its own hard timeouts (each kite mcp call, each pty wait, a
 # watchdog on the pty run), so the run cannot hang.
 set -eu
 export PYTHONDONTWRITEBYTECODE=1
 cd "$(dirname "$0")/.."
 echo "== sky unit tests"
-sky test tests/BufferTest.sky tests/ConfigTest.sky tests/MotionTest.sky tests/EditorTest.sky tests/LspTest.sky tests/EndOfFileTest.sky
+sky test tests/BufferTest.sky tests/ConfigTest.sky tests/MotionTest.sky tests/EditorTest.sky tests/LspTest.sky tests/EndOfFileTest.sky tests/HighlightTest.sky
 echo "== build"
 ./scripts/build.sh
 echo "== end-to-end (kite mcp)"
@@ -21,6 +23,8 @@ echo "== files on disk end-to-end (kite mcp)"
 python3 -B -I tests/e2e/test_files.py kite-out/kite
 echo "== more keys, commands, directories, long lines, highlighting (kite mcp)"
 python3 -B -I tests/e2e/test_more.py kite-out/kite
+echo "== built-in colouring: blocks over lines, keywords, Markdown (kite mcp)"
+python3 -B -I tests/e2e/test_highlight.py kite-out/kite
 echo "== editing: pick lines, counts, history, completion, operators, wrap, pairs, blocks (kite mcp)"
 python3 -B -I tests/e2e/test_editing.py kite-out/kite
 echo "== language servers end-to-end (kite mcp + gopls, sky lsp)"
@@ -31,6 +35,8 @@ echo "== open-time budget: 200,000 lines (pty)"
 python3 -B -I tests/bench/open_budget.py kite-out/kite
 echo "== long-line budget: one 10 MB line (pty)"
 python3 -B -I tests/bench/long_line_budget.py kite-out/kite
+echo "== scroll budget: 200,000-line .c with block comments (pty)"
+python3 -B -I tests/bench/scroll_budget.py kite-out/kite
 echo "== kite mcp call budget: 1,000,000 lines"
 python3 -B -I tests/bench/mcp_budget.py kite-out/kite
 echo "== all tests passed"
