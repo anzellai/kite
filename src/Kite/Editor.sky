@@ -6917,9 +6917,9 @@ typePaired t m =
         -- At most 4096 code points before the cursor are read: a very long
         -- line is never read in full for a typed character.
         from = max 0 (h.col - 4096)
-        beforeText = Buffer.sliceLine h.line from h.col buf
+        -- Read only for a quote.
+        beforeOf _ = Buffer.sliceLine h.line from h.col buf
         after = Buffer.sliceLine h.line h.col (h.col + 1) buf
-        st = Pairs.scanQuotes lang beforeText
         closer = pairClose t
         isQuote = t == "\"" || t == "'" || t == "`"
         nextFree =
@@ -6942,36 +6942,41 @@ typePaired t m =
         typeAlone = insert t (String.length t)
     in
         if isQuote then
-            if st.inString == t then
-                if st.escaped then
+            let
+                beforeText = beforeOf ()
+                st = Pairs.scanQuotes (docLang d) beforeText
+            in
+                if st.inString == t then
+                    if st.escaped then
+                        typeAlone
+
+                    else if after == t then
+                        stepOver
+
+                    else
+                        typeAlone
+
+                else if st.inString /= "" then
                     typeAlone
 
-                else if after == t then
-                    stepOver
+                else if String.endsWith (t ++ t) beforeText
+                    && not (String.endsWith (t ++ t ++ t) beforeText) then
+                    -- The third quote of `"""` / a code fence.
+                    typeAlone
+
+                else if t == "'" && not (Pairs.pairsSingleQuote lang) then
+                    typeAlone
+
+                else if st.wordLen > 0
+                    && not
+                           (Pairs.isStringPrefix lang st.word && st.wordLen <= 2) then
+                    typeAlone
+
+                else if nextFree then
+                    insert (t ++ closer) 1
 
                 else
                     typeAlone
-
-            else if st.inString /= "" then
-                typeAlone
-
-            else if String.endsWith (t ++ t) beforeText
-                && not (String.endsWith (t ++ t ++ t) beforeText) then
-                -- The third quote of `"""` / a code fence.
-                typeAlone
-
-            else if t == "'" && not (Pairs.pairsSingleQuote lang) then
-                typeAlone
-
-            else if st.wordLen > 0
-                && not (Pairs.isStringPrefix lang st.word && st.wordLen <= 2) then
-                typeAlone
-
-            else if nextFree then
-                insert (t ++ closer) 1
-
-            else
-                typeAlone
 
         else if List.member t [ ")", "]", "}" ] && after == t then
             stepOver
@@ -7009,6 +7014,20 @@ moves the line back one indent level first, so `}` lines up with the line
 that opened the block. -}
 dedentForCloser : String -> Model -> Model
 dedentForCloser t m =
+    let
+        h0 = (currentDoc m).sel.head
+    in
+        -- Only a closer, and only near the line start: a key typed on a long
+        -- line never reads the line before it.
+        if List.member t [ ")", "]", "}" ] && h0.col > 0 && h0.col <= 256 then
+            dedentCloserAt t m
+
+        else
+            m
+
+
+dedentCloserAt : String -> Model -> Model
+dedentCloserAt t m =
     let
         d = currentDoc m
         buf = d.buffer
