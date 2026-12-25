@@ -23,6 +23,30 @@ def rss_kb(pid):
     return int(out) if out else -1
 
 
+# Every child started, so a failing test can still kill them all (reap_all).
+CHILDREN = []
+
+
+def reap_all():
+    """Kill every child that is still running and close its pty."""
+    for k in CHILDREN:
+        if k.exit_code is None:
+            k.kill(5.0)
+        try:
+            os.close(k.fd)
+        except OSError:
+            pass
+
+
+def watchdog(seconds):
+    """Fail the whole run after `seconds`: SIGALRM raises TimeoutError in the
+    main thread, so the test's `finally` still kills the children."""
+    def fire(signum, frame):
+        raise TimeoutError(f"test run took longer than {seconds} s")
+    signal.signal(signal.SIGALRM, fire)
+    signal.alarm(seconds)
+
+
 class PtyKite:
     def __init__(self, binary, args, cwd, rows=50, cols=160, env=None, fixed_size=True):
         self.t0 = time.perf_counter()
@@ -40,6 +64,8 @@ class PtyKite:
             os.chdir(cwd)
             os.execve(binary, [binary] + list(args), e)
         self.pid, self.fd = pid, fd
+        self.exit_code = None
+        CHILDREN.append(self)
         self.resize(rows, cols)
         self.buf = b""
 
@@ -117,25 +143,52 @@ class PtyKite:
             self.key(bytes([b]), timeout=timeout)
 
     def wait_exit(self, timeout=5.0):
+        """The exit code, or None when the child is still running after
+        `timeout` seconds. The pty is drained meanwhile, so a child that is
+        writing never blocks on a full pty. Never blocks for longer."""
+        if self.exit_code is not None:
+            return self.exit_code
         end = time.time() + timeout
-        while time.time() < end:
+        while True:
             self.read_until(lambda b: False, 0.05)
-            pid, status = os.waitpid(self.pid, os.WNOHANG)
-            if pid:
-                return os.waitstatus_to_exitcode(status)
-        return None
-
-    def close(self):
-        try:
-            os.write(self.fd, b"\x1b:q!\r")
-        except OSError:
-            pass
-        if self.wait_exit(2.0) is None:
             try:
-                os.kill(self.pid, signal.SIGKILL)
-                os.waitpid(self.pid, 0)
-            except (ProcessLookupError, ChildProcessError):
+                pid, status = os.waitpid(self.pid, os.WNOHANG)
+            except ChildProcessError:
+                self.exit_code = -1
+                return self.exit_code
+            if pid:
+                self.exit_code = os.waitstatus_to_exitcode(status)
+                return self.exit_code
+            if time.time() >= end:
+                return None
+
+    def signal(self, sig):
+        try:
+            os.kill(self.pid, sig)
+        except ProcessLookupError:
+            pass
+
+    def kill(self, timeout=10.0):
+        """SIGKILL the child and reap it, draining the pty while waiting (a
+        child stuck writing to a full pty cannot finish exiting otherwise).
+        Gives up after `timeout` seconds; never blocks forever."""
+        self.signal(signal.SIGKILL)
+        return self.wait_exit(timeout)
+
+    def close(self, timeout=10.0):
+        """Quit with :q!, else kill. Esc goes alone and the frame is awaited
+        first: the runtime reads ESC followed at once by ':' as Alt-:."""
+        if self.exit_code is None:
+            try:
+                self.buf = b""
+                os.write(self.fd, b"\x1b")
+                self.wait_frames(1, timeout=1.0)
+                self.drain()
+                os.write(self.fd, b":q!\r")
+            except OSError:
                 pass
+            if self.wait_exit(3.0) is None:
+                self.kill(timeout)
         try:
             os.close(self.fd)
         except OSError:

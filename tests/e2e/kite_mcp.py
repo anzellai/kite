@@ -2,6 +2,12 @@
 import json
 import os
 import subprocess
+import tempfile
+import threading
+
+# The longest one call may take; past it the process is killed and the call
+# fails, so a test never hangs.
+CALL_TIMEOUT = float(os.environ.get("KITE_E2E_CALL_TIMEOUT", "120"))
 
 
 class Kite:
@@ -12,8 +18,13 @@ class Kite:
         e["XDG_CONFIG_HOME"] = os.path.join(cwd, ".no-config")
         e.pop("KITE_CONFIG", None)
         e["KITE_SIZE"] = size
+        # Recovery files go to a cache outside the project (so the tree and
+        # the pickers never see them); a test may pass its own.
+        e["XDG_CACHE_HOME"] = tempfile.mkdtemp(prefix="kite-cache-")
         if env:
             e.update(env)
+        self.cache = e["XDG_CACHE_HOME"]
+        self.recover_dir = os.path.join(self.cache, "kite", "recover")
         args = [binary, "mcp"]
         if config:
             args += ["--config", config]
@@ -41,9 +52,14 @@ class Kite:
             msg["params"] = params
         self.proc.stdin.write(json.dumps(msg) + "\n")
         self.proc.stdin.flush()
-        line = self.proc.stdout.readline()
+        timer = threading.Timer(CALL_TIMEOUT, self.proc.kill)
+        timer.start()
+        try:
+            line = self.proc.stdout.readline()
+        finally:
+            timer.cancel()
         if not line:
-            raise RuntimeError("kite mcp closed: " + self.proc.stderr.read())
+            raise RuntimeError(f"kite mcp closed or took over {CALL_TIMEOUT:.0f} s (killed)")
         reply = json.loads(line)
         assert reply.get("id") == self.next_id, reply
         return reply
@@ -79,10 +95,14 @@ class Kite:
             args["cols"] = cols
         return self.call("screen", **args)
 
+    def recovery_files(self):
+        d = self.recover_dir
+        return sorted(os.listdir(d)) if os.path.isdir(d) else []
+
     def close(self):
         try:
             self.proc.stdin.close()
             self.proc.wait(timeout=10)
         except Exception:
             self.proc.kill()
-            self.proc.wait()
+            self.proc.wait(timeout=10)
