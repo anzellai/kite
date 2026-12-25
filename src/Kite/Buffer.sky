@@ -287,6 +287,38 @@ toTextWith crlf finalNewline (Buffer b) =
 
             else
                 "\n"
+    in
+        if Dict.isEmpty b.ropes then
+            -- No long line: every stored line is its own text. One join per
+            -- chunk and one of the chunks (no step per line in Sky), about
+            -- ten times faster on a file of a million lines.
+            String.join
+                sep
+                (Array.foldr
+                    (\chunk acc -> String.join sep (Array.toList chunk) :: acc)
+                    (if finalNewline then
+                        [ "" ]
+
+                    else
+                        [])
+                    b.chunks)
+
+        else
+            toTextSlow sep finalNewline b
+
+
+toTextSlow :
+    String
+    -> Bool
+    -> { chunks : Array (Array String)
+       , starts : Array Int
+       , count : Int
+       , ropes : Dict Int Rope
+       , nextRope : Int
+       }
+    -> String
+toTextSlow sep finalNewline b =
+    let
         parts raw rest =
             case ropeKey raw of
 
