@@ -1,4 +1,4 @@
-module Kite.Effects exposing (perform, writeRecover)
+module Kite.Effects exposing (perform, statOne, writeRecover)
 
 {-| Perform an editor effect. This is the only module that does IO for the
 core, and both front ends (terminal and MCP) use it. `Quit` is left to the

@@ -15,6 +15,7 @@ import Sky.Core.String as String
 import Sky.Core.System as System
 import Sky.Core.Task as Task
 import Sky.Core.Time as Time
+import Sky.Core.Tuple as Tuple
 import Std.App as App
 import Std.Cmd as Cmd
 import Std.Sub as Sub
@@ -42,9 +43,7 @@ type Msg
     | Key KeyEvent
     | Core E.Msg
     | EffectFailed Error
-    | Tick
-    | DiskTick
-    | SizeRead ( Int, Int )
+    | Watched (Result Error WatchEvent)
     | Spawned String (Result Error (Result String ( Process, String )))
     | ProcEvent String Process.Event
     | Wrote String
@@ -61,11 +60,29 @@ type alias Model =
     , stamp : List ( Int, Int, Int )
     , bootError : String
     , watchSize : Bool
+    , watchRef : Ref Watch
+    , watched : Maybe Watch
+    , watching : Bool
+    , lastSize : Maybe ( Int, Int )
     , procs : Dict String Process
     , inbuf : Dict String String
     , outq : Dict String (List String)
     , writing : Set String
     }
+
+{-| What the watcher compares with: the terminal size last seen (Nothing when
+`KITE_SIZE` fixes it) and the stamp of each open file. The watcher is one task
+that polls once a second and returns only when something differs, so an idle
+Kite gets no message and writes nothing to the terminal (the runtime repaints
+after every message, even one that changes nothing). -}
+type alias Watch =
+    { size : Maybe ( Int, Int )
+    , files : List { docId : Int, path : String, stamp : E.Stamp }
+    }
+
+type WatchEvent
+    = SizeChanged ( Int, Int )
+    | DiskChanged (List { docId : Int, path : String, stamp : Maybe E.Stamp })
 
 {-| The recovery store's lock. Every write and delete of this instance's
 store files holds it, and the exit sets `closing` under it before it deletes
@@ -77,8 +94,8 @@ type alias Guard =
     }
 
 
-init : Ref (Maybe E.Model) -> Guard -> () -> ( Model, Cmd Msg )
-init stash guard _ =
+init : Ref (Maybe E.Model) -> Ref Watch -> Guard -> () -> ( Model, Cmd Msg )
+init stash watchRef guard _ =
     ( { editor = Nothing
       , screen = "kite: loading…"
       , stash = stash
@@ -86,6 +103,10 @@ init stash guard _ =
       , stamp = []
       , bootError = ""
       , watchSize = System.getenvOr "KITE_SIZE" "" == ""
+      , watchRef = watchRef
+      , watched = Nothing
+      , watching = False
+      , lastSize = Nothing
       , procs = Dict.empty
       , inbuf = Dict.empty
       , outq = Dict.empty
@@ -381,7 +402,8 @@ update msg model =
 
         _ ->
             let
-                ( m, cmd ) = step msg model
+                ( m1, cmd0 ) = step msg model
+                ( m, cmd ) = rewatch m1 cmd0
                 m2 = { m | screen = render m }
                 stamp =
                     case m2.editor of
@@ -406,6 +428,101 @@ update msg model =
 
                 else
                     ( m2, cmd )
+
+
+{-| Keep the watcher's baseline in step with the editor, and start the
+watcher when none runs. The baseline is written only when it changed, so an
+idle Kite sends itself no message. -}
+rewatch : Model -> Cmd Msg -> ( Model, Cmd Msg )
+rewatch m cmd =
+    case m.editor of
+
+        Just ed ->
+            let
+                w =
+                    { size =
+                        if m.watchSize then
+                            Just (Maybe.withDefault ( 0, 0 ) m.lastSize)
+
+                        else
+                            Nothing
+                    , files = E.watchedFiles ed
+                    }
+            in
+                if not m.watching then
+                    ( { m | watching = True, watched = Just w }
+                    , Cmd.batch
+                          [ cmd
+                          , Cmd.perform
+                                (Sync.set w m.watchRef
+                                    |> Task.andThen
+                                           (\_ -> watchLoop m.watchRef 0))
+                                Watched
+                          ]
+                    )
+
+                else if m.watched /= Just w then
+                    ( { m | watched = Just w }
+                    , Cmd.batch
+                          [ cmd
+                          , Cmd.perform (Sync.set w m.watchRef) (\_ -> Ignore)
+                          ]
+                    )
+
+                else
+                    ( m, cmd )
+
+        Nothing ->
+            ( m, cmd )
+
+
+{-| Once a second: read the terminal size (when it is not fixed) and, every
+second time, stat the open files. Return only when one differs from the
+baseline in `ref`. A stat reads the bytes again only when the time or size
+moved. Recursion through a bind line is stack-safe. -}
+watchLoop : Ref Watch -> Int -> Task Error WatchEvent
+watchLoop ref n =
+    let
+        _ <- Time.sleep 1000
+        w <- Sync.get ref
+        size <-
+            case w.size of
+
+                Just _ ->
+                    Boot.termSize () |> Task.map Just
+
+                Nothing ->
+                    Task.succeed Nothing
+    in
+        case size of
+
+            Just s ->
+                if Just s /= w.size then
+                    Task.succeed (SizeChanged s)
+
+                else
+                    watchDisk ref w n
+
+            Nothing ->
+                watchDisk ref w n
+
+
+watchDisk : Ref Watch -> Watch -> Int -> Task Error WatchEvent
+watchDisk ref w n =
+    if modBy 2 n == 1 && not (List.isEmpty w.files) then
+        let
+            stats <- Task.sequence (List.map Effects.statOne w.files)
+        in
+            if List.any
+                (\( f, st ) -> st.stamp /= Just f.stamp)
+                (List.map2 Tuple.pair w.files stats) then
+                Task.succeed (DiskChanged stats)
+
+            else
+                watchLoop ref (n + 1)
+
+    else
+        watchLoop ref (n + 1)
 
 
 step : Msg -> Model -> ( Model, Cmd Msg )
@@ -453,35 +570,28 @@ step msg model =
         EffectFailed _ ->
             ( model, Cmd.none )
 
-        DiskTick ->
-            applyCore E.CheckDisk model
+        Watched (Ok (SizeChanged ( rows, cols ))) ->
+            let
+                m0 =
+                    { model | watching = False, lastSize = Just ( rows, cols ) }
+            in
+                case model.editor of
 
-        Tick ->
-            ( model
-            , Cmd.perform
-                  (Boot.termSize ())
-                  (\r ->
-                      case r of
+                    Just ed ->
+                        if rows /= ed.rows || cols /= ed.cols then
+                            applyCore (E.Resized rows cols) m0
 
-                          Ok size ->
-                              SizeRead size
+                        else
+                            ( m0, Cmd.none )
 
-                          Err _ ->
-                              Ignore)
-            )
+                    Nothing ->
+                        ( m0, Cmd.none )
 
-        SizeRead ( rows, cols ) ->
-            case model.editor of
+        Watched (Ok (DiskChanged stats)) ->
+            applyCore (E.DiskStats stats) { model | watching = False }
 
-                Just ed ->
-                    if rows /= ed.rows || cols /= ed.cols then
-                        applyCore (E.Resized rows cols) model
-
-                    else
-                        ( model, Cmd.none )
-
-                Nothing ->
-                    ( model, Cmd.none )
+        Watched (Err _) ->
+            ( { model | watching = False }, Cmd.none )
 
         Spawned key (Ok (Ok ( p, command ))) ->
             let
@@ -575,8 +685,8 @@ render model =
                 "kite: loading…"
 
 
-{-| The string-view terminal loop sends no resize message, so the size is read
-again once a second (`stty size`). -}
+{-| The language servers' output. The string-view terminal loop sends no
+resize message, so `watchLoop` reads the size once a second (`stty size`). -}
 subscriptions : Model -> Sub Msg
 subscriptions model =
     let
@@ -584,20 +694,16 @@ subscriptions model =
             List.map
                 (\( key, p ) -> Process.events p (ProcEvent key))
                 (Dict.toList model.procs)
-        -- Every 2 s, a stat of each open file: a change on disk shows in the
-        -- status line.
-        disk = Sub.every 2000 DiskTick
     in
-        if model.watchSize then
-            Sub.batch (Sub.every 1000 Tick :: disk :: servers)
+        -- The size and the files on disk are watched by `watchLoop`, which
+        -- sends a message only when one changed (no timer here: a tick
+        -- repaints the whole screen).
+        Sub.batch servers
 
-        else
-            Sub.batch (disk :: servers)
 
-
-app stash guard =
+app stash watchRef guard =
     App.tui
-        { init = init stash guard
+        { init = init stash watchRef guard
         , update = update
         , view = view
         , subscriptions = subscriptions
@@ -672,7 +778,8 @@ runTerminal _ =
         lock <- Sync.newMutex ()
         closing <- Sync.newRef False
         guard = { lock = lock, closing = closing }
-        _ <- App.run (app stash guard) |> Task.toResult
+        watchRef <- Sync.newRef { size = Nothing, files = [] }
+        _ <- App.run (app stash watchRef guard) |> Task.toResult
         last <- Sync.get stash
         _ <- Io.writeStdout ("\u{001B}[0 q" ++ kittyPop) |> Task.toResult
     in

@@ -44,6 +44,8 @@ echo "== terminal smoke test (pty)"
 python3 -B -I tests/tui/smoke.py kite-out/kite
 echo "== the one rule of d / c / y typed 0.25 s apart, then :wq (pty)"
 python3 -B -I tests/tui/one_rule.py kite-out/kite
+echo "== idle: no output with no input, a resize and a change on disk still show (pty)"
+python3 -B -I tests/tui/idle.py kite-out/kite
 echo "== open-time budget: 200,000 lines (pty)"
 python3 -B -I tests/bench/open_budget.py kite-out/kite
 echo "== long-line budget: one 10 MB line (pty)"
