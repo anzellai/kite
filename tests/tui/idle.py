@@ -5,12 +5,13 @@ repaints costs over 10 KB/s on an idle editor (and wakes a remote terminal).
 The run starts Kite on a file, lets the start-up work end (the file read, the
 git and history reads), then counts the bytes written in 5 s with no input.
 Both ways the size is known are checked: KITE_SIZE fixed, and the real
-terminal size read once a second (`stty size`). Then a resize and a change of
+terminal size from the runtime (`Sub.terminalSize`). Then a resize and a change of
 the file on disk must still reach the screen.
 
 Usage: python3 -I tests/tui/idle.py <kite-binary>
 """
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -43,7 +44,7 @@ def main():
         with open(path, "w") as f:
             f.write("".join(f"line {i}\n" for i in range(200)))
         for fixed in (True, False):
-            how = "KITE_SIZE" if fixed else "stty size"
+            how = "KITE_SIZE" if fixed else "Sub.terminalSize"
             k = PtyKite(binary, ["a.txt"], d, rows=24, cols=80, fixed_size=fixed)
             check(k.wait_frames(1, contains=b"a.txt", timeout=20), f"{how}: first frame")
             # The start-up work ends within a second or two.
@@ -53,6 +54,14 @@ def main():
             # A key still repaints.
             k.key(b"j")
             check(any("line" in r for r in k.screen_text()), f"{how}: a key repaints")
+            # A key that changes few rows (the terminal painter then writes
+            # only those, each ended by ESC[K): the cursor placement at the
+            # end of the frame is never followed by an erase, which would
+            # clear the cursor's line from the cursor on.
+            k.key(b"w")
+            k.key(b"w")
+            bad = re.search(rb"\x1b\[\d+;\d+H\x1b\[\d q\x1b\[\?25h\x1b\[0m\x1b\[K", k.buf)
+            check(bad is None and any("line 1" in r for r in k.screen_text()), f"{how}: no erase after the cursor placement")
             k.close()
         # The size watch still works: a resize reaches the screen.
         k = PtyKite(binary, ["a.txt"], d, rows=20, cols=70, fixed_size=False)
@@ -60,13 +69,13 @@ def main():
         k.read_until(lambda b: False, 2.0)
         k.buf = b""
         k.resize(30, 90)
-        ok = k.read_until(lambda b: b.count(b"\x1b[?25h") >= 1 and len(PtyKite.last_frame_of(b).split(b"\r\n")) == 30, 5.0)
+        ok = k.read_until(lambda b: b.count(b"\x1b[?25h") >= 1 and len(k.last_frame_of(b).split(b"\r\n")) == 30, 5.0)
         check(ok, "a resize still redraws at the new size")
         # A change on disk still reaches the status line of a clean buffer.
         time.sleep(1.1)
         with open(path, "w") as f:
             f.write("changed on disk\n")
-        ok = k.read_until(lambda b: b"changed on disk" in PtyKite.last_frame_of(b), 8.0)
+        ok = k.read_until(lambda b: b"changed on disk" in k.last_frame_of(b), 8.0)
         check(ok, "a change on disk is still seen (the clean buffer reloads)")
         k.read_until(lambda b: False, 2.5)
         n = idle_bytes(k, 3.0)

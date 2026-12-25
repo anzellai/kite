@@ -131,8 +131,10 @@ your file (a copy there could be committed to git).
   instance's own file. Kite only ever deletes its own files, and the copies
   of instances that no longer run when you recover or discard them.
 
-So when the terminal closes (SIGHUP), the process is killed (SIGTERM) or the
-machine stops, at most the last second of typing is lost.
+When the terminal closes (SIGHUP), the process is killed (SIGTERM) or gets an
+outside SIGINT, Kite writes every unsaved buffer to the store at once before
+it exits, so nothing is lost. When the machine stops (or on SIGKILL), at most
+the last second of typing is lost.
 
 On open, Kite reads the other files for the path in the store:
 
@@ -153,11 +155,11 @@ On open, Kite reads the other files for the path in the store:
 - Other files of a Kite that no longer runs (an `open` file, a copy with the
   same text as the file) are deleted quietly.
 
-A scratch buffer (no file name) has no recovery file while you edit. A raw
-Ctrl-C in a terminal without the kitty keyboard protocol writes every unsaved
+A scratch buffer (no file name) has no recovery file while you edit. A
+SIGHUP, SIGTERM or outside SIGINT writes every unsaved
 buffer to the instance's copy in the store (a scratch buffer to
 `scratch-<id>-<n>.kite-recover` there), prints the paths and exits with
-status 1; the next Kite on the file offers the copy (see the README).
+status 129, 143 or 130; the next Kite on the file offers the copy (see the README).
 
 ## Long lines
 

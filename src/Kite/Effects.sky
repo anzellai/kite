@@ -147,6 +147,9 @@ perform effect =
         Quit _ ->
             Nothing
 
+        Suspend ->
+            Nothing
+
 
 {-| A file with its stamp and the files other instances keep for it in the
 recovery store (see `storeFiles`). A file that does not exist reads as

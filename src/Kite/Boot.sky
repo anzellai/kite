@@ -1,4 +1,4 @@
-module Kite.Boot exposing (Args, load, parseArgs, stdinIsTerminal, termSize)
+module Kite.Boot exposing (Args, load, parseArgs, parseSize, stdinIsTerminal)
 
 {-| Start-up shared by both front ends: arguments, the config file, the working
 directory and the screen size. -}
@@ -7,7 +7,6 @@ import Sky.Core.Prelude exposing (..)
 import Sky.Core.Error as Error
 import Sky.Core.File as File
 import Sky.Core.List as List
-import Sky.Core.Process as Process
 import Sky.Core.Random as Random
 import Sky.Core.String as String
 import Sky.Core.System as System
@@ -166,24 +165,6 @@ parseSize out =
             Nothing
 
 
-{-| The terminal size. `$KITE_SIZE` (`ROWSxCOLS`) wins; else `stty size` on
-the controlling terminal; else 24x80. -}
-termSize : () -> Task Error ( Int, Int )
-termSize _ =
-    case parseSize (System.getenvOr "KITE_SIZE" "") of
-
-        Just s ->
-            Task.succeed s
-
-        Nothing ->
-            Process.command "sh"
-                |> Process.withArgs [ "-c", "stty size < /dev/tty" ]
-                |> Process.runCommand
-                |> Task.map
-                       (\c -> Maybe.withDefault ( 24, 80 ) (parseSize c.stdout))
-                |> Task.onError (\_ -> Task.succeed ( 24, 80 ))
-
-
 {-| Where recovery files go: `$XDG_CACHE_HOME/kite/recover`, else
 `~/.cache/kite/recover`; "" (no recovery files) without either. -}
 recoverDir : () -> String
@@ -221,8 +202,8 @@ instance _ =
             }
 
 
-load : Bool -> List String -> Task Error E.Boot
-load askTerminal argv =
+load : List String -> Task Error E.Boot
+load argv =
     let
         args = parseArgs argv { files = [], config = "" }
         path <- configPath args.config
@@ -234,15 +215,12 @@ load askTerminal argv =
                 File.readFile path
         cwd <- System.cwd () |> Task.onError (\_ -> Task.succeed ".")
         self <- instance ()
-        size <-
-            if askTerminal then
-                termSize ()
-
-            else
-                Task.succeed
-                    (Maybe.withDefault
-                        ( 24, 80 )
-                        (parseSize (System.getenvOr "KITE_SIZE" "")))
+        -- `$KITE_SIZE` (`ROWSxCOLS`) fixes the size; else 24x80 until the
+        -- terminal front end hears the real size (`Sub.terminalSize`).
+        size =
+            Maybe.withDefault
+                ( 24, 80 )
+                (parseSize (System.getenvOr "KITE_SIZE" ""))
     in
         Task.succeed
             { config = Config.fromText text

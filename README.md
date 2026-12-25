@@ -76,20 +76,18 @@ Quitting is `:q`, `:q!`, `:qa`, `:qa!`, `:wq`, `:x`, or `:wqa` / `:xa`
 (write every buffer, then quit). `:wa` writes every buffer and `:ls` lists
 them.
 
-Kite asks the terminal for the kitty keyboard protocol, so in kitty, Ghostty,
-WezTerm, foot, iTerm2 and other terminals that have it, Ctrl-C reaches Kite
-as a key. In a terminal without the protocol the Sky runtime takes the Ctrl-C
-byte itself and ends the program before Kite sees it. Kite then writes every
-buffer with unsaved changes to its copy in the recovery store
-(`~/.cache/kite/recover/`, private to you, never beside the file), prints
-where, and exits with status 1. The next `kite` on the file offers it.
-Nothing is lost.
+Ctrl-C is a key in every terminal (no terminal protocol is needed). Ctrl-Z
+suspends Kite to the shell; `fg` brings it back, and a file changed meanwhile
+is read again at once.
 
-The Sky runtime also ends the program at once on SIGHUP (the terminal tab
-closes) and SIGTERM, with no chance to run code. For those, Kite keeps a
-recovery file of every unsaved buffer while you edit (1 second after the last
-change) in `~/.cache/kite/recover/`; the next `kite` on the file offers
-`:recover` ([docs/files.md](docs/files.md#recovery-files)).
+When the terminal tab closes (SIGHUP), on a `kill` (SIGTERM) or a SIGINT from
+outside the terminal (`kill -INT`), Kite first writes every buffer with
+unsaved changes to its copy in the recovery store (`~/.cache/kite/recover/`,
+private to you, never beside the file), prints where (when the terminal is
+still there), and exits with status 129, 143 or 130. Kite also keeps that
+copy while you edit (1 second after the last change). The next `kite` on the
+file offers `:recover` ([docs/files.md](docs/files.md#recovery-files)).
+Nothing is lost.
 
 ## Config
 
@@ -303,13 +301,14 @@ That deletes the first line of `notes.txt` and writes the file.
    `tests/tui/idle.py`: no output at all in 5 s with no input (with
    `KITE_SIZE` and with the size read from the terminal), and a resize and a
    change on disk still reach the screen. `tests/tui/smoke.py`: the real terminal UI in a pty (start, type, save,
-   cursor shapes, resize, Ctrl-C as a kitty-protocol key and as the raw
-   byte with the recovery file, SIGHUP and SIGTERM then `:recover`, no
+   cursor shapes, resize, Ctrl-C as the plain byte and as a kitty-protocol
+   key (never a quit), Ctrl-Z then `fg` from bash, an outside SIGINT with the
+   recovery file, SIGHUP and SIGTERM (also at once after an edit) then `:recover`, no
    terminal, a gopls diagnostic and `gd`, quit). Every pty helper has a hard
    timeout and the run has a watchdog, and a test proves that a child that
    ignores signals and floods the pty cannot hang it.
    It also sends SGR mouse reports (wheel, click), a paste with no
-   bracketed-paste marks (its indent must not double), Ctrl-Z, and Esc
+   bracketed-paste marks (its indent must not double), and Esc
    `:w` Enter in one write.
 8. `tests/bench/open_budget.py` and `tests/bench/long_line_budget.py`: the
    time to open 200,000 lines, and keys, `:w` and memory on one 10 MB line.
@@ -355,9 +354,6 @@ That deletes the first line of `notes.txt` and writes the file.
 
 - One selection (no multiple cursors), one window (no `:vs` / `:sp` splits;
   the command says so).
-- No Ctrl-Z suspend: the Sky terminal runtime owns raw mode and the
-  alternate screen and has no way to give them back and take them again, so
-  `C-z` shows a message.
 - Clusters are simplified: a base character with its combining marks
   (U+0300-036F, U+1AB0-1AFF, U+1DC0-1DFF, U+20D0-20FF, U+FE20-FE2F), variation
   selectors, skin tone modifiers and ZWJ emoji sequences are one cell; other
@@ -367,11 +363,13 @@ That deletes the first line of `notes.txt` and writes the file.
 - No fsync: the Sky runtime has none, so a write is atomic (rename) but not
   forced to disk ([docs/files.md](docs/files.md#writes)).
 - A scratch buffer (no file name) has no recovery file while you edit (a
-  raw Ctrl-C still saves it to the store).
-- The terminal loop waits 50 ms after Esc before it acts on it (the Sky
-  runtime tells Esc from Alt sequences that way).
-- The size is read with `stty size` once a second, so a resize can take up to
-  a second to redraw at the new size.
+  SIGHUP, SIGTERM or outside SIGINT still saves it to the store).
+- The terminal loop waits 10 ms after Esc before it acts on it (the Sky
+  runtime tells Esc from Alt sequences that way; `App.withEscapeTimeout`).
+- A frame that changed is written whole: the Sky terminal painter writes only
+  the changed rows, but ends each with an erase that would clear the cursor's
+  line after the cursor placement, so Kite asks for a full repaint then. An
+  unchanged frame writes nothing.
 - LSP: whole documents are sent on a change (no incremental sync; a large
   document at most every 250 ms while you type); no inlay hints or workspace
   symbol search yet; snippet completions are inserted as plain text.

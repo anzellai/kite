@@ -403,6 +403,7 @@ type Effect
 }
     | ListDir String
     | Quit Int
+    | Suspend
     | FindRoot { docId : Int, language : String, dir : String, markers : List String }
     | LspStart { key : String, candidates : List Servers.Candidate, root : String }
     | LspSend { key : String, body : String }
@@ -5576,10 +5577,9 @@ runAction action m =
                     plain { m | await = AwaitRegister }
 
                 "suspend" ->
-                    plain
-                        (fail
-                            "Ctrl-Z: suspend is not supported yet (the Sky terminal runtime cannot give the terminal back and take it again); :w then :q"
-                            m)
+                    -- The terminal front end stops the process (`fg` resumes
+                    -- it); `kite mcp` has no terminal and ignores it.
+                    ( m, [ Suspend ] )
 
                 "select_line" ->
                     plain (selectLine True m)

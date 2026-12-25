@@ -21,10 +21,12 @@ def check(cond, what):
         failures.append(what)
 
 
-def signal_recovery(binary, d, sig):
-    """An edit, a second of idle, then the signal (a closed terminal tab, a
-    kill): a new kite offers the text from the recovery file."""
-    name = f"sig{int(sig)}.txt"
+def signal_recovery(binary, d, sig, idle=1.6):
+    """An edit, a second of idle (or none), then the signal (a closed terminal
+    tab, a kill, an outside SIGINT): Kite saves the unsaved text before it
+    exits (`Sub.onQuitSignal`), so a new kite offers it from the recovery
+    file even when the signal comes at once after the edit."""
+    name = f"sig{int(sig)}-{int(idle * 10)}.txt"
     with open(os.path.join(d, name), "w") as f:
         f.write("first\n")
     k = PtyKite(binary, [name], d, rows=20, cols=70)
@@ -33,10 +35,11 @@ def signal_recovery(binary, d, sig):
     k.typed(b" more")
     k.key(b"\x1b", contains=b" NOR ")
     # Keep reading the pty while waiting, as a terminal does.
-    k.read_until(lambda b: False, 1.6)
+    k.read_until(lambda b: False, idle)
     k.signal(sig)
     code = k.wait_exit(10.0)
-    check(code is not None and code != 0, f"{signal.Signals(sig).name} ends kite (exit {code})")
+    want = {signal.SIGHUP: 129, signal.SIGTERM: 143, signal.SIGINT: 130}[sig]
+    check(code == want, f"{signal.Signals(sig).name} after {idle} s ends kite (exit {code}, want {want})")
     check(open(os.path.join(d, name)).read() == "first\n", "the file itself is untouched")
     k2 = PtyKite(binary, [name], d, rows=20, cols=70)
     check(k2.wait_frames(1, contains=b":recover", timeout=20), f"after {signal.Signals(sig).name} a new kite offers :recover")
@@ -93,8 +96,8 @@ def mouse_paste_and_modes(binary, d):
         f.write("".join(f"row {i:03d}\n" for i in range(1, 101)))
     k = PtyKite(binary, [name], d, rows=20, cols=70)
     check(k.wait_frames(1, contains=b"(100 lines)", timeout=20), "starts on mouse.txt")
-    check(b"\x1b[?1000h" in k.buf and b"\x1b[?1006h" in k.buf and b"\x1b[?2004h" in k.buf,
-          "asks for SGR mouse reports and bracketed paste")
+    check(b"\x1b[?1006h" in k.buf and b"\x1b[?2004h" in k.buf,
+          "the runtime asks for SGR mouse reports and bracketed paste (App.withMouse, App.withPaste)")
     k.key(b"\x1b[<65;10;5M", contains=b"row 004")
     top = [line for line in k.screen_text() if "row " in line][0]
     check("row 004" in top, f"the wheel scrolls three lines ({top.strip()!r})")
@@ -120,13 +123,50 @@ def mouse_paste_and_modes(binary, d):
     check(text[:4] == ["    if x:", "        y = 1", "        z = 2", "if a:"] or text[:5] == ["    if x:", "        y = 1", "        z = 2", "", "row 001"],
           f"a raw paste keeps its own indent, not doubled ({text[:5]!r})")
     check(any(l == "    b" for l in text[:8]), f"a bracketed paste is typed as it is ({text[:8]!r})")
-    k.key(b"\x1a")
-    check(any("not supported yet" in line for line in k.screen_text()), "Ctrl-Z says suspend is not supported yet")
     for ch in b":q!":
         k.key(bytes([ch]))
     os.write(k.fd, b"\r")
     k.wait_exit(5.0)
     check(b"\x1b[?1000l" in k.buf and b"\x1b[?2004l" in k.buf, "the mouse and paste modes are off at exit")
+
+
+def ctrl_z_suspends(binary, d):
+    """Ctrl-Z in Kite started from an interactive shell: the shell gets the
+    terminal back and prints its prompt; `fg` brings Kite back with the whole
+    frame, and a change made to the file meanwhile is seen at once (the
+    clean buffer reloads)."""
+    name = "susp.txt"
+    path = os.path.join(d, name)
+    with open(path, "w") as f:
+        f.write("before stop\n")
+    sh = PtyKite("/bin/bash", ["--norc", "--noprofile", "-i"], d, rows=20, cols=70,
+                 env={"PS1": "SH$ ", "KITE_BIN": binary}, fixed_size=False)
+    try:
+        check(sh.read_until(lambda b: b"SH$ " in b, 10.0), "bash starts with job control")
+        sh.buf = b""
+        os.write(sh.fd, f'"$KITE_BIN" {name}\r'.encode())
+        check(sh.wait_frames(1, contains=b"efore stop", timeout=20), "kite starts from the shell")
+        sh.drain(0.3)
+        sh.buf = b""
+        os.write(sh.fd, b"\x1a")
+        ok = sh.read_until(lambda b: b"SH$ " in b, 10.0)
+        check(ok and b"\x1b[?1049l" in sh.buf, "Ctrl-Z gives the terminal back: the main screen and the shell prompt")
+        with open(path, "w") as f:
+            f.write("changed while stopped\n")
+        sh.buf = b""
+        os.write(sh.fd, b"fg\r")
+        ok = sh.read_until(lambda b: b"hanged while stopped" in sh.last_frame_of(b), 10.0)
+        check(ok, "fg brings kite back, and the change on disk shows at once")
+        sh.drain(0.3)
+        sh.buf = b""
+        for ch in b":q":
+            sh.key(bytes([ch]))
+        os.write(sh.fd, b"\r")
+        check(sh.read_until(lambda b: b"SH$ " in b, 10.0), ":q after fg quits back to the shell")
+        os.write(sh.fd, b"exit\r")
+        sh.wait_exit(5.0)
+    finally:
+        sh.kill(5.0)
 
 
 def esc_colon_in_one_read(binary, d):
@@ -156,6 +196,7 @@ def main():
     try:
         stuck_child_cannot_hang()
         mouse_paste_and_modes(binary, d)
+        ctrl_z_suspends(binary, d)
         esc_colon_in_one_read(binary, d)
         with open(os.path.join(d, "a.txt"), "w") as f:
             f.write("first line\nsecond line\n")
@@ -189,58 +230,62 @@ def main():
         check(b"\x1b[0 q" in k.buf, "the cursor shape is reset on exit")
         os.close(k.fd)
 
-        # Resize: no KITE_SIZE, so kite reads `stty size` once a second.
+        # Resize: no KITE_SIZE, so kite gets the size from Sub.terminalSize.
         k = PtyKite(binary, ["a.txt"], d, rows=20, cols=70, fixed_size=False)
         check(k.wait_frames(1, contains=b" NOR ", timeout=20), "starts without KITE_SIZE")
         rows0 = len(k.screen_text())
         k.buf = b""
         k.resize(30, 90)
-        ok = k.read_until(lambda b: b.count(b"\x1b[?25h") >= 1 and len(PtyKite.last_frame_of(b).split(b"\r\n")) == 30, 5.0)
+        ok = k.read_until(lambda b: b.count(b"\x1b[?25h") >= 1 and len(k.last_frame_of(b).split(b"\r\n")) == 30, 5.0)
         check(rows0 == 20 and ok, f"redraws at the new size after a resize ({rows0} -> 30 rows)")
         k.close()
 
-        # Ctrl-C. A terminal with the kitty keyboard protocol sends it as
-        # ESC [ 99 ; 5 u: Insert mode leaves Insert, Normal mode toggles the
-        # line comment. Kite asks for the protocol at start-up.
+        # Ctrl-C is a key in every terminal (App.withCtrlCAsKey): the plain
+        # 0x03 byte leaves Insert mode, and in Normal mode toggles the line
+        # comment. It never ends Kite. A key in the kitty keyboard protocol
+        # (a terminal set to send it) reads the same.
         with open(os.path.join(d, "c.py"), "w") as f:
             f.write("x = 1\ny = 2\n")
         k = PtyKite(binary, ["c.py"], d, rows=20, cols=70)
         check(k.wait_frames(1, contains=b"c.py (2 lines)", timeout=20), "starts on c.py")
-        check(b"\x1b[>1u" in k.buf, "asks the terminal for the kitty keyboard protocol (ESC[>1u)")
         k.key(b"i", contains=b" INS ")
-        k.key(b"\x1b[99;5u", contains=b" NOR ")
-        check(True, "kitty Ctrl-C leaves Insert mode")
+        k.key(b"\x03", contains=b" NOR ")
+        check(True, "plain Ctrl-C leaves Insert mode")
+        k.key(b"\x03")
+        check(any(line.startswith("  1 # x = 1") for line in k.screen_text()), "plain Ctrl-C in Normal mode comments the line (#)")
+        k.key(b"\x03")
+        check(any(line.startswith("  1 x = 1") for line in k.screen_text()), "a second Ctrl-C takes the comment off")
         k.key(b"\x1b[99;5u")
-        check(any(line.startswith("  1 # x = 1") for line in k.screen_text()), "kitty Ctrl-C in Normal mode comments the line (#)")
+        check(any(line.startswith("  1 # x = 1") for line in k.screen_text()), "a kitty-protocol Ctrl-C reads the same")
         k.key(b"\x1b[27u", contains=b" NOR ")
-        check(True, "kitty Esc is Esc")
-        # A plain 0x03 byte: the Sky runtime takes it and ends the program
-        # (Kite cannot see it). The unsaved change goes to a recovery file.
-        os.write(k.fd, b"\x03")
+        check(k.wait_exit(0.5) is None, "Ctrl-C never ends Kite")
+        # SIGINT from outside (kill -INT): the unsaved change goes to a
+        # recovery file in the store, then Kite exits 130.
+        k.signal(signal.SIGINT)
         code = k.wait_exit(10.0)
         store = os.path.join(d, ".cache", "kite", "recover")
         recs = [os.path.join(store, n) for n in (os.listdir(store) if os.path.isdir(store) else [])]
         rec = [r for r in recs if open(r, "rb").read().endswith(b"\n--\n# x = 1\ny = 2\n")]
-        check(code == 1, f"raw Ctrl-C with unsaved changes exits 1 (got {code})")
+        check(code == 130, f"an outside SIGINT with unsaved changes exits 130 (got {code})")
         check(len(rec) == 1 and f"\npid={k.pid}\n".encode() in open(rec[0], "rb").read(), f"the unsaved buffer is in this instance's file in the store ({recs})")
         check(rec and oct(os.stat(rec[0]).st_mode & 0o777) == "0o600" and oct(os.stat(store).st_mode & 0o777) == "0o700", "private: 0600 in a 0700 directory")
         check(not [n for n in os.listdir(d) if n.endswith(".kite-recover")], "nothing beside the file (it could be committed)")
         check(open(os.path.join(d, "c.py")).read() == "x = 1\ny = 2\n", "the file itself is untouched")
         check(bool(rec) and rec[0].encode() in k.buf, "the exit names the recovery file")
-        check(b"\x1b[<u" in k.buf, "the kitty protocol is popped on exit")
         os.close(k.fd)
 
-        # Raw Ctrl-C with nothing unsaved: a quiet exit 0, no recovery file.
+        # An outside SIGINT with nothing unsaved: exit 130, no recovery file.
         k = PtyKite(binary, ["a.txt"], d, rows=20, cols=70)
         check(k.wait_frames(1, contains=b"a.txt", timeout=20), "starts on a.txt again")
-        os.write(k.fd, b"\x03")
+        k.read_until(lambda b: False, 0.5)
+        k.signal(signal.SIGINT)
         code = k.wait_exit(10.0)
         left = [n for n in os.listdir(store) if f"\npid={k.pid}\n".encode() in open(os.path.join(store, n), "rb").read()]
-        check(code == 0 and not os.path.exists(os.path.join(d, "a.txt.kite-recover")) and not left, f"raw Ctrl-C with nothing unsaved exits 0 and leaves nothing (got {code}, {left})")
+        check(code == 130 and not os.path.exists(os.path.join(d, "a.txt.kite-recover")) and not left, f"SIGINT with nothing unsaved exits 130 and leaves nothing (got {code}, {left})")
         os.close(k.fd)
         # The copy of c.py is offered by the next kite, which loads it.
         k = PtyKite(binary, ["c.py"], d, rows=20, cols=70)
-        check(k.wait_frames(1, contains=b":recover", timeout=20), "the next kite on c.py offers the Ctrl-C copy")
+        check(k.wait_frames(1, contains=b":recover", timeout=20), "the next kite on c.py offers the SIGINT copy")
         k.typed(b":recover\r")
         check(any("# x = 1" in line for line in k.screen_text()), ":recover loads it")
         k.close()
@@ -248,6 +293,9 @@ def main():
         first_file_is_current(binary, d)
         signal_recovery(binary, d, signal.SIGHUP)
         signal_recovery(binary, d, signal.SIGTERM)
+        # At once after the edit: before the 1 s recovery timer fires.
+        signal_recovery(binary, d, signal.SIGHUP, idle=0.1)
+        signal_recovery(binary, d, signal.SIGTERM, idle=0.1)
 
         # Outside a terminal.
         import subprocess
@@ -271,17 +319,17 @@ def main():
             k.typed(b"o")
             k.typed(b"unused := 3")
             k.key(b"\x1b", contains=b" NOR ")
-            check(k.read_until(lambda b: b"E1" in PtyKite.last_frame_of(b), 30.0), "a diagnostic arrives: E1 in the status line")
+            check(k.read_until(lambda b: b"E1" in k.last_frame_of(b), 30.0), "a diagnostic arrives: E1 in the status line")
             check(any("\u25cf" in line and "unused := 3" in line for line in k.screen_text()), "the gutter sign is on the line")
             k.typed(b"o")
             k.typed(b"fmt.Pri")
-            check(k.read_until(lambda b: b"Println" in PtyKite.last_frame_of(b), 30.0), "completion opens after a pause while typing")
+            check(k.read_until(lambda b: b"Println" in k.last_frame_of(b), 30.0), "completion opens after a pause while typing")
             k.typed(b"\t")
             check(any("fmt.Println" in line for line in k.screen_text()), "Tab accepts the completion")
             k.key(b"\x1b", contains=b" NOR ")
             k.typed(b"xd")
             k.typed(b":13\rfD;gd")
-            check(k.read_until(lambda b: b"util.go" in PtyKite.last_frame_of(b), 30.0), "gd opens util.go")
+            check(k.read_until(lambda b: b"util.go" in k.last_frame_of(b), 30.0), "gd opens util.go")
             k.typed(b":q!")
             os.write(k.fd, b"\r")
             code = k.wait_exit(10.0)

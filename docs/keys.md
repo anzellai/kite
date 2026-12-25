@@ -487,14 +487,15 @@ kite.toml changes the token for a language name or a bare extension
 Ctrl-C never quits. In the command line, a search, a picker or after `f`
 `t` `r` `m`, it cancels like Esc. Quit with `:q` (refuses unsaved changes), `:q!`, `:qa`,
 `:qa!`, `:wq` or `:x` (in `kite mcp` these do not end the session: the
-message points at the `close` tool). Kite asks the terminal for the kitty keyboard protocol,
-so Ctrl-C is a key in terminals that have it (kitty, Ghostty, WezTerm, foot,
-iTerm2, recent Alacritty). In a terminal without it the Sky runtime ends the
-program on the Ctrl-C byte before Kite sees the key; Kite then saves every
-unsaved buffer to its copy in the recovery store (`~/.cache/kite/recover/`),
-prints the paths and exits with status 1.
+message points at the `close` tool). Ctrl-C is a key in every terminal; a
+key in the kitty keyboard protocol (a terminal set to send it) reads the same.
 
-Kite also keeps a recovery file of every unsaved buffer while you edit (1
-second after the last change), so closing the terminal tab (SIGHUP) or a
-`kill` (SIGTERM) loses at most that last second. The next `kite` on the file
-offers `:recover`. See [files.md](files.md#recovery-files).
+`C-z` suspends Kite to the shell (`fg` brings it back; a file changed
+meanwhile is read again). In `kite mcp` it only says there is no terminal.
+
+When the terminal tab closes (SIGHUP), on a `kill` (SIGTERM) or a SIGINT from
+outside, Kite saves every unsaved buffer to its copy in the recovery store
+(`~/.cache/kite/recover/`), prints the paths and exits (129, 143, 130). It
+also keeps that copy while you edit (1 second after the last change). The
+next `kite` on the file offers `:recover`. See
+[files.md](files.md#recovery-files).

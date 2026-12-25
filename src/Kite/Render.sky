@@ -1,4 +1,4 @@
-module Kite.Render exposing (Frame, Span, Style(..), ansi, frame, plainRows, styledSpans)
+module Kite.Render exposing (Frame, Span, Style(..), ansi, ansiWith, frame, plainRows, styledSpans)
 
 {-| Rendering: a pure function of the model (which holds the screen size).
 
@@ -1657,6 +1657,19 @@ styleCode c st =
 (Insert). The last bytes of every frame are `ESC[?25h`. -}
 ansi : Theme -> Frame -> String
 ansi theme f =
+    ansiWith False theme f
+
+
+{-| `ansi`, and with `repaint` a tab after the last row. The Sky terminal
+painter writes only the rows that changed, and ends each row it writes with
+`ESC[K`; a row that ends with the cursor placement then erases the cursor's
+line from the cursor to its end. The tab makes the last row (always as wide as
+the terminal) count as too wide, so the painter repaints the whole frame; a
+terminal keeps a tab at the right margin, so it shows nothing. The front end
+asks for it when the frame changed; an unchanged frame is then not written at
+all. -}
+ansiWith : Bool -> Theme -> Frame -> String
+ansiWith repaint theme f =
     let
         codes = codesFor theme
         row spans =
@@ -1670,7 +1683,13 @@ ansi theme f =
             else
                 "\u{001B}[1 q"
     in
-        String.join "\n" (List.map row f.rows) ++ "\u{001B}["
+        String.join "\n" (List.map row f.rows)
+            ++ (if repaint then
+                   "\t"
+
+               else
+                   "")
+            ++ "\u{001B}["
             ++ String.fromInt (f.cursorRow + 1)
             ++ ";"
             ++ String.fromInt (f.cursorCol + 1)

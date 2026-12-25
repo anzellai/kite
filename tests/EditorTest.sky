@@ -329,6 +329,16 @@ countTests =
 commentTests : List Test
 commentTests =
     [ Test.test
+          "C-z asks the front end to suspend, and changes nothing"
+          (\_ ->
+              let
+                  m0 = start sample
+                  ( m1, effs ) = press "<C-z>" m0
+              in
+                  Test.equal
+                      ( [ True ], lines m0, m0.mode )
+                      ( List.map (\e -> e == Suspend) effs, lines m1, m1.mode ))
+    , Test.test
           "C-c cancels the command line"
           (\_ ->
               Test.equal

@@ -333,9 +333,9 @@ fromEvent ev =
             Nothing
 
 
-{-| A key in the kitty keyboard protocol (`ESC [ code ; mods u`), which Kite
-asks the terminal for: Ctrl-C arrives as `ESC [ 99 ; 5 u` instead of the byte
-the runtime takes as "quit". -}
+{-| A key in the kitty keyboard protocol (`ESC [ code ; mods u`), from a
+terminal set to send it: Ctrl-C arrives as `ESC [ 99 ; 5 u`. Kite does not ask
+for the protocol (the runtime hands it the plain Ctrl-C byte as a key). -}
 fromKitty : String -> Maybe String
 fromKitty raw =
     if String.startsWith "\u{001B}[" raw && String.endsWith "u" raw then

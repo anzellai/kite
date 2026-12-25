@@ -336,7 +336,8 @@ def noh_set_edit_bang_cq_and_splits():
         s = k.keys(":sp<ret>")
         assert "not supported yet" in s["message"], s["message"]
         s = k.keys("<C-z>")
-        assert "not supported yet" in s["message"], s["message"]
+        assert "no terminal to suspend" in s["message"], s["message"]
+        eq(s["quit"], False, "C-z in kite mcp does not end the session")
         s = k.keys("x:cq<ret>")
         eq(s["quit"], True, ":cq quits")
         eq(get(c, "p.txt"), "abc\nabd\n", ":cq writes nothing")

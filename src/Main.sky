@@ -47,6 +47,12 @@ type Msg
     | Spawned String (Result Error (Result String ( Process, String )))
     | ProcEvent String Process.Event
     | Wrote String
+    | SizeIs { cols : Int, rows : Int }
+    | Pasted String
+    | MouseIn App.MouseEvent
+    | QuitSignal String
+    | Resumed
+    | ResumeStats (Result Error (List { docId : Int, path : String, stamp : Maybe E.Stamp }))
     | Ignore
 
 {-| Language servers: the process of each server key, the bytes of a message
@@ -55,11 +61,12 @@ go one at a time, in order. -}
 type alias Model =
     { editor : Maybe E.Model
     , screen : String
+    , frameText : String
     , stash : Ref (Maybe E.Model)
     , guard : Guard
     , stamp : List ( Int, Int, Int )
     , bootError : String
-    , watchSize : Bool
+    , fixedSize : Bool
     , watchRef : Ref Watch
     , watched : Maybe Watch
     , watching : Bool
@@ -70,19 +77,15 @@ type alias Model =
     , writing : Set String
     }
 
-{-| What the watcher compares with: the terminal size last seen (Nothing when
-`KITE_SIZE` fixes it) and the stamp of each open file. The watcher is one task
-that polls once a second and returns only when something differs, so an idle
-Kite gets no message and writes nothing to the terminal (the runtime repaints
-after every message, even one that changes nothing). -}
+{-| What the watcher compares with: the stamp of each open file. The watcher
+is one task that stats the files every 2 seconds and returns only when one
+differs, so an idle Kite gets no message. The terminal size comes from
+`Sub.terminalSize`. -}
 type alias Watch =
-    { size : Maybe ( Int, Int )
-    , files : List { docId : Int, path : String, stamp : E.Stamp }
-    }
+    { files : List { docId : Int, path : String, stamp : E.Stamp } }
 
 type WatchEvent
-    = SizeChanged ( Int, Int )
-    | DiskChanged (List { docId : Int, path : String, stamp : Maybe E.Stamp })
+    = DiskChanged (List { docId : Int, path : String, stamp : Maybe E.Stamp })
 
 {-| The recovery store's lock. Every write and delete of this instance's
 store files holds it, and the exit sets `closing` under it before it deletes
@@ -98,11 +101,12 @@ init : Ref (Maybe E.Model) -> Ref Watch -> Guard -> () -> ( Model, Cmd Msg )
 init stash watchRef guard _ =
     ( { editor = Nothing
       , screen = "kite: loading…"
+      , frameText = ""
       , stash = stash
       , guard = guard
       , stamp = []
       , bootError = ""
-      , watchSize = System.getenvOr "KITE_SIZE" "" == ""
+      , fixedSize = Boot.parseSize (System.getenvOr "KITE_SIZE" "") /= Nothing
       , watchRef = watchRef
       , watched = Nothing
       , watching = False
@@ -112,47 +116,8 @@ init stash watchRef guard _ =
       , outq = Dict.empty
       , writing = Set.empty
       }
-    , Cmd.batch
-          [ -- The kitty keyboard protocol (level 1, pushed): a terminal that
-            -- has it sends Ctrl-C as a key (`ESC [ 99 ; 5 u`), which the Sky
-            -- runtime does not intercept. Other terminals ignore it.
-            Cmd.perform (Io.writeStdout kittyPush) (\_ -> Ignore)
-          , Cmd.perform (System.args () |> Task.andThen (Boot.load True)) Booted
-          ]
+    , Cmd.perform (System.args () |> Task.andThen Boot.load) Booted
     )
-
-
-{-| What Kite asks of the terminal at start: the kitty keyboard protocol
-(level 1, pushed), SGR mouse reports (wheel and clicks), and bracketed paste
-(a paste arrives as one event, so its indent is not added to). `kittyPop`
-turns them off again at every exit. -}
-kittyPush : String
-kittyPush =
-    "\u{001B}[>1u\u{001B}[?1000h\u{001B}[?1006h\u{001B}[?2004h"
-
-
-kittyPop : String
-kittyPop =
-    "\u{001B}[?2004l\u{001B}[?1006l\u{001B}[?1000l\u{001B}[<u"
-
-
-{-| An SGR mouse report as the runtime gives it, `button;col;row:M` (a press;
-`m` is a release, which Kite does not use). -}
-mouseEvent : String -> Maybe { button : Int, row : Int, col : Int }
-mouseEvent value =
-    case String.split ";" (String.replace ":" ";" value) of
-
-        [ b, c, r, "M" ] ->
-            case ( String.toInt b, String.toInt c, String.toInt r ) of
-
-                ( Just button, Just col, Just row ) ->
-                    Just { button = button, row = row, col = col }
-
-                _ ->
-                    Nothing
-
-        _ ->
-            Nothing
 
 
 coreResult : Result Error E.Msg -> Msg
@@ -210,11 +175,6 @@ perform effects model =
                                                          |> Task.toResult
                                                    ])
                                                dropOnQuit)
-                                           |> Task.andThen
-                                                  (\_ ->
-                                                      Io.writeStdout
-                                                          ("\u{001B}[0 q"
-                                                              ++ kittyPop))
                                            |> Task.andThen
                                                   (\_ -> System.exit code))
                                        (\_ -> Ignore)
@@ -289,6 +249,9 @@ perform effects model =
 
                             Nothing ->
                                 ( m, cmds )
+
+                    E.Suspend ->
+                        ( m, cmds ++ [ App.suspend ] )
 
                     E.Later r ->
                         ( m
@@ -404,7 +367,7 @@ update msg model =
             let
                 ( m1, cmd0 ) = step msg model
                 ( m, cmd ) = rewatch m1 cmd0
-                m2 = { m | screen = render m }
+                m2 = render m
                 stamp =
                     case m2.editor of
 
@@ -439,15 +402,7 @@ rewatch m cmd =
 
         Just ed ->
             let
-                w =
-                    { size =
-                        if m.watchSize then
-                            Just (Maybe.withDefault ( 0, 0 ) m.lastSize)
-
-                        else
-                            Nothing
-                    , files = E.watchedFiles ed
-                    }
+                w = { files = E.watchedFiles ed }
             in
                 if not m.watching then
                     ( { m | watching = True, watched = Just w }
@@ -476,53 +431,29 @@ rewatch m cmd =
             ( m, cmd )
 
 
-{-| Once a second: read the terminal size (when it is not fixed) and, every
-second time, stat the open files. Return only when one differs from the
-baseline in `ref`. A stat reads the bytes again only when the time or size
-moved. Recursion through a bind line is stack-safe. -}
+{-| Every 2 seconds: stat the open files, and return only when one differs
+from the baseline in `ref`. A stat reads the bytes again only when the time or
+size moved. Recursion through a bind line is stack-safe. -}
 watchLoop : Ref Watch -> Int -> Task Error WatchEvent
 watchLoop ref n =
     let
-        _ <- Time.sleep 1000
+        _ <- Time.sleep 2000
         w <- Sync.get ref
-        size <-
-            case w.size of
-
-                Just _ ->
-                    Boot.termSize () |> Task.map Just
-
-                Nothing ->
-                    Task.succeed Nothing
     in
-        case size of
+        if List.isEmpty w.files then
+            watchLoop ref (n + 1)
 
-            Just s ->
-                if Just s /= w.size then
-                    Task.succeed (SizeChanged s)
+        else
+            let
+                stats <- Task.sequence (List.map Effects.statOne w.files)
+            in
+                if List.any
+                    (\( f, st ) -> st.stamp /= Just f.stamp)
+                    (List.map2 Tuple.pair w.files stats) then
+                    Task.succeed (DiskChanged stats)
 
                 else
-                    watchDisk ref w n
-
-            Nothing ->
-                watchDisk ref w n
-
-
-watchDisk : Ref Watch -> Watch -> Int -> Task Error WatchEvent
-watchDisk ref w n =
-    if modBy 2 n == 1 && not (List.isEmpty w.files) then
-        let
-            stats <- Task.sequence (List.map Effects.statOne w.files)
-        in
-            if List.any
-                (\( f, st ) -> st.stamp /= Just f.stamp)
-                (List.map2 Tuple.pair w.files stats) then
-                Task.succeed (DiskChanged stats)
-
-            else
-                watchLoop ref (n + 1)
-
-    else
-        watchLoop ref (n + 1)
+                    watchLoop ref (n + 1)
 
 
 step : Msg -> Model -> ( Model, Cmd Msg )
@@ -537,23 +468,31 @@ step msg model =
                 ed = { ed0 | burstDetect = True }
                 ( m2, cmds ) = perform effects { model | editor = Just ed }
             in
-                ( m2, Cmd.batch cmds )
+                -- The size may have arrived before the editor was ready.
+                case ( model.lastSize, model.fixedSize ) of
+
+                    ( Just ( rows, cols ), False ) ->
+                        let
+                            ( m3, c3 ) =
+                                applyCoreList (E.Resized rows cols) m2
+                        in
+                            ( m3, Cmd.batch (cmds ++ c3) )
+
+                    _ ->
+                        ( m2, Cmd.batch cmds )
 
         Booted (Err e) ->
             ( { model | bootError = Error.toString e }, Cmd.none )
 
         Key ev ->
-            if ev.kind == "paste" then
-                applyCore (E.Pasted ev.value) model
+            -- Ctrl-C is a key (`App.withCtrlCAsKey`), so a start that failed
+            -- needs its own way out.
+            if model.editor == Nothing && model.bootError /= "" then
+                if (ev.kind == "ctrl" && ev.value == "c") || ev.value == "q" then
+                    ( model, Cmd.perform (System.exit 1) (\_ -> Ignore) )
 
-            else if ev.kind == "mouse" then
-                case mouseEvent ev.value of
-
-                    Just me ->
-                        applyCore (E.Mouse me) model
-
-                    Nothing ->
-                        ( model, Cmd.none )
+                else
+                    ( model, Cmd.none )
 
             else
                 case Keymap.fromEvent ev of
@@ -564,28 +503,75 @@ step msg model =
                     Nothing ->
                         ( model, Cmd.none )
 
+        Pasted text ->
+            applyCore (E.Pasted text) model
+
+        MouseIn ev ->
+            case mouseButton ev of
+
+                Just button ->
+                    -- The editor counts cells from 1, as SGR reports do.
+                    applyCore
+                        (E.Mouse
+                            { button = button
+                            , row = ev.row + 1
+                            , col = ev.col + 1
+                            })
+                        model
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        SizeIs size ->
+            if model.fixedSize then
+                ( model, Cmd.none )
+
+            else
+                let
+                    m0 =
+                        { model | lastSize = Just ( size.rows, size.cols ) }
+                in
+                    case model.editor of
+
+                        Just ed ->
+                            if size.rows /= ed.rows || size.cols /= ed.cols then
+                                applyCore (E.Resized size.rows size.cols) m0
+
+                            else
+                                ( m0, Cmd.none )
+
+                        Nothing ->
+                            ( m0, Cmd.none )
+
+        QuitSignal signal ->
+            ( model, Cmd.perform (quitOnSignal signal model) (\_ -> Ignore) )
+
+        Resumed ->
+            -- Another program may have changed a file while Kite was stopped.
+            case model.editor of
+
+                Just ed ->
+                    ( model
+                    , Cmd.perform
+                          (Task.sequence
+                              (List.map Effects.statOne (E.watchedFiles ed)))
+                          ResumeStats
+                    )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        ResumeStats (Ok stats) ->
+            applyCore (E.DiskStats stats) model
+
+        ResumeStats (Err _) ->
+            ( model, Cmd.none )
+
         Core m ->
             applyCore m model
 
         EffectFailed _ ->
             ( model, Cmd.none )
-
-        Watched (Ok (SizeChanged ( rows, cols ))) ->
-            let
-                m0 =
-                    { model | watching = False, lastSize = Just ( rows, cols ) }
-            in
-                case model.editor of
-
-                    Just ed ->
-                        if rows /= ed.rows || cols /= ed.cols then
-                            applyCore (E.Resized rows cols) m0
-
-                        else
-                            ( m0, Cmd.none )
-
-                    Nothing ->
-                        ( m0, Cmd.none )
 
         Watched (Ok (DiskChanged stats)) ->
             applyCore (E.DiskStats stats) { model | watching = False }
@@ -670,23 +656,43 @@ view model =
     model.screen
 
 
-render : Model -> String
+{-| Keep the screen for the view. A frame that changed is sent as a full
+repaint (`Render.ansiWith`), so the cursor placement at its end is safe; an
+unchanged frame is sent as it is, and the terminal painter then writes
+nothing. -}
+render : Model -> Model
 render model =
     case model.editor of
 
         Just ed ->
-            Render.ansi ed.config.theme (Render.frame ed)
+            let
+                f = Render.frame ed
+                text = Render.ansi ed.config.theme f
+            in
+                if text == model.frameText then
+                    { model | screen = text }
+
+                else
+                    { model
+                        | screen = Render.ansiWith True ed.config.theme f
+                        , frameText = text
+                    }
 
         Nothing ->
             if model.bootError /= "" then
-                "kite: " ++ model.bootError ++ "\nCtrl-C quits."
+                { model
+                    | screen =
+                        "kite: " ++ model.bootError ++ "\nCtrl-C or q quits."
+                }
 
             else
-                "kite: loading…"
+                { model | screen = "kite: loading…" }
 
 
-{-| The language servers' output. The string-view terminal loop sends no
-resize message, so `watchLoop` reads the size once a second (`stty size`). -}
+{-| The language servers' output, the terminal size (at start and after a
+resize; not with `KITE_SIZE`), SIGHUP / SIGTERM / an outside SIGINT, and the
+return from Ctrl-Z. The files on disk are watched by `watchLoop`, which sends
+a message only when one changed (no timer here). -}
 subscriptions : Model -> Sub Msg
 subscriptions model =
     let
@@ -694,13 +700,73 @@ subscriptions model =
             List.map
                 (\( key, p ) -> Process.events p (ProcEvent key))
                 (Dict.toList model.procs)
+        size =
+            if model.fixedSize then
+                []
+
+            else
+                [ Sub.terminalSize SizeIs ]
     in
-        -- The size and the files on disk are watched by `watchLoop`, which
-        -- sends a message only when one changed (no timer here: a tick
-        -- repaints the whole screen).
-        Sub.batch servers
+        Sub.batch
+            (servers ++ size
+                ++ [ Sub.onQuitSignal QuitSignal, Sub.onResume Resumed ])
 
 
+{-| A mouse event as the editor's SGR button: a left press is 0, the wheel
+is 64 (up) and 65 (down). Other events (a release, a drag, other buttons) do
+nothing. -}
+mouseButton : App.MouseEvent -> Maybe Int
+mouseButton ev =
+    if ev.action == "press" && ev.button == 1 then
+        Just 0
+
+    else if ev.action == "scrollUp" then
+        Just 64
+
+    else if ev.action == "scrollDown" then
+        Just 65
+
+    else
+        Nothing
+
+
+{-| SIGHUP (the terminal closed), SIGTERM, or SIGINT from outside: every
+buffer with unsaved changes goes to its recovery file first, then Kite exits
+with the usual code (129, 143, 130). -}
+quitOnSignal : String -> Model -> Task Error ()
+quitOnSignal signal model =
+    let
+        code =
+            case signal of
+
+                "hangup" ->
+                    129
+
+                "terminate" ->
+                    143
+
+                _ ->
+                    130
+        _ <-
+            case model.editor of
+
+                Just ed ->
+                    Sync.withLock
+                        model.guard.lock
+                        (Sync.set True model.guard.closing
+                            |> Task.andThen (\_ -> recoverAll code ed))
+                        |> Task.toResult
+
+                Nothing ->
+                    Task.succeed (Ok ())
+    in
+        System.exit code
+
+
+{-| Ctrl-C is a key in every terminal (`App.withCtrlCAsKey`): it never ends
+Kite. A lone Esc acts after 10 ms (`App.withEscapeTimeout`). A paste is one
+message (`App.withPaste`, bracketed paste) and the mouse is on
+(`App.withMouse`). -}
 app stash watchRef guard =
     App.tui
         { init = init stash watchRef guard
@@ -709,6 +775,10 @@ app stash watchRef guard =
         , subscriptions = subscriptions
         }
         |> App.withOnKey Key
+        |> App.withCtrlCAsKey
+        |> App.withEscapeTimeout 10
+        |> App.withPaste Pasted
+        |> App.withMouse MouseIn
 
 
 version : String
@@ -767,10 +837,9 @@ main =
 
 
 {-| The terminal editor. Kite leaves through its own `Quit` effect (`:q` and
-the rest exit the process). When the runtime ends the program itself (it
-takes Ctrl-C in a terminal without the kitty keyboard protocol, or stdin
-closes), the run returns here: every buffer with unsaved changes is written
-to a recovery file, and the path is printed, so nothing is lost. -}
+the rest exit the process). When the run ends any other way (stdin closes),
+it returns here: every buffer with unsaved changes is written to a recovery
+file, and the path is printed, so nothing is lost. -}
 runTerminal : () -> Task Error ()
 runTerminal _ =
     let
@@ -778,10 +847,9 @@ runTerminal _ =
         lock <- Sync.newMutex ()
         closing <- Sync.newRef False
         guard = { lock = lock, closing = closing }
-        watchRef <- Sync.newRef { size = Nothing, files = [] }
+        watchRef <- Sync.newRef { files = [] }
         _ <- App.run (app stash watchRef guard) |> Task.toResult
         last <- Sync.get stash
-        _ <- Io.writeStdout ("\u{001B}[0 q" ++ kittyPop) |> Task.toResult
     in
         case last of
 
@@ -789,14 +857,16 @@ runTerminal _ =
                 Sync.withLock
                     guard.lock
                     (Sync.set True guard.closing
-                        |> Task.andThen (\_ -> recoverAll ed))
+                        |> Task.andThen (\_ -> recoverAll 1 ed))
 
             Nothing ->
                 Task.succeed ()
 
 
-recoverAll : E.Model -> Task Error ()
-recoverAll ed =
+{-| Write every unsaved buffer to the store, print where, and exit with
+`code`; with nothing unsaved, return. -}
+recoverAll : Int -> E.Model -> Task Error ()
+recoverAll code ed =
     let
         dirty = List.filter E.isDirty ed.docs
         written <- Task.sequence (List.map (recoverDoc ed) dirty)
@@ -817,13 +887,15 @@ recoverAll ed =
 
         else
             let
+                -- After a hangup there is no terminal to print to.
                 _ <-
                     Io.writeStderr
                         ("kite: interrupted with unsaved changes; saved them to:\n"
                             ++ String.concat
                                    (List.map (\w -> "  " ++ w ++ "\n") written))
+                        |> Task.toResult
             in
-                System.exit 1
+                System.exit code
 
 
 {-| A buffer's unsaved text, written to this instance's file in the recovery

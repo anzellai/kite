@@ -63,7 +63,7 @@ type alias Session =
 serve : List String -> Task Error ()
 serve argv =
     let
-        boot <- Boot.load False argv
+        boot <- Boot.load argv
         input <- Sync.newQueue 64
         _ <- Task.spawn (Task.loop (readInput input) ())
         ( model0, effects ) = E.init boot
@@ -334,6 +334,16 @@ runEffects effects s =
                 E.Quit _ ->
                     runEffects rest { s | model = quitNote s.model }
 
+                E.Suspend ->
+                    runEffects
+                        rest
+                        { s
+                            | model =
+                                noteOn
+                                    "Ctrl-Z: kite mcp has no terminal to suspend"
+                                    s.model
+                        }
+
                 _ ->
                     case Effects.perform eff of
 
@@ -407,15 +417,18 @@ it, and the `close` tool closes a buffer. The state still says `quit`, and the
 message says so (after the write message of `:wq`). -}
 quitNote : Model -> Model
 quitNote m =
-    let
-        note =
-            "kite mcp keeps running: use the close tool to close a buffer, and end the session from the client"
-    in
-        if m.message == "" || m.isError then
-            { m | message = note, isError = False }
+    noteOn
+        "kite mcp keeps running: use the close tool to close a buffer, and end the session from the client"
+        m
 
-        else
-            { m | message = m.message ++ ". " ++ note }
+
+noteOn : String -> Model -> Model
+noteOn note m =
+    if m.message == "" || m.isError then
+        { m | message = note, isError = False }
+
+    else
+        { m | message = m.message ++ ". " ++ note }
 
 
 applyThen : E.Msg -> List E.Effect -> Session -> Task Error Session
