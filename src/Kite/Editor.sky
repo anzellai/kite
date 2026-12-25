@@ -34,6 +34,7 @@ module Kite.Editor exposing
     , init
     , isDirty
     , lspPendingCount
+    , mergeHistory
     , blockCharRange
     , operatorPending
     , lspStatusText
@@ -394,7 +395,7 @@ type Effect
     | HashText { docId : Int, mtime : Int, size : Int, text : String }
     | LookupInstance
     | ReadHistory String
-    | WriteHistory { file : String, text : String }
+    | WriteHistory { file : String, text : String, entry : String, tag : String }
     | ListCompletion { token : Int, dir : String, prefix : String, lead : String }
     | ReadLines { token : Int, lines : List { path : String, line : Int } }
 
@@ -7225,7 +7226,11 @@ remember kind text m =
             else
                 ( m2
                 , [ WriteHistory
-                        { file = m2.historyFile, text = historyText m2 }
+                        { file = m2.historyFile
+                        , text = historyText m2
+                        , entry = kind ++ text
+                        , tag = m2.instance.id
+                        }
                   ]
                 )
 
@@ -7236,6 +7241,52 @@ historyText m =
     String.concat
         (List.map (\e -> ":" ++ e ++ "\n") (List.reverse m.cmdHistory)
             ++ List.map (\e -> "/" ++ e ++ "\n") (List.reverse m.searchHistory))
+
+
+{-| The history file to write when another Kite may have written it since
+this one read it: the new entry first, then the file's entries as they are,
+then this Kite's own entries the file lacks; no entry twice, at most
+`historyLimit` of each kind. Two Kites running at once keep each other's
+entries (the write is a merge, then an atomic rename). -}
+mergeHistory : String -> String -> String -> String
+mergeHistory entry mine disk =
+    let
+        pick c text =
+            List.reverse
+                (List.filterMap
+                    (\l ->
+                        if String.startsWith c l && String.length l > 1 then
+                            Just (String.dropLeft 1 l)
+
+                        else
+                            Nothing)
+                    (String.lines text))
+        dedupe xs =
+            List.reverse
+                (List.foldl
+                    (\x acc ->
+                        if List.member x acc then
+                            acc
+
+                        else
+                            x :: acc)
+                    []
+                    xs)
+        merged c =
+            let
+                new =
+                    if String.startsWith c entry && String.length entry > 1 then
+                        [ String.dropLeft 1 entry ]
+
+                    else
+                        []
+            in
+                List.take
+                    historyLimit
+                    (dedupe (new ++ pick c disk ++ pick c mine))
+        out c xs = List.map (\e -> c ++ e ++ "\n") (List.reverse xs)
+    in
+        String.concat (out ":" (merged ":") ++ out "/" (merged "/"))
 
 
 {-| The history file read at start. Entries made before it arrived stay the

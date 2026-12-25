@@ -69,15 +69,22 @@ perform effect =
             Just (lookupInstance () |> Task.map (\r -> InstanceFound r))
 
         ReadHistory file ->
-            Just
-                (File.readFile file |> Task.onError (\_ -> Task.succeed "")
-                    |> Task.map HistoryRead)
+            Just (readHistory file |> Task.map HistoryRead)
 
         WriteHistory h ->
+            -- Merge on write: read the file again (another Kite may have
+            -- written it), merge, write a private temporary file of this
+            -- Kite's own and rename it over the file. The merged text comes
+            -- back, so this Kite also sees the other's entries.
             Just
-                (writeRecover h.file h.text
-                    |> Task.onError (\_ -> Task.succeed ())
-                    |> Task.map (\_ -> RecoverWritten h.file (Ok ())))
+                (let
+                    disk <- readHistory h.file
+                    merged = E.mergeHistory h.entry h.text disk
+                    _ <-
+                        writePrivate h.file (".tmp-" ++ h.tag) merged
+                            |> Task.onError (\_ -> Task.succeed ())
+                in
+                    Task.succeed (HistoryRead merged))
 
         ListCompletion c ->
             Just
@@ -575,6 +582,43 @@ viaTemp target text mode =
 
 {-| A recovery file: private to the user (mode 0600 in a 0700 directory), written through a
 temporary file so a crash never leaves half of one. -}
+{-| The history file's text: empty when it is missing, cannot be read, is
+not a plain file or is over 1 MiB (a history is at most 400 short lines). -}
+readHistory : String -> Task Error String
+readHistory file =
+    let
+        info <- File.stat file |> Task.toResult
+    in
+        case info of
+
+            Ok i ->
+                if i.size > 1048576 then
+                    Task.succeed ""
+
+                else
+                    File.readFile file |> Task.onError (\_ -> Task.succeed "")
+
+            Err _ ->
+                Task.succeed ""
+
+
+{-| Write `text` to `file` (mode 0600, in a 0700 directory) by a temporary
+file named with `suffix` and an atomic rename. An old temporary file (or a
+link planted there) is removed first, so the write never follows a link. -}
+writePrivate : String -> String -> String -> Task Error ()
+writePrivate file suffix text =
+    let
+        dir = Tree.parentOf file
+        _ <- File.mkdirAll dir
+        _ <- File.chmod 448 dir |> Task.toResult
+        tmp = file ++ suffix
+        _ <- File.remove tmp |> Task.toResult
+        _ <- File.writeFile tmp text
+        _ <- File.chmod 384 tmp
+    in
+        File.rename tmp file
+
+
 writeRecover : String -> String -> Task Error ()
 writeRecover file text =
     let

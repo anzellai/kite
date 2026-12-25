@@ -229,7 +229,10 @@ That deletes the first line of `notes.txt` and writes the file.
    undo sharing), `tests/ConfigTest.sky` (TOML subset, key parser, config),
    `tests/MotionTest.sky` (motions, text objects), `tests/EditorTest.sky`
    (the pure core), `tests/LspTest.sky` (message framing, the server table
-   and overrides, text and workspace edits, the completion filter).
+   and overrides, text and workspace edits, the completion filter),
+   `tests/RulesTest.sky` (auto-pairs on real Python, Go, JS, shell, Rust and
+   Markdown snippets typed key by key, Enter indent, the explicit-selection
+   rule of `d` `c` `y` and `wyiw`, every block operator and `.` on a block).
 2. `tests/e2e/test_kite.py`: end-to-end through `kite mcp`, every key in
    docs/keys.md, the pickers, grep, the tree, `:sd`, user commands, save and
    reopen, the screen.
@@ -252,7 +255,10 @@ That deletes the first line of `notes.txt` and writes the file.
    history (kept across restarts, mode 0600, bounded) and Tab completion,
    Vim operators (`dd` `yy` `cc`, `dw` `d$` `dj` `ciw` `cw`, counts, `.`),
    soft wrap, auto-pairs, block select (`C-v`), large counts on `l` `h` `w`,
-   and Alt-`:` from Insert mode. `tests/e2e/test_highlight.py` and
+   and Alt-`:` from Insert mode. `tests/e2e/test_rules.py`: the waiting
+   operator in the MCP `pending` field, one-cell explicit selections, auto-pairs,
+   block operators, and the history of two Kites running at once (merged,
+   0600, never written through a link). `tests/e2e/test_highlight.py` and
    `tests/HighlightTest.sky`: the built-in colouring (blocks over lines,
    keywords, Markdown).
 7. `tests/tui/smoke.py`: the real terminal UI in a pty (start, type, save,
@@ -267,11 +273,15 @@ That deletes the first line of `notes.txt` and writes the file.
 8. `tests/bench/open_budget.py` and `tests/bench/long_line_budget.py`: the
    time to open 200,000 lines, and keys, `:w` and memory on one 10 MB line.
    `tests/bench/scroll_budget.py`: scrolling a 200,000-line `.c` file with
-   the built-in colouring. `tests/bench/mcp_budget.py`: each `kite mcp` call
-   on a 1,000,000-line file stays under 100 ms.
-8. `tests/bench/mcp_budget.py`: each `kite mcp` call (`xd`, an insert, `j`,
+   the built-in colouring.
+9. `tests/bench/mcp_budget.py`: each `kite mcp` call (`xd`, an insert, `j`,
    `state`, `screen`, `G`, `u`, `%`) on a file of 1,000,000 lines, within
    100 ms, and the recovery copy written while the session waits.
+10. `tests/bench/long_scan_budget.py`: every key that scans a line (`w` `b`
+   `e` `W` `B` `E` `f` `t` `F` `mm` `%` `*` `n` `N` `miw` `mi(` `mi'`, a
+   search, `s`, `mip` `{` `}`, a large counted `j` with soft wrap) on a word
+   of 5,000,000 characters, a 10 MB line and a 1,000,000-line paragraph: each
+   within its time budget, at a constant stack.
 
 `make bench FILE=big.txt` measures key latency and memory in a pty
 (`python3 -B -I tests/bench/bench.py --make big.txt 200000` makes a 10 MB file).
