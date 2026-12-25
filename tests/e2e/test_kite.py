@@ -363,12 +363,13 @@ def act_case_indent():
         eq(k.line(1), "ALPHA beta gamma", "~")
         k.keys("~")
         eq(k.line(1), "alpha beta gamma", "~ again")
+        # t.txt indents with 2 spaces ("  delta"), so > and < use 2.
         k.keys(">")
-        eq(k.line(1), "    alpha beta gamma", ">")
+        eq(k.line(1), "  alpha beta gamma", ">")
         k.keys("xx>")
-        eq(k.lines()[:2], ["        alpha beta gamma", "      delta (epsilon [zeta] eta) theta"], "> on lines")
+        eq(k.lines()[:2], ["    alpha beta gamma", "    delta (epsilon [zeta] eta) theta"], "> on lines")
         k.keys("<")
-        eq(k.lines()[:2], ["    alpha beta gamma", "  delta (epsilon [zeta] eta) theta"], "<")
+        eq(k.lines()[:2], ["  alpha beta gamma", "  delta (epsilon [zeta] eta) theta"], "<")
 
 
 @test
@@ -454,7 +455,7 @@ def insert_editing_keys():
         k.keys("<C-w>")
         eq(k.line(1), "lpha beta ", "C-w again")
         k.keys("<tab>x")
-        eq(k.line(1), "lpha beta     x", "tab is 4 spaces")
+        eq(k.line(1), "lpha beta   x", "tab is the file's indent unit (2 spaces in t.txt)")
         k.keys("<left><left>Q")
         eq(k.line(1), "lpha beta    Q x", "left in insert")
         k.keys("<right>R")
@@ -973,7 +974,7 @@ def counts():
         k.keys("d")
         eq(k.lines()[0], "gamma", "then d deletes them")
         k.keys("u2>")
-        eq(k.lines()[0], "        alpha beta gamma", "2> indents twice")
+        eq(k.lines()[0], "    alpha beta gamma", "2> indents twice (2 spaces each in t.txt)")
 
 
 @test

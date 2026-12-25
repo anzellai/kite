@@ -4,11 +4,13 @@ Usage: python3 -I tests/tui/smoke.py <kite-binary>
 """
 import os
 import shutil
+import signal
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ptykite import PtyKite  # noqa: E402
+from ptykite import PtyKite, reap_all, watchdog  # noqa: E402
 
 failures = []
 
@@ -19,10 +21,56 @@ def check(cond, what):
         failures.append(what)
 
 
+def signal_recovery(binary, d, sig):
+    """An edit, a second of idle, then the signal (a closed terminal tab, a
+    kill): a new kite offers the text from the recovery file."""
+    name = f"sig{int(sig)}.txt"
+    with open(os.path.join(d, name), "w") as f:
+        f.write("first\n")
+    k = PtyKite(binary, [name], d, rows=20, cols=70)
+    check(k.wait_frames(1, contains=name.encode(), timeout=20), f"starts on {name}")
+    k.key(b"A", contains=b" INS ")
+    k.typed(b" more")
+    k.key(b"\x1b", contains=b" NOR ")
+    # Keep reading the pty while waiting, as a terminal does.
+    k.read_until(lambda b: False, 1.6)
+    k.signal(sig)
+    code = k.wait_exit(10.0)
+    check(code is not None and code != 0, f"{signal.Signals(sig).name} ends kite (exit {code})")
+    check(open(os.path.join(d, name)).read() == "first\n", "the file itself is untouched")
+    k2 = PtyKite(binary, [name], d, rows=20, cols=70)
+    check(k2.wait_frames(1, contains=b":recover", timeout=20), f"after {signal.Signals(sig).name} a new kite offers :recover")
+    k2.typed(b":recover\r")
+    check(any("first more" in line for line in k2.screen_text()), ":recover loads the unsaved text")
+    k2.typed(b":w\r")
+    k2.read_until(lambda b: False, 0.5)
+    check(open(os.path.join(d, name)).read() == "first more\n", ":w writes it")
+    k2.close()
+
+
+def stuck_child_cannot_hang():
+    """A child that ignores SIGTERM and SIGHUP and never stops writing: close()
+    still returns in bounded time, and the child is reaped. So `make test`
+    cannot hang on a child that does not exit."""
+    k = PtyKite("/bin/sh", ["-c", "trap '' TERM HUP INT; while :; do echo stuck; done"], tempfile.gettempdir(), rows=10, cols=40)
+    k.read_until(lambda b: len(b) > 1000, 5.0)
+    t0 = time.time()
+    k.close(timeout=10.0)
+    took = time.time() - t0
+    check(k.exit_code is not None and took < 20, f"close() of a stuck child returns and reaps it ({took:.1f} s, exit {k.exit_code})")
+    k = PtyKite("/bin/sh", ["-c", "kill -STOP $$; echo never"], tempfile.gettempdir(), rows=10, cols=40)
+    time.sleep(0.3)
+    t0 = time.time()
+    k.close(timeout=10.0)
+    check(k.exit_code is not None and time.time() - t0 < 20, "close() of a stopped child returns and reaps it")
+
+
 def main():
     binary = os.path.abspath(sys.argv[1])
     d = tempfile.mkdtemp(prefix="kite-tui-")
+    watchdog(900)
     try:
+        stuck_child_cannot_hang()
         with open(os.path.join(d, "a.txt"), "w") as f:
             f.write("first line\nsecond line\n")
 
@@ -100,6 +148,9 @@ def main():
         check(code == 0 and not os.path.exists(os.path.join(d, "a.txt.kite-recover")), f"raw Ctrl-C with nothing unsaved exits 0 and writes nothing (got {code})")
         os.close(k.fd)
 
+        signal_recovery(binary, d, signal.SIGHUP)
+        signal_recovery(binary, d, signal.SIGTERM)
+
         # Outside a terminal.
         import subprocess
         r = subprocess.run([binary, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
@@ -140,7 +191,10 @@ def main():
             os.close(k.fd)
         else:
             check(False, "gopls is on PATH (run inside the dev shell)")
+    except Exception as e:  # noqa: BLE001
+        check(False, f"no exception: {e!r}")
     finally:
+        reap_all()
         shutil.rmtree(d, ignore_errors=True)
     print(f"{'FAILED' if failures else 'passed'}: {len(failures)} failure(s)")
     sys.exit(1 if failures else 0)

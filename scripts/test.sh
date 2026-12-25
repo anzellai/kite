@@ -2,7 +2,10 @@
 # Every test, one after the other (never in parallel):
 #   nix develop -c ./scripts/test.sh            # or: make test
 # 1. Sky unit tests  2. build  3. end-to-end tests through `kite mcp`
-# 4. LSP end-to-end tests with real servers  5. pty smoke test of the terminal UI
+# 4. files on disk end-to-end  5. LSP end-to-end tests with real servers
+# 6. pty smoke test of the terminal UI
+# Every step has its own hard timeouts (each kite mcp call, each pty wait, a
+# watchdog on the pty run), so the run cannot hang.
 set -eu
 export PYTHONDONTWRITEBYTECODE=1
 cd "$(dirname "$0")/.."
@@ -12,6 +15,8 @@ echo "== build"
 ./scripts/build.sh
 echo "== end-to-end (kite mcp)"
 python3 -B -I tests/e2e/test_kite.py kite-out/kite
+echo "== files on disk end-to-end (kite mcp)"
+python3 -B -I tests/e2e/test_files.py kite-out/kite
 echo "== language servers end-to-end (kite mcp + gopls, sky lsp)"
 python3 -B -I tests/e2e/test_lsp.py kite-out/kite
 echo "== terminal smoke test (pty)"

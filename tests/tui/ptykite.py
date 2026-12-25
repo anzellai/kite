@@ -31,6 +31,9 @@ def reap_all():
     """Kill every child that is still running and close its pty."""
     for k in CHILDREN:
         if k.exit_code is None:
+            k.signal(signal.SIGKILL)
+    for k in CHILDREN:
+        if k.exit_code is None:
             k.kill(5.0)
         try:
             os.close(k.fd)
@@ -77,6 +80,9 @@ class PtyKite:
         while True:
             if pred(self.buf):
                 return True
+            if len(self.buf) > (64 << 20):
+                # A child that floods the pty: keep the tail only.
+                self.buf = self.buf[-(1 << 20):]
             left = end - time.perf_counter()
             if left <= 0:
                 return False
@@ -124,8 +130,11 @@ class PtyKite:
             raise RuntimeError(f"timeout on key {data!r}; tail={self.buf[-300:]!r}")
         return dt
 
-    def drain(self, quiet=0.04):
-        while True:
+    def drain(self, quiet=0.04, limit=5.0):
+        """Read until the output is quiet for `quiet` seconds, or for at most
+        `limit` seconds (a child that never stops writing)."""
+        end = time.perf_counter() + limit
+        while time.perf_counter() < end:
             r, _, _ = select.select([self.fd], [], [], quiet)
             if not r:
                 return
@@ -151,6 +160,7 @@ class PtyKite:
         end = time.time() + timeout
         while True:
             self.read_until(lambda b: False, 0.05)
+            self.buf = self.buf[-65536:]
             try:
                 pid, status = os.waitpid(self.pid, os.WNOHANG)
             except ChildProcessError:
@@ -183,7 +193,7 @@ class PtyKite:
                 self.buf = b""
                 os.write(self.fd, b"\x1b")
                 self.wait_frames(1, timeout=1.0)
-                self.drain()
+                self.drain(limit=1.0)
                 os.write(self.fd, b":q!\r")
             except OSError:
                 pass
