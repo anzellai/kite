@@ -27,6 +27,7 @@ start content =
                 , cwd = "."
                 , rows = 10
                 , cols = 40
+                , recoverDir = ""
                 }
         ( m1, _ ) =
             E.update
@@ -552,6 +553,7 @@ miscTests =
                           , cwd = "."
                           , rows = 10
                           , cols = 40
+                          , recoverDir = ""
                           }
               in
                   Test.equal
@@ -569,6 +571,7 @@ miscTests =
                           , cwd = "."
                           , rows = 10
                           , cols = 40
+                          , recoverDir = ""
                           }
                   m = run ":messages<ret>" m0
               in

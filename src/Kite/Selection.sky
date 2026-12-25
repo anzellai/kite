@@ -20,12 +20,17 @@ module Kite.Selection exposing
     , selFrom
     , selTo
     , single
+    , snap
     , takesVirtualBreak
     )
 
 {-| Positions and selections.
 
 A `Pos` is a line and a column, both from 0. The column counts code points.
+A cluster (a base character with its combining marks, an emoji ZWJ sequence,
+see `Width.clusters`) is one cell: positions sit on a cluster's first code
+point (`snap`), the moves step over whole clusters, and a range takes in the
+whole cluster at its end.
 Column `lineLen` is the line's newline (the last line has a virtual one), so a
 selection can take in the line break.
 
@@ -39,6 +44,7 @@ import Sky.Core.Prelude exposing (..)
 import Sky.Core.List as List
 import Sky.Core.String as String
 import Kite.Buffer as Buffer exposing (Buffer)
+import Kite.Width as Width
 
 type alias Pos =
     { line : Int
@@ -129,13 +135,40 @@ clampNormal buf p =
     let
         l = max 0 (min p.line (Buffer.lineCount buf - 1))
     in
-        { line = l, col = max 0 (min p.col (lineLen l buf - 1)) }
+        snap buf { line = l, col = max 0 (min p.col (lineLen l buf - 1)) }
+
+
+{-| The start of the cluster that holds a position. -}
+snap : Buffer -> Pos -> Pos
+snap buf p =
+    let
+        line = Buffer.get p.line buf
+    in
+        if p.col > 0 && Width.hasJoiners line then
+            { p | col = Width.clusterStart line p.col }
+
+        else
+            p
+
+
+{-| The last column of the cluster at a position (the position itself on a
+line without clusters, or at the line's end). -}
+clusterEnd : Buffer -> Pos -> Pos
+clusterEnd buf p =
+    let
+        line = Buffer.get p.line buf
+    in
+        if p.col < String.length line && Width.hasJoiners line then
+            { p | col = Width.clusterEnd line p.col }
+
+        else
+            p
 
 
 nextPos : Buffer -> Pos -> Pos
 nextPos buf p =
     if p.col < lineLen p.line buf then
-        { p | col = p.col + 1 }
+        { p | col = Width.nextCluster (Buffer.get p.line buf) p.col }
 
     else if p.line + 1 < Buffer.lineCount buf then
         { line = p.line + 1, col = 0 }
@@ -147,7 +180,7 @@ nextPos buf p =
 prevPos : Buffer -> Pos -> Pos
 prevPos buf p =
     if p.col > 0 then
-        { p | col = p.col - 1 }
+        { p | col = Width.clusterStart (Buffer.get p.line buf) (p.col - 1) }
 
     else if p.line > 0 then
         { line = p.line - 1, col = lineLen (p.line - 1) buf }
@@ -162,8 +195,8 @@ takes the newline (none after the last line). -}
 getRange : Pos -> Pos -> Buffer -> String
 getRange a0 b0 buf =
     let
-        a = minPos a0 b0
-        b = maxPos a0 b0
+        a = snap buf (minPos a0 b0)
+        b = clusterEnd buf (maxPos a0 b0)
         last = Buffer.lineCount buf - 1
         -- The last line's virtual newline counts as text when the range
         -- starts at a line start, so a yanked last line pastes as a line.
@@ -209,8 +242,8 @@ lines go, the range's start may be past the end of the buffer. -}
 deleteRange : Pos -> Pos -> Buffer -> Buffer
 deleteRange a0 b0 buf =
     let
-        a = minPos a0 b0
-        b = maxPos a0 b0
+        a = snap buf (minPos a0 b0)
+        b = clusterEnd buf (maxPos a0 b0)
         count = Buffer.lineCount buf
         prefix = String.left a.col (Buffer.get a.line buf)
         lastText = Buffer.get b.line buf
@@ -265,8 +298,8 @@ empty. -}
 replaceRange : Pos -> Pos -> String -> Buffer -> ( Buffer, Pos )
 replaceRange a0 b0 text buf =
     let
-        a = minPos a0 b0
-        b = maxPos a0 b0
+        a = snap buf (minPos a0 b0)
+        b = clusterEnd buf (maxPos a0 b0)
     in
         if text == "" then
             ( deleteRange a b buf, a )

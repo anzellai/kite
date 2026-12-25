@@ -63,6 +63,7 @@ openGo =
                 , cwd = "/proj"
                 , rows = 10
                 , cols = 60
+                , recoverDir = ""
                 }
         ( m1, _ ) =
             E.update
@@ -315,6 +316,7 @@ coreTests =
                           , cwd = "/proj"
                           , rows = 10
                           , cols = 60
+                          , recoverDir = ""
                           }
                   d = E.currentDoc m0
                   ( _, effs ) =

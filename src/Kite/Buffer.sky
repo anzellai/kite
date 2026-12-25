@@ -2,6 +2,7 @@ module Kite.Buffer exposing
     ( Buffer
     , chunkSizes
     , chunks
+    , decode
     , fromLines
     , fromText
     , get
@@ -14,6 +15,7 @@ module Kite.Buffer exposing
     , targetChunk
     , toLines
     , toText
+    , toTextWith
     )
 
 {-| A chunked line buffer.
@@ -99,6 +101,52 @@ fromText text =
                 fromLines parts
 
 
+{-| A file's text as a buffer, with its line ending. A line break is CRLF
+("\r\n") or LF ("\n"). The file's ending is the one most of its line breaks
+use (LF when they tie or there are none). Every CRLF break becomes a plain line
+break in the buffer, so a line never holds the "\r" of its break; `toTextWith`
+writes every break with the file's ending. `crlfBreaks` and `lfBreaks` count
+the breaks of each kind (`lfBreaks` is 0 when there is no CRLF break): both
+above 0 is a file with mixed endings. A "\r"
+that is not before a "\n" stays in the line. -}
+decode :
+    String
+    -> { buffer : Buffer
+       , finalNewline : Bool
+       , crlf : Bool
+       , crlfBreaks : Int
+       , lfBreaks : Int
+       }
+decode text =
+    let
+        crlfBreaks =
+            if String.contains "\r\n" text then
+                List.length (String.split "\r\n" text) - 1
+
+            else
+                0
+        -- Only a file with a CRLF break needs the count of LF breaks.
+        lfBreaks =
+            if crlfBreaks > 0 then
+                List.length (String.split "\n" text) - 1 - crlfBreaks
+
+            else
+                0
+        plainText =
+            if crlfBreaks > 0 then
+                String.replace "\r\n" "\n" text
+
+            else
+                text
+    in
+        { buffer = fromText plainText
+        , finalNewline = text == "" || String.endsWith "\n" text
+        , crlf = crlfBreaks > lfBreaks
+        , crlfBreaks = crlfBreaks
+        , lfBreaks = lfBreaks
+        }
+
+
 toLines : Buffer -> List String
 toLines (Buffer b) =
     Array.foldr
@@ -117,6 +165,23 @@ toText finalNewline buf =
 
         else
             body
+
+
+{-| The text with every line break written as CRLF (`crlf`) or LF. -}
+toTextWith : Bool -> Bool -> Buffer -> String
+toTextWith crlf finalNewline buf =
+    if crlf then
+        let
+            body = String.join "\r\n" (toLines buf)
+        in
+            if finalNewline then
+                body ++ "\r\n"
+
+            else
+                body
+
+    else
+        toText finalNewline buf
 
 
 build : Array (Array String) -> Buffer

@@ -7,6 +7,7 @@ import Sky.Core.Tuple as Tuple
 import Sky.Test as Test exposing (Test)
 import Kite.Buffer as Buffer exposing (Buffer)
 import Kite.Selection as Sel exposing (pos)
+import Kite.Width as Width
 
 
 numbered : Int -> List String
@@ -384,4 +385,110 @@ tests =
                             ( Buffer.toLines b, pos 0 6 ))
           ]
     , Test.suite "replaceRange" rangeTests
+    , Test.suite "line endings" endingTests
+    , Test.suite "clusters" clusterTests
     ]
+
+
+{-| `Buffer.decode` and `Buffer.toTextWith`: CRLF files. -}
+endingTests : List Test
+endingTests =
+    let
+        d text =
+            let
+                r = Buffer.decode text
+            in
+                ( Buffer.toLines r.buffer
+                , ( r.crlf, r.finalNewline )
+                , ( r.crlfBreaks, r.lfBreaks )
+                )
+        roundTrip text =
+            let
+                r = Buffer.decode text
+            in
+                Buffer.toTextWith r.crlf r.finalNewline r.buffer
+    in
+        [ Test.test
+              "a CRLF file has no \\r in its lines"
+              (\_ ->
+                  Test.equal
+                      ( [ "ab", "cd" ], ( True, True ), ( 2, 0 ) )
+                      (d "ab\r\ncd\r\n"))
+        , Test.test
+              "an LF file"
+              (\_ ->
+                  Test.equal
+                      ( [ "ab", "cd" ], ( False, True ), ( 0, 0 ) )
+                      (d "ab\ncd\n"))
+        , Test.test
+              "mixed: the majority wins, every CRLF break becomes a break"
+              (\_ ->
+                  Test.equal
+                      [ ( [ "a", "b", "c", "d" ], ( True, False ), ( 2, 1 ) )
+                      , ( [ "a", "b", "c" ], ( False, True ), ( 1, 2 ) )
+                      ]
+                      [ d "a\r\nb\r\nc\nd", d "a\r\nb\nc\n" ])
+        , Test.test
+              "a \\r that is not before \\n stays in the line"
+              (\_ ->
+                  Test.equal
+                      ( [ "a\rb", "c" ], ( True, True ), ( 2, 0 ) )
+                      (d "a\rb\r\nc\r\n"))
+        , Test.test
+              "decode then toTextWith gives the same bytes (one ending; an empty text gets a line break)"
+              (\_ ->
+                  Test.equal
+                      [ "ab\r\ncd\r\n", "ab\r\ncd", "x\n", "\n", "\r\n" ]
+                      (List.map
+                          roundTrip
+                          [ "ab\r\ncd\r\n", "ab\r\ncd", "x\n", "", "\r\n" ]))
+        ]
+
+
+{-| Clusters (a base and its combining marks, ZWJ emoji) are one cell. -}
+clusterTests : List Test
+clusterTests =
+    let
+        family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"
+        line = "ae\u{0301}b " ++ family ++ "x"
+        buf = Buffer.fromText line
+    in
+        [ Test.test
+              "e + U+0301 is one cluster, the family is one cluster"
+              (\_ ->
+                  Test.equal
+                      [ "a", "e\u{0301}", "b", " ", family, "x" ]
+                      (Width.clusters line))
+        , Test.test
+              "positions snap to the cluster start; moves step over clusters"
+              (\_ ->
+                  Test.equal
+                      [ pos 0 1, pos 0 3, pos 0 1, pos 0 5, pos 0 10, pos 0 5 ]
+                      [ Sel.snap buf (pos 0 2)
+                      , Sel.nextPos buf (pos 0 1)
+                      , Sel.prevPos buf (pos 0 3)
+                      , Sel.snap buf (pos 0 5)
+                      , Sel.nextPos buf (pos 0 5)
+                      , Sel.prevPos buf (pos 0 10)
+                      ])
+        , Test.test
+              "a range ends after the whole cluster at its end"
+              (\_ ->
+                  Test.equal
+                      [ "e\u{0301}", family, "ab " ++ family ++ "x" ]
+                      [ Sel.getRange (pos 0 1) (pos 0 1) buf
+                      , Sel.getRange (pos 0 5) (pos 0 5) buf
+                      , Buffer.toText
+                            False
+                            (Sel.deleteRange (pos 0 1) (pos 0 1) buf)
+                      ])
+        , Test.test
+              "cell widths: marks and joined emoji add no cells"
+              (\_ ->
+                  Test.equal
+                      [ 1, 2, 7 ]
+                      [ Width.strWidth "e\u{0301}"
+                      , Width.strWidth family
+                      , Width.strWidth line
+                      ])
+        ]

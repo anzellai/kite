@@ -43,6 +43,7 @@ type Msg
     | Core E.Msg
     | EffectFailed Error
     | Tick
+    | DiskTick
     | SizeRead ( Int, Int )
     | Spawned String (Result Error (Result String ( Process, String )))
     | ProcEvent String Process.Event
@@ -114,80 +115,115 @@ coreResult r =
 server's queue. -}
 perform : List E.Effect -> Model -> ( Model, List (Cmd Msg) )
 perform effects model =
-    List.foldl
-        (\effect ( m, cmds ) ->
-            case effect of
+    let
+        -- Recovery files to delete before the process exits: the ones this
+        -- session still holds, and the ones this update deletes.
+        dropOnQuit =
+            List.filterMap
+                (\e ->
+                    case e of
 
-                E.Quit code ->
-                    ( m
-                    , cmds
-                          ++ [ Cmd.perform
-                                   (Io.writeStdout ("\u{001B}[0 q" ++ kittyPop)
-                                       |> Task.andThen (\_ -> System.exit code))
-                                   (\_ -> Ignore)
-                             ]
-                    )
+                        E.RemoveRecover f ->
+                            Just f
 
-                E.LspStart r ->
-                    ( m
-                    , cmds
-                          ++ [ Cmd.perform
-                                   (Host.spawn r.candidates r.root)
-                                   (Spawned r.key)
-                             ]
-                    )
+                        _ ->
+                            Nothing)
+                effects
+                ++ (case model.editor of
 
-                E.LspSend r ->
-                    let
-                        q = Maybe.withDefault [] (Dict.get r.key m.outq)
-                        ( m2, c ) =
-                            flush
-                                r.key
-                                { m
-                                    | outq =
-                                        Dict.insert
-                                            r.key
-                                            (q ++ [ r.body ])
-                                            m.outq
-                                }
-                    in
-                        ( m2, cmds ++ c )
+                       Just ed ->
+                           E.recoverFiles ed
 
-                E.LspStop key ->
-                    case Dict.get key m.procs of
+                       Nothing ->
+                           [])
+    in
+        List.foldl
+            (\effect ( m, cmds ) ->
+                case effect of
 
-                        Just p ->
-                            ( { m
-                                  | procs = Dict.remove key m.procs
-                                  , outq = Dict.remove key m.outq
-                              }
-                            , cmds
-                                  ++ [ Cmd.perform
-                                           (Process.close p)
-                                           (\_ -> Ignore)
-                                     ]
-                            )
+                    E.Quit code ->
+                        ( m
+                        , cmds
+                              ++ [ Cmd.perform
+                                       (Task.sequence
+                                           (List.map
+                                               (\f ->
+                                                   File.remove f
+                                                       |> Task.toResult)
+                                               dropOnQuit)
+                                           |> Task.andThen
+                                                  (\_ ->
+                                                      Io.writeStdout
+                                                          ("\u{001B}[0 q"
+                                                              ++ kittyPop))
+                                           |> Task.andThen
+                                                  (\_ -> System.exit code))
+                                       (\_ -> Ignore)
+                                 ]
+                        )
 
-                        Nothing ->
-                            ( m, cmds )
+                    E.LspStart r ->
+                        ( m
+                        , cmds
+                              ++ [ Cmd.perform
+                                       (Host.spawn r.candidates r.root)
+                                       (Spawned r.key)
+                                 ]
+                        )
 
-                E.Later r ->
-                    ( m
-                    , cmds
-                          ++ [ Cmd.perform (Time.sleep r.ms) (\_ -> Core r.msg)
-                             ]
-                    )
+                    E.LspSend r ->
+                        let
+                            q = Maybe.withDefault [] (Dict.get r.key m.outq)
+                            ( m2, c ) =
+                                flush
+                                    r.key
+                                    { m
+                                        | outq =
+                                            Dict.insert
+                                                r.key
+                                                (q ++ [ r.body ])
+                                                m.outq
+                                    }
+                        in
+                            ( m2, cmds ++ c )
 
-                _ ->
-                    case Effects.perform effect of
+                    E.LspStop key ->
+                        case Dict.get key m.procs of
 
-                        Just task ->
-                            ( m, cmds ++ [ Cmd.perform task coreResult ] )
+                            Just p ->
+                                ( { m
+                                      | procs = Dict.remove key m.procs
+                                      , outq = Dict.remove key m.outq
+                                  }
+                                , cmds
+                                      ++ [ Cmd.perform
+                                               (Process.close p)
+                                               (\_ -> Ignore)
+                                         ]
+                                )
 
-                        Nothing ->
-                            ( m, cmds ))
-        ( model, [] )
-        effects
+                            Nothing ->
+                                ( m, cmds )
+
+                    E.Later r ->
+                        ( m
+                        , cmds
+                              ++ [ Cmd.perform
+                                       (Time.sleep r.ms)
+                                       (\_ -> Core r.msg)
+                                 ]
+                        )
+
+                    _ ->
+                        case Effects.perform effect of
+
+                            Just task ->
+                                ( m, cmds ++ [ Cmd.perform task coreResult ] )
+
+                            Nothing ->
+                                ( m, cmds ))
+            ( model, [] )
+            effects
 
 
 {-| Start writing a server's queue unless a write is in flight. -}
@@ -313,6 +349,9 @@ step msg model =
 
         EffectFailed _ ->
             ( model, Cmd.none )
+
+        DiskTick ->
+            applyCore E.CheckDisk model
 
         Tick ->
             ( model
@@ -442,12 +481,15 @@ subscriptions model =
             List.map
                 (\( key, p ) -> Process.events p (ProcEvent key))
                 (Dict.toList model.procs)
+        -- Every 2 s, a stat of each open file: a change on disk shows in the
+        -- status line.
+        disk = Sub.every 2000 DiskTick
     in
         if model.watchSize then
-            Sub.batch (Sub.every 1000 Tick :: servers)
+            Sub.batch (Sub.every 1000 Tick :: disk :: servers)
 
         else
-            Sub.batch servers
+            Sub.batch (disk :: servers)
 
 
 app stash =
@@ -562,7 +604,7 @@ directory cannot be written, goes to `~/.cache/kite/recover/`. -}
 recoverDoc : E.Doc -> Task Error String
 recoverDoc d =
     let
-        text = Buffer.toText d.finalNewline d.buffer
+        text = Buffer.toTextWith d.crlf d.finalNewline d.buffer
         home = System.getenvOr "HOME" "."
         cacheBase = System.getenvOr "XDG_CACHE_HOME" (home ++ "/.cache")
         dir = cacheBase ++ "/kite/recover"

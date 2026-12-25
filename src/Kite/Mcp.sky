@@ -573,14 +573,29 @@ handleRequest id req model =
 
 
 callToolAnswer : Encode.Value -> String -> Encode.Value -> Session -> Task Error ( Maybe String, Session )
-callToolAnswer id name args model =
+callToolAnswer id name args model0 =
     let
+        m0 = model0.model
+        model = { model0 | model = { m0 | diskRefusal = "" } }
         result <- Task.toResult (callTool name args model)
     in
         case result of
 
             Ok ( outcome, next ) ->
-                Task.succeed ( Just (response id (toolResult outcome)), next )
+                -- A write refused because the file changed on disk is an
+                -- error result, naming `:w!` and `:reload`.
+                if next.model.diskRefusal /= "" then
+                    Task.succeed
+                        ( Just
+                              (response
+                                  id
+                                  (toolResult (ToolError next.model.diskRefusal)))
+                        , next
+                        )
+
+                else
+                    Task.succeed
+                        ( Just (response id (toolResult outcome)), next )
 
             Err e ->
                 Task.succeed
@@ -798,7 +813,9 @@ diagJson x =
 callTool : String -> Encode.Value -> Session -> Task Error ( Outcome, Session )
 callTool name args s0 =
     let
-        s <- settle s0
+        settled0 <- settle s0
+        -- A cheap stat of every open file: a change on disk shows in the state.
+        s <- applyMsgs [ E.CheckDisk ] settled0
         m = s.model
     in
         case name of
@@ -909,14 +926,22 @@ callTool name args s0 =
                     b = Maybe.withDefault count (argInt "end" args)
                     lines =
                         Buffer.slice (max 0 (a - 1)) (min count b) d.buffer
+                    -- The text as a write would put it in the file: a CRLF
+                    -- buffer answers with CRLF line breaks.
                     textValue =
                         case ( argInt "start" args, argInt "end" args ) of
 
                             ( Nothing, Nothing ) ->
-                                Buffer.toText d.finalNewline d.buffer
+                                Buffer.toTextWith d.crlf d.finalNewline d.buffer
 
                             _ ->
-                                String.join "\n" lines
+                                String.join
+                                    (if d.crlf then
+                                        "\r\n"
+
+                                    else
+                                        "\n")
+                                    lines
                 in
                     Task.succeed
                         ( ToolOk
@@ -1204,6 +1229,42 @@ stateJson m =
             , ( "file", Encode.string d.path )
             , ( "dirty", Encode.bool (E.isDirty d) )
             , ( "newFile", Encode.bool d.isNew )
+            , ( "lineEnding"
+              , Encode.string
+                    (if d.crlf then
+                        "crlf"
+
+                    else
+                        "lf")
+              )
+            , ( "indent"
+              , Encode.string
+                    (if d.indent == "\t" then
+                        "tab"
+
+                    else
+                        String.fromInt (String.length d.indent) ++ " spaces")
+              )
+            , ( "readOnly", Encode.bool (E.readOnly d) )
+            , ( "writable", Encode.bool d.writable )
+            , ( "diskChanged", Encode.bool d.diskChanged )
+            , ( "recovery"
+              , case d.recovery of
+
+                    Just r ->
+                        Encode.object
+                            [ ( "file", Encode.string r.file )
+                            , ( "stale", Encode.bool r.stale )
+                            , ( "lineCount"
+                              , Encode.int
+                                    (Buffer.lineCount
+                                        (Buffer.decode r.text).buffer)
+                              )
+                            ]
+
+                    Nothing ->
+                        Encode.null
+              )
             , ( "lineCount", Encode.int (Buffer.lineCount d.buffer) )
             , ( "cursor", posJson d.sel.head )
             , ( "selection"

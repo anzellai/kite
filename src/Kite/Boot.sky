@@ -182,6 +182,24 @@ termSize _ =
                 |> Task.onError (\_ -> Task.succeed ( 24, 80 ))
 
 
+{-| Where recovery files go: `$XDG_CACHE_HOME/kite/recover`, else
+`~/.cache/kite/recover`; "" (no recovery files) without either. -}
+recoverDir : () -> String
+recoverDir _ =
+    let
+        home = System.getenvOr "HOME" ""
+        xdg = System.getenvOr "XDG_CACHE_HOME" ""
+    in
+        if xdg /= "" then
+            xdg ++ "/kite/recover"
+
+        else if home /= "" then
+            home ++ "/.cache/kite/recover"
+
+        else
+            ""
+
+
 load : Bool -> List String -> Task Error E.Boot
 load askTerminal argv =
     let
@@ -211,4 +229,5 @@ load askTerminal argv =
             , cwd = cwd
             , rows = Tuple.first size
             , cols = Tuple.second size
+            , recoverDir = recoverDir ()
             }

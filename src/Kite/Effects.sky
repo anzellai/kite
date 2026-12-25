@@ -5,14 +5,16 @@ core, and both front ends (terminal and MCP) use it. `Quit` is left to the
 front end, so `perform` gives Nothing for it. -}
 
 import Sky.Core.Prelude exposing (..)
+import Sky.Core.Crypto as Crypto
 import Sky.Core.Error as Error
 import Sky.Core.File as File
 import Sky.Core.List as List
 import Sky.Core.Process as Process
 import Sky.Core.String as String
 import Sky.Core.Task as Task
+import Sky.Core.Time as Time
 import Kite.Buffer as Buffer
-import Kite.Editor as E exposing (Effect(..), Msg(..))
+import Kite.Editor as E exposing (Effect(..), Expect(..), Msg(..), WriteResult(..))
 import Kite.Lsp.Edit as LspEdit
 import Kite.Tree as Tree
 
@@ -22,18 +24,40 @@ perform effect =
     case effect of
 
         ReadFile t ->
-            Just (readFile t.path |> Task.toResult |> Task.map (FileRead t))
+            Just
+                (readLoaded t.path t.recoverFile |> Task.toResult
+                    |> Task.map
+                           (FileLoaded
+                               { path = t.path, line = t.line, col = t.col }))
 
         WriteFile w ->
             Just
-                (writeFile w.path w.text |> Task.toResult
+                (writeChecked w.path w.text w.expect |> Task.toResult
                     |> Task.map
-                           (FileWritten
+                           (FileSaved
                                { docId = w.docId
                                , path = w.path
                                , version = w.version
                                , quitAfter = w.quitAfter
                                }))
+
+        WriteRecover r ->
+            Just
+                (writeRecover r.file r.text |> Task.toResult
+                    |> Task.map (RecoverWritten r.file))
+
+        RemoveRecover file ->
+            Just
+                (File.remove file |> Task.toResult
+                    |> Task.map (\_ -> RecoverWritten file (Ok ())))
+
+        StatFiles files ->
+            Just (Task.sequence (List.map statOne files) |> Task.map DiskStats)
+
+        ReloadFile r ->
+            Just
+                (readLoaded r.path "" |> Task.toResult
+                    |> Task.map (FileReloaded r.docId))
 
         RunShell r ->
             Just
@@ -75,19 +99,176 @@ perform effect =
             Nothing
 
 
-readFile : String -> Task Error (Maybe String)
-readFile path =
+{-| A file with its stamp and its recovery file (when `recoverFile` names
+one that exists). A file that does not exist reads as `text = Nothing`. -}
+readLoaded : String -> String -> Task Error E.Loaded
+readLoaded path recoverFile =
     let
-        exists <-
-            File.exists path |> Task.onError (\_ -> Task.succeed False)
+        there <- exists path
+        recover <-
+            if recoverFile == "" then
+                Task.succeed Nothing
+
+            else
+                let
+                    has <- exists recoverFile
+                in
+                    if has then
+                        File.readFile recoverFile |> Task.map Just
+                            |> Task.onError (\_ -> Task.succeed Nothing)
+
+                    else
+                        Task.succeed Nothing
     in
-        if exists then
-            File.readFile path |> Task.map Just
+        if there then
+            let
+                text <- File.readFile path
+                info <- File.stat path
+            in
+                Task.succeed
+                    { text = Just text
+                    , stamp =
+                        Just
+                            { mtime = info.modified
+                            , size = info.size
+                            , digest = Crypto.sha256 text
+                            }
+                    , writable = ownerWritable info.mode
+                    , recover = recover
+                    }
 
         else
-            Task.succeed Nothing
+            Task.succeed
+                { text = Nothing
+                , stamp = Nothing
+                , writable = True
+                , recover = recover
+                }
 
 
+{-| The owner write bit (0o200) of a file mode. -}
+ownerWritable : Int -> Bool
+ownerWritable mode =
+    modBy 2 (mode // 128) == 1
+
+
+{-| A file's stamp now. The bytes are read again only when the time or the
+size changed. A file that is gone gives Nothing. -}
+statOne : { docId : Int, path : String, stamp : E.Stamp } -> Task Error { docId : Int, path : String, stamp : Maybe E.Stamp }
+statOne f =
+    let
+        info <- File.stat f.path |> Task.toResult
+    in
+        case info of
+
+            Ok i ->
+                if i.modified == f.stamp.mtime && i.size == f.stamp.size then
+                    Task.succeed
+                        { docId = f.docId, path = f.path, stamp = Just f.stamp }
+
+                else
+                    let
+                        text <- File.readFile f.path |> Task.toResult
+                    in
+                        case text of
+
+                            Ok t ->
+                                Task.succeed
+                                    { docId = f.docId
+                                    , path = f.path
+                                    , stamp =
+                                        Just
+                                            { mtime = i.modified
+                                            , size = i.size
+                                            , digest = Crypto.sha256 t
+                                            }
+                                    }
+
+                            Err _ ->
+                                Task.succeed
+                                    { docId = f.docId
+                                    , path = f.path
+                                    , stamp = Just f.stamp
+                                    }
+
+            Err _ ->
+                let
+                    there <- exists f.path
+                in
+                    Task.succeed
+                        { docId = f.docId
+                        , path = f.path
+                        , stamp =
+                            if there then
+                                Just f.stamp
+
+                            else
+                                Nothing
+                        }
+
+
+{-| Write a file unless it changed on disk since Kite read it (`expect`). -}
+writeChecked : String -> String -> Expect -> Task Error WriteResult
+writeChecked path text expect =
+    let
+        same <- sameOnDisk path expect
+    in
+        if same then
+            let
+                _ <- writeFile path text
+                info <- File.stat path |> Task.toResult
+            in
+                Task.succeed
+                    (Wrote
+                        (case info of
+
+                            Ok i ->
+                                Just
+                                    { mtime = i.modified
+                                    , size = i.size
+                                    , digest = Crypto.sha256 text
+                                    }
+
+                            Err _ ->
+                                Nothing))
+
+        else
+            Task.succeed DiskChanged
+
+
+{-| True when the file is as Kite expects: its bytes have the digest of the
+last read or write (a file that is gone may be written again), or it does not
+exist for a new buffer. -}
+sameOnDisk : String -> Expect -> Task Error Bool
+sameOnDisk path expect =
+    case expect of
+
+        ExpectAny ->
+            Task.succeed True
+
+        ExpectAbsent ->
+            exists path |> Task.map not
+
+        ExpectStamp st ->
+            let
+                there <- exists path
+            in
+                if there then
+                    let
+                        text <- File.readFile path
+                    in
+                        Task.succeed (Crypto.sha256 text == st.digest)
+
+                else
+                    Task.succeed True
+
+
+{-| Write a file atomically: the text goes to a temporary file in the same
+directory, which then replaces the file by a rename, so a crash never leaves
+half a file. The file keeps its mode. A symlink keeps being a symlink: the
+write goes to the file it points to. A file with more than one hard link, or
+one in a directory Kite cannot write, is written in place, so the other links
+see the new text. A file without owner write permission is refused. -}
 writeFile : String -> String -> Task Error ()
 writeFile path text =
     let
@@ -98,8 +279,128 @@ writeFile path text =
 
             else
                 File.mkdirAll parent |> Task.onError (\_ -> Task.succeed ())
+        target <- linkTarget path
+        info <- File.stat target |> Task.toResult
     in
-        File.writeFile path text
+        case info of
+
+            Ok i ->
+                if not (ownerWritable i.mode) then
+                    File.writeFile target text
+
+                else
+                    let
+                        links <- hardLinks target
+                    in
+                        if links > 1 then
+                            File.writeFile target text
+
+                        else
+                            viaTemp target text (Just i.mode)
+
+            Err _ ->
+                viaTemp target text Nothing
+
+
+{-| The file a path names: the target of a symlink (all links followed), or
+the path itself. -}
+linkTarget : String -> Task Error String
+linkTarget path =
+    let
+        info <- File.lstat path |> Task.toResult
+    in
+        case info of
+
+            Ok i ->
+                if i.kind == File.Symlink then
+                    File.realPath path |> Task.onError (\_ -> Task.succeed path)
+
+                else
+                    Task.succeed path
+
+            Err _ ->
+                Task.succeed path
+
+
+{-| The hard link count of a file (1 when it cannot be read). Sky's
+`File.stat` does not give it, so `stat` answers (GNU, then BSD flags). -}
+hardLinks : String -> Task Error Int
+hardLinks path =
+    Process.command "sh"
+        |> Process.withArgs
+               [ "-c"
+               , "stat -c %h \"$1\" 2>/dev/null || stat -f %l \"$1\" 2>/dev/null"
+               , "sh"
+               , path
+               ]
+        |> Process.withStdin ""
+        |> Process.runCommand
+        |> Task.map
+               (\out ->
+                   Maybe.withDefault 1 (String.toInt (String.trim out.stdout)))
+        |> Task.onError (\_ -> Task.succeed 1)
+
+
+viaTemp : String -> String -> Maybe Int -> Task Error ()
+viaTemp target text mode =
+    let
+        now <- Time.now ()
+        dir = Tree.parentOf target
+        base =
+            Maybe.withDefault
+                target
+                (List.head (List.reverse (String.split "/" target)))
+        tmp =
+            (if dir == "" then
+                ""
+
+            else
+                dir ++ "/")
+                ++ "."
+                ++ base
+                ++ ".kite-save-"
+                ++ String.fromInt now
+        done <-
+            (File.writeFile tmp text
+                |> Task.andThen
+                       (\_ ->
+                           case mode of
+
+                               Just md ->
+                                   File.chmod (modBy 4096 md) tmp
+
+                               Nothing ->
+                                   Task.succeed ())
+                |> Task.andThen (\_ -> File.rename tmp target))
+                |> Task.toResult
+    in
+        case done of
+
+            Ok _ ->
+                Task.succeed ()
+
+            Err _ ->
+                let
+                    _ <- File.remove tmp |> Task.toResult
+                in
+                    File.writeFile target text
+
+
+{-| A recovery file: private to the user (mode 0600 in a 0700 directory), written through a
+temporary file so a crash never leaves half of one. -}
+writeRecover : String -> String -> Task Error ()
+writeRecover file text =
+    let
+        dir = Tree.parentOf file
+        _ <- File.mkdirAll dir
+        -- The directory is private too (0700): the temporary file is 0644
+        -- until the chmod below.
+        _ <- File.chmod 448 dir |> Task.toResult
+        tmp = file ++ ".tmp"
+        _ <- File.writeFile tmp text
+        _ <- File.chmod 384 tmp
+    in
+        File.rename tmp file
 
 
 joinPath : String -> String -> String
@@ -247,7 +548,26 @@ editFile : String -> String -> List LspEdit.TextEdit -> Task Error ()
 editFile path enc edits =
     let
         text <- File.readFile path
-        lines = String.split "\n" text
-        edited = LspEdit.applyEdits enc edits (Buffer.fromLines lines)
+        -- The file keeps its line ending; the edits see lines without "\r".
+        dec = Buffer.decode text
+        plainText =
+            if dec.crlfBreaks > 0 then
+                String.replace "\r\n" "\n" text
+
+            else
+                text
+        edited =
+            LspEdit.applyEdits
+                enc
+                (List.map
+                    (\e -> { e | newText = String.replace "\r\n" "\n" e.newText })
+                    edits)
+                (Buffer.fromLines (String.split "\n" plainText))
+        ending =
+            if dec.crlf then
+                "\r\n"
+
+            else
+                "\n"
     in
-        File.writeFile path (String.join "\n" (Buffer.toLines edited))
+        File.writeFile path (String.join ending (Buffer.toLines edited))

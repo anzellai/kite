@@ -1,4 +1,16 @@
-module Kite.Width exposing (charWidth, hasWide, strWidth)
+module Kite.Width exposing
+    ( charWidth
+    , clusterCount
+    , clusterEnd
+    , clusterStart
+    , clusterWidth
+    , clusters
+    , hasJoiners
+    , hasWide
+    , isJoiner
+    , nextCluster
+    , strWidth
+    )
 
 {-| Terminal cell widths. East Asian Wide and Fullwidth characters and the
 common emoji take two cells; everything else takes one (control characters
@@ -10,6 +22,165 @@ import Sky.Core.Char as Char
 import Sky.Core.List as List
 import Sky.Core.Regex as Regex exposing (Regex)
 import Sky.Core.String as String
+
+
+{-| Code points that join the character before them into one cell (a
+grapheme cluster, simplified): combining marks (U+0300-036F, U+1AB0-1AFF,
+U+1DC0-1DFF, U+20D0-20FF, U+FE20-FE2F), variation selectors, the zero width
+joiner, emoji skin tone modifiers and emoji tag characters. The character after
+a zero width joiner joins too (emoji ZWJ sequences such as a family). -}
+isJoiner : Char -> Bool
+isJoiner c =
+    let
+        n = Char.toCode c
+    in
+        (n >= 0x0300 && n <= 0x036F) || (n >= 0x1AB0 && n <= 0x1AFF)
+            || (n >= 0x1DC0 && n <= 0x1DFF)
+            || (n >= 0x20D0 && n <= 0x20FF)
+            || (n >= 0xFE20 && n <= 0xFE2F)
+            || (n >= 0xFE00 && n <= 0xFE0F)
+            || n == 0x200D
+            || (n >= 0x1F3FB && n <= 0x1F3FF)
+            || (n >= 0xE0020 && n <= 0xE007F)
+            || (n >= 0xE0100 && n <= 0xE01EF)
+
+
+joinerRegex : Regex
+joinerRegex =
+    Result.withDefault
+        Regex.never
+        (Regex.fromString
+            "[\\x{0300}-\\x{036F}\\x{1AB0}-\\x{1AFF}\\x{1DC0}-\\x{1DFF}\\x{20D0}-\\x{20FF}\\x{FE00}-\\x{FE0F}\\x{FE20}-\\x{FE2F}\\x{200D}\\x{1F3FB}-\\x{1F3FF}\\x{E0020}-\\x{E007F}\\x{E0100}-\\x{E01EF}]")
+
+
+{-| True when the text has a character that joins the one before it: such a
+line needs the cluster-aware paths. -}
+hasJoiners : String -> Bool
+hasJoiners s =
+    Regex.contains joinerRegex s
+
+
+{-| The text cut into clusters: a base character with the characters that
+join it. -}
+clusters : String -> List String
+clusters s =
+    if not (hasJoiners s) then
+        List.map String.fromChar (String.toList s)
+
+    else
+        let
+            step c ( cur, prevZwj, acc ) =
+                if cur /= [] && (isJoiner c || prevZwj) then
+                    ( c :: cur, Char.toCode c == 0x200D, acc )
+
+                else if cur == [] then
+                    ( [ c ], Char.toCode c == 0x200D, acc )
+
+                else
+                    ( [ c ]
+                    , Char.toCode c == 0x200D
+                    , String.fromList (List.reverse cur) :: acc
+                    )
+            ( last, _, done ) =
+                List.foldl step ( [], False, [] ) (String.toList s)
+        in
+            List.reverse
+                (if last == [] then
+                    done
+
+                else
+                    String.fromList (List.reverse last) :: done)
+
+
+clusterCount : String -> Int
+clusterCount s =
+    if hasJoiners s then
+        List.length (clusters s)
+
+    else
+        String.length s
+
+
+{-| The column (in code points) where the cluster holding column `col`
+starts. -}
+clusterStart : String -> Int -> Int
+clusterStart line col =
+    if col <= 0 || not (hasJoiners line) then
+        col
+
+    else
+        let
+            go cs at =
+                case cs of
+
+                    [] ->
+                        col
+
+                    c :: rest ->
+                        let
+                            n = String.length c
+                        in
+                            if col < at + n then
+                                at
+
+                            else
+                                go rest (at + n)
+        in
+            go (clusters line) 0
+
+
+{-| The last column of the cluster holding column `col`. -}
+clusterEnd : String -> Int -> Int
+clusterEnd line col =
+    if not (hasJoiners line) then
+        col
+
+    else
+        nextCluster line col - 1
+
+
+{-| The column of the cluster after the one holding `col` (the line length at
+the end). -}
+nextCluster : String -> Int -> Int
+nextCluster line col =
+    if not (hasJoiners line) then
+        col + 1
+
+    else
+        let
+            go cs at =
+                case cs of
+
+                    [] ->
+                        max (col + 1) at
+
+                    c :: rest ->
+                        let
+                            n = String.length c
+                        in
+                            if col < at + n then
+                                at + n
+
+                            else
+                                go rest (at + n)
+        in
+            go (clusters line) 0
+
+
+{-| The cells of one cluster: the width of its first character. -}
+clusterWidth : String -> Int
+clusterWidth cluster =
+    case String.toList cluster of
+
+        c :: _ ->
+            if isJoiner c then
+                0
+
+            else
+                charWidth c
+
+        [] ->
+            0
 
 
 wideRanges : List ( Int, Int )
@@ -88,9 +259,11 @@ mayBeWide =
             "[\\x{1100}-\\x{115F}\\x{231A}-\\x{2B55}\\x{2E80}-\\x{A4CF}\\x{A960}-\\x{A97F}\\x{AC00}-\\x{D7A3}\\x{F900}-\\x{FAFF}\\x{FE10}-\\x{FE6F}\\x{FF00}-\\x{FFE6}\\x{16FE0}-\\x{3FFFD}]")
 
 
+{-| True when a line may have a character that is not one cell: a wide
+character, or one that joins the character before it. -}
 hasWide : String -> Bool
 hasWide s =
-    Regex.contains mayBeWide s
+    Regex.contains mayBeWide s || hasJoiners s
 
 
 charWidth : Char -> Int
@@ -110,7 +283,10 @@ charWidth c =
 
 strWidth : String -> Int
 strWidth s =
-    if hasWide s then
+    if hasJoiners s then
+        List.foldl (\c w -> w + clusterWidth c) 0 (clusters s)
+
+    else if Regex.contains mayBeWide s then
         List.foldl (\c w -> w + charWidth c) 0 (String.toList s)
 
     else

@@ -35,6 +35,7 @@ startWith path content =
                 , cwd = "."
                 , rows = 10
                 , cols = 40
+                , recoverDir = ""
                 }
         ( m1, _ ) =
             E.update

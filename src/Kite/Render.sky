@@ -78,6 +78,18 @@ safeChar c =
             String.fromChar c
 
 
+{-| One cluster as it is drawn: a lone control character shows as `·`. -}
+safeCluster : String -> String
+safeCluster cl =
+    case String.toList cl of
+
+        [ c ] ->
+            safeChar c
+
+        _ ->
+            cl
+
+
 cleanText : String -> String
 cleanText s =
     String.concat (List.map safeChar (String.toList s))
@@ -129,11 +141,11 @@ cellSlice lo hi t =
     let
         step c ( x, acc ) =
             let
-                w = Width.charWidth c
+                w = Width.clusterWidth c
                 end = x + w
                 piece =
                     if x >= lo && end <= hi then
-                        String.fromChar c
+                        c
 
                     else if end > lo && x < hi then
                         String.repeat (min end hi - max x lo) " "
@@ -142,7 +154,7 @@ cellSlice lo hi t =
                         ""
             in
                 ( end, piece :: acc )
-        ( _, parts ) = List.foldl step ( 0, [] ) (String.toList t)
+        ( _, parts ) = List.foldl step ( 0, [] ) (Width.clusters t)
     in
         String.concat (List.reverse parts)
 
@@ -504,8 +516,8 @@ lineSpans tabW width left from to l line =
 lineSpansSlow : Int -> Int -> Int -> Pos -> Pos -> Int -> String -> List Span
 lineSpansSlow tabW width left from to l line =
     let
-        chars = String.toList line
-        len = List.length chars
+        chars = Width.clusters line
+        len = String.length line
         inSel col =
             (l > from.line || (l == from.line && col >= from.col))
                 && (l < to.line || (l == to.line && col <= to.col))
@@ -518,13 +530,16 @@ lineSpansSlow tabW width left from to l line =
                     else
                         SText
                 cell =
-                    if c == '\t' then
+                    if c == "\t" then
                         String.repeat (tabW - modBy tabW x) " "
 
                     else
-                        safeChar c
+                        safeCluster c
             in
-                ( col + 1, x + Width.strWidth cell, ( st, cell ) :: acc )
+                ( col + String.length c
+                , x + Width.strWidth cell
+                , ( st, cell ) :: acc
+                )
         ( _, _, cellsRev ) = List.foldl step ( 0, 0, [] ) chars
         newlineCell =
             if inSel len then
@@ -543,8 +558,8 @@ with no width marks the character it starts at. -}
 lineSpansDiag : Int -> Int -> Int -> Pos -> Pos -> Int -> List E.Diagnostic -> String -> List Span
 lineSpansDiag tabW width left from to l ds line =
     let
-        chars = String.toList line
-        len = List.length chars
+        chars = Width.clusters line
+        len = String.length line
         inSel col =
             (l > from.line || (l == from.line && col >= from.col))
                 && (l < to.line || (l == to.line && col <= to.col))
@@ -589,13 +604,13 @@ lineSpansDiag tabW width left from to l ds line =
         step c ( col, x, acc ) =
             let
                 cell =
-                    if c == '\t' then
+                    if c == "\t" then
                         String.repeat (tabW - modBy tabW x) " "
 
                     else
-                        safeChar c
+                        safeCluster c
             in
-                ( col + 1
+                ( col + String.length c
                 , x + Width.strWidth cell
                 , ( styleAt col, cell ) :: acc
                 )
@@ -905,8 +920,31 @@ statusLine m =
             else
                 ""
         newMark =
-            if d.isNew && d.path /= "" then
+            (if d.isNew && d.path /= "" then
                 " [new]"
+
+            else
+                "")
+                ++ (if E.readOnly d || not d.writable then
+                       " [RO]"
+
+                   else
+                       "")
+                ++ (if d.diskChanged then
+                       " [changed on disk]"
+
+                   else
+                       "")
+                ++ (case d.recovery of
+
+                       Just _ ->
+                           " [recover?]"
+
+                       Nothing ->
+                           "")
+        ending =
+            if d.crlf then
+                "  CRLF"
 
             else
                 ""
@@ -966,7 +1004,7 @@ statusLine m =
                 t ->
                     "  " ++ t
         right =
-            pending ++ diagText ++ lspText ++ "  "
+            pending ++ diagText ++ lspText ++ ending ++ "  "
                 ++ String.fromInt (h.line + 1)
                 ++ ":"
                 ++ String.fromInt (h.col + 1)
