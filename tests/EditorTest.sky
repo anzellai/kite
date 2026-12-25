@@ -783,6 +783,7 @@ tests =
     , Test.suite "paths, quit, messages, binary, wide" miscTests
     , Test.suite "Insert-mode key sequences" sequenceTests
     , Test.suite "repeat with ." repeatTests
+    , Test.suite "file digest after the first screen" digestTests
     ]
 
 
@@ -988,4 +989,131 @@ repeatTests =
                   plainKeys = run "ia<ret>b<esc>." (start "abc\n")
               in
                   Test.equal ( Normal, lines plainKeys ) ( m.mode, lines m ))
+    ]
+
+
+{-| A file read with its stamp but no digest yet (no recovery file). -}
+loadedNoDigest : String -> ( E.Model, List Effect )
+loadedNoDigest content =
+    E.update
+        (FileLoaded
+            { path = "d.txt", line = 0, col = 0 }
+            (Ok
+                { text = Just content
+                , stamp =
+                    Just
+                        { mtime = 100
+                        , size = String.length content
+                        , digest = ""
+                        }
+                , writable = True
+                , recover = Nothing
+                }))
+        (start "")
+
+
+diskOf : E.Model -> Maybe E.Stamp
+diskOf m =
+    (E.currentDoc m).disk
+
+
+hashes : List Effect -> List { docId : Int, mtime : Int, size : Int, text : String }
+hashes effs =
+    List.filterMap
+        (\e ->
+            case e of
+
+                HashText h ->
+                    Just h
+
+                _ ->
+                    Nothing)
+        effs
+
+
+digestTests : List Test
+digestTests =
+    [ Test.test
+          "a read without a digest asks for the hash of the bytes it read"
+          (\_ ->
+              let
+                  ( m, effs ) = loadedNoDigest "a\nb\n"
+              in
+                  Test.equal
+                      [ { docId = (E.currentDoc m).id
+                        , mtime = 100
+                        , size = 4
+                        , text = "a\nb\n"
+                        }
+                      ]
+                      (hashes effs))
+    , Test.test
+          "the hash goes into the stamp of that read"
+          (\_ ->
+              let
+                  ( m, _ ) = loadedNoDigest "a\nb\n"
+                  id = (E.currentDoc m).id
+                  ( m2, _ ) =
+                      E.update
+                          (DiskHashed
+                              { docId = id
+                              , mtime = 100
+                              , size = 4
+                              , digest = "abc"
+                              })
+                          m
+              in
+                  Test.equal
+                      (Just { mtime = 100, size = 4, digest = "abc" })
+                      (diskOf m2))
+    , Test.test
+          "a hash of an older read does not replace a newer stamp"
+          (\_ ->
+              let
+                  ( m, _ ) = loadedNoDigest "a\nb\n"
+                  id = (E.currentDoc m).id
+                  ( m2, _ ) =
+                      E.update
+                          (DiskHashed
+                              { docId = id
+                              , mtime = 99
+                              , size = 4
+                              , digest = "old"
+                              })
+                          m
+              in
+                  Test.equal
+                      (Just { mtime = 100, size = 4, digest = "" })
+                      (diskOf m2))
+    , Test.test
+          "a read that has its digest asks for no hash"
+          (\_ ->
+              let
+                  ( _, effs ) =
+                      E.update
+                          (FileLoaded
+                              { path = "d.txt", line = 0, col = 0 }
+                              (Ok
+                                  { text = Just "x\n"
+                                  , stamp =
+                                      Just { mtime = 1, size = 2, digest = "d" }
+                                  , writable = True
+                                  , recover = Nothing
+                                  }))
+                          (start "")
+              in
+                  Test.equal [] (hashes effs))
+    , Test.test
+          "mixed line endings still give one note, from the one decode"
+          (\_ ->
+              let
+                  ( m, _ ) = loadedNoDigest "a\r\nb\nc\r\n"
+              in
+                  Test.equal
+                      ( True, True )
+                      ( String.contains
+                            "mixed line endings (2 CRLF, 1 LF)"
+                            m.message
+                      , (E.currentDoc m).crlf
+                      ))
     ]

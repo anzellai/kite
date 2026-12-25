@@ -85,7 +85,9 @@ byte for byte.
 ## Changes on disk
 
 Kite keeps the modification time, size and SHA-256 of a file as it read or
-last wrote it.
+last wrote it. The SHA-256 of a read is computed just after the first screen
+is drawn, so it does not slow the open; in the few milliseconds before it is
+known, the time and size alone decide whether the file changed.
 
 - Every 2 seconds (and before each `kite mcp` call) Kite reads the time and
   size of each open file. When they changed and the bytes did too, the status

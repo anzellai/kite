@@ -111,7 +111,9 @@ type alias Snap =
     }
 
 {-| What Kite knows of a file on disk: its modification time (ms), its size
-and the SHA-256 of its bytes. -}
+and the SHA-256 of its bytes. The digest is "" until it is known: a file read
+without a recovery file is hashed after the first screen (`HashText`), so the
+hash is not on the path to the first paint. -}
 type alias Stamp =
     { mtime : Int
     , size : Int
@@ -298,6 +300,7 @@ type Effect
     | RemoveRecover String
     | StatFiles (List { docId : Int, path : String, stamp : Stamp })
     | ReloadFile { docId : Int, path : String }
+    | HashText { docId : Int, mtime : Int, size : Int, text : String }
 
 {-| What a write expects to find on disk: anything (`:w!`, another path), the
 file as Kite last read or wrote it, or no file (a new buffer). -}
@@ -342,6 +345,7 @@ type Msg
     | CheckDisk
     | DiskStats (List { docId : Int, path : String, stamp : Maybe Stamp })
     | FileReloaded Int (Result Error Loaded)
+    | DiskHashed { docId : Int, mtime : Int, size : Int, digest : String }
 
 type alias Model =
     { docs : List Doc
@@ -751,6 +755,9 @@ step msg m =
 
         DiskStats stats ->
             plain (List.foldl onDiskStat m stats)
+
+        DiskHashed h ->
+            plain (onDiskHashed h m)
 
         FileReloaded docId result ->
             onReloaded docId result m
@@ -4030,8 +4037,9 @@ onFileRead t result m =
 
 
 {-| A buffer for a file's text: the line ending, the indent style and the
-binary flag come from the text. -}
-docFromText : Int -> String -> String -> Model -> Doc
+binary flag come from the text. The text is decoded once; the note for mixed
+line endings (or "") comes from the same pass. -}
+docFromText : Int -> String -> String -> Model -> ( Doc, String )
 docFromText id path text m =
     if isBinary text then
         let
@@ -4043,43 +4051,38 @@ docFromText id path text m =
                     (text == "" || String.endsWith "\n" text)
                     False
         in
-            { fresh | binary = True }
+            ( { fresh | binary = True }, "" )
 
     else
         let
             dec = Buffer.decode text
             fresh = newDoc id path dec.buffer dec.finalNewline False
         in
-            { fresh
-                | crlf = dec.crlf
-                , indent = detectIndent path m.config.editor.tabWidth dec.buffer
-            }
+            ( { fresh
+                  | crlf = dec.crlf
+                  , indent =
+                      detectIndent path m.config.editor.tabWidth dec.buffer
+              }
+            , mixedNote dec
+            )
 
 
 {-| The note for mixed line endings, or "". -}
-mixedNote : String -> String
-mixedNote text =
-    if isBinary text then
-        ""
+mixedNote : { a | crlf : Bool, crlfBreaks : Int, lfBreaks : Int } -> String
+mixedNote dec =
+    if dec.crlfBreaks > 0 && dec.lfBreaks > 0 then
+        "mixed line endings (" ++ String.fromInt dec.crlfBreaks ++ " CRLF, "
+            ++ String.fromInt dec.lfBreaks
+            ++ " LF): a write uses "
+            ++ (if dec.crlf then
+                   "CRLF"
+
+               else
+                   "LF")
+            ++ " for every line (:line-ending to change)"
 
     else
-        let
-            dec = Buffer.decode text
-        in
-            if dec.crlfBreaks > 0 && dec.lfBreaks > 0 then
-                "mixed line endings (" ++ String.fromInt dec.crlfBreaks
-                    ++ " CRLF, "
-                    ++ String.fromInt dec.lfBreaks
-                    ++ " LF): a write uses "
-                    ++ (if dec.crlf then
-                           "CRLF"
-
-                       else
-                           "LF")
-                    ++ " for every line (:line-ending to change)"
-
-            else
-                ""
+        ""
 
 
 onFileLoaded : { path : String, line : Int, col : Int } -> Result Error Loaded -> Model -> ( Model, List Effect )
@@ -4095,7 +4098,7 @@ onFileLoaded t result m =
                 Ok loaded ->
                     let
                         id = m.nextId
-                        base =
+                        ( base, mixed ) =
                             case loaded.text of
 
                                 Just text ->
@@ -4111,18 +4114,15 @@ onFileLoaded t result m =
                                                 True
                                                 True
                                     in
-                                        { fresh
-                                            | indent =
-                                                detectIndent
-                                                    t.path
-                                                    m.config.editor.tabWidth
-                                                    fresh.buffer
-                                        }
-                        written =
-                            Buffer.toTextWith
-                                base.crlf
-                                base.finalNewline
-                                base.buffer
+                                        ( { fresh
+                                              | indent =
+                                                  detectIndent
+                                                      t.path
+                                                      m.config.editor.tabWidth
+                                                      fresh.buffer
+                                          }
+                                        , ""
+                                        )
                         found =
                             Maybe.andThen parseRecover loaded.recover
                                 |> Maybe.andThen
@@ -4140,7 +4140,14 @@ onFileLoaded t result m =
                             case found of
 
                                 Just r ->
-                                    if (loaded.text /= Nothing && r.text == written)
+                                    -- The buffer's text is built only when
+                                    -- there is a recovery file to compare.
+                                    if (loaded.text /= Nothing
+                                        && r.text
+                                               == Buffer.toTextWith
+                                                      base.crlf
+                                                      base.finalNewline
+                                                      base.buffer)
                                         || base.binary then
                                         ( Nothing, True )
 
@@ -4184,10 +4191,6 @@ onFileLoaded t result m =
                         lineInfo =
                             " (" ++ String.fromInt (Buffer.lineCount doc.buffer)
                                 ++ " lines)"
-                        mixed =
-                            Maybe.withDefault
-                                ""
-                                (Maybe.map mixedNote loaded.text)
                         note =
                             case loaded.text of
 
@@ -4233,7 +4236,7 @@ onFileLoaded t result m =
                             else
                                 []
                     in
-                        ( m5, cleanup ++ attach )
+                        ( m5, cleanup ++ attach ++ hashLater id loaded )
 
                 Err e ->
                     plain
@@ -4622,7 +4625,8 @@ onReloaded docId result m =
 
                         Just text ->
                             let
-                                fresh = docFromText d.id d.path text m
+                                ( fresh, _ ) =
+                                    docFromText d.id d.path text m
                                 d1 = snapshot d
                                 d2 =
                                     modify
@@ -4641,13 +4645,13 @@ onReloaded docId result m =
                                             , diskChanged = False
                                         }
                             in
-                                plain
-                                    (say
-                                        ("reloaded " ++ d.path
-                                            ++ " (u undoes it)")
-                                        (setDoc
-                                            { d2 | savedVersion = d2.version }
-                                            m))
+                                ( say
+                                      ("reloaded " ++ d.path ++ " (u undoes it)")
+                                      (setDoc
+                                          { d2 | savedVersion = d2.version }
+                                          m)
+                                , hashLater d.id loaded
+                                )
 
                         Nothing ->
                             plain
@@ -4665,6 +4669,53 @@ onReloaded docId result m =
 
         [] ->
             plain m
+
+
+{-| The effect that hashes a file's bytes after the first screen, when the
+read left the digest out (see `Stamp`). -}
+hashLater : Int -> Loaded -> List Effect
+hashLater docId loaded =
+    case ( loaded.text, loaded.stamp ) of
+
+        ( Just text, Just st ) ->
+            if st.digest == "" then
+                [ HashText
+                      { docId = docId
+                      , mtime = st.mtime
+                      , size = st.size
+                      , text = text
+                      }
+                ]
+
+            else
+                []
+
+        _ ->
+            []
+
+
+{-| The digest of the bytes a buffer was read from. It goes in only when the
+buffer's stamp is still the one of that read: a later read or write has its
+own digest. -}
+onDiskHashed : { docId : Int, mtime : Int, size : Int, digest : String } -> Model -> Model
+onDiskHashed h m =
+    case List.filter (\d -> d.id == h.docId) m.docs of
+
+        d :: _ ->
+            case d.disk of
+
+                Just st ->
+                    if st.digest == "" && st.mtime == h.mtime && st.size == h.size then
+                        setDoc { d | disk = Just { st | digest = h.digest } } m
+
+                    else
+                        m
+
+                Nothing ->
+                    m
+
+        [] ->
+            m
 
 
 {-| A file's stamp, read on idle: a change of its bytes marks the buffer and

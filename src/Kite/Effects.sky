@@ -59,6 +59,19 @@ perform effect =
                 (readLoaded r.path "" |> Task.toResult
                     |> Task.map (FileReloaded r.docId))
 
+        HashText h ->
+            -- Lazy: the hash runs when the front end runs the task, after the
+            -- update that asked for it has drawn its screen.
+            Just
+                (Task.lazy
+                    (\_ ->
+                        DiskHashed
+                            { docId = h.docId
+                            , mtime = h.mtime
+                            , size = h.size
+                            , digest = Crypto.sha256 h.text
+                            }))
+
         RunShell r ->
             Just
                 (Process.command r.program |> Process.withArgs r.args
@@ -100,7 +113,10 @@ perform effect =
 
 
 {-| A file with its stamp and its recovery file (when `recoverFile` names
-one that exists). A file that does not exist reads as `text = Nothing`. -}
+one that exists). A file that does not exist reads as `text = Nothing`. The
+stamp's digest is computed here only when there is a recovery file (the
+editor compares it at once); otherwise it is "" and the editor asks for it
+with `HashText` after the first screen. -}
 readLoaded : String -> String -> Task Error E.Loaded
 readLoaded path recoverFile =
     let
@@ -131,7 +147,12 @@ readLoaded path recoverFile =
                         Just
                             { mtime = info.modified
                             , size = info.size
-                            , digest = Crypto.sha256 text
+                            , digest =
+                                if recover == Nothing then
+                                    ""
+
+                                else
+                                    Crypto.sha256 text
                             }
                     , writable = ownerWritable info.mode
                     , recover = recover
@@ -253,7 +274,16 @@ sameOnDisk path expect =
             let
                 there <- exists path
             in
-                if there then
+                if there && st.digest == "" then
+                    -- The digest of the read is not known yet (it is computed
+                    -- just after the first screen): the time and size decide.
+                    let
+                        info <- File.stat path
+                    in
+                        Task.succeed
+                            (info.modified == st.mtime && info.size == st.size)
+
+                else if there then
                     let
                         text <- File.readFile path
                     in
