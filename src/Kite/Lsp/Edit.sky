@@ -73,24 +73,27 @@ toCol enc line character =
         min character (String.length line)
 
     else
-        let
-            go cs u col =
-                case cs of
+        toColGo enc character (String.toList line) 0 0
 
-                    [] ->
-                        col
 
-                    c :: rest ->
-                        let
-                            next = u + units enc c
-                        in
-                            if next > character then
-                                col
+{-| The walk of `toCol` over the characters (constant stack, for a server
+column far along a long line). -}
+toColGo : String -> Int -> List Char -> Int -> Int -> Int
+toColGo enc character cs u col =
+    case cs of
 
-                            else
-                                go rest next (col + 1)
-        in
-            go (String.toList line) 0 0
+        [] ->
+            col
+
+        c :: rest ->
+            let
+                next = u + units enc c
+            in
+                if next > character then
+                    col
+
+                else
+                    toColGo enc character rest next (col + 1)
 
 
 {-| The server `character` of a code point column on `line`. -}

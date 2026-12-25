@@ -124,25 +124,34 @@ unsafeCut s i =
 
 {-| Cut a text into pieces of about `pieceTarget` code points, at safe
 places. O(n): the slices walk from the runtime's index of the string. -}
+{-| The pieces of `s` from `i` (constant stack over a line of any length). -}
+cutGo : String -> Int -> Int -> List Piece -> List Piece
+cutGo s total i acc =
+    if i >= total then
+        List.reverse acc
+
+    else
+        let
+            end = safeCut s total (min total (i + pieceTarget)) 64
+        in
+            cutGo s total end (mkPiece (String.slice i end s) :: acc)
+
+
+{-| A cut point at or after `i` that does not split a cluster (at most `tries`
+steps on). -}
+safeCut : String -> Int -> Int -> Int -> Int
+safeCut s total i tries =
+    if i >= total || tries <= 0 || not (unsafeCut s i) then
+        i
+
+    else
+        safeCut s total (i + 1) (tries - 1)
+
+
 cut : String -> List Piece
 cut s =
     let
         total = String.length s
-        safe i tries =
-            if i >= total || tries <= 0 || not (unsafeCut s i) then
-                i
-
-            else
-                safe (i + 1) (tries - 1)
-        go i acc =
-            if i >= total then
-                List.reverse acc
-
-            else
-                let
-                    end = safe (min total (i + pieceTarget)) 64
-                in
-                    go end (mkPiece (String.slice i end s) :: acc)
     in
         if s == "" then
             []
@@ -151,7 +160,7 @@ cut s =
             [ mkPiece s ]
 
         else
-            go 0 []
+            cutGo s total 0 []
 
 
 count : (Piece -> Bool) -> List Piece -> Int

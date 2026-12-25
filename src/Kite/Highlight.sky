@@ -158,56 +158,61 @@ with the server's legend. Columns are in the server's units; `toCol` turns a
 (line, unit column) into a column of the buffer. -}
 decodeSemantic : List String -> List String -> (Int -> Int -> Int) -> List Int -> List Token
 decodeSemantic types mods toCol data =
-    let
-        typeArr = Array.fromList types
-        modArr = Array.fromList mods
-        modNames bits =
-            List.filterMap
-                (\i ->
-                    if modBy 2 (bits // pow2 i) == 1 then
-                        Array.get i modArr
+    semGo (Array.fromList types) (Array.fromList mods) toCol data 0 0 []
+
+
+{-| The modifier names of a bit set. -}
+semModNames : Array.Array String -> Int -> List String
+semModNames modArr bits =
+    List.filterMap
+        (\i ->
+            if modBy 2 (bits // pow2 i) == 1 then
+                Array.get i modArr
+
+            else
+                Nothing)
+        (List.range 0 (Array.length modArr - 1))
+
+
+{-| The walk of `decodeSemantic` over the five-number groups (constant
+stack: a large file sends millions of numbers). -}
+semGo : Array.Array String -> Array.Array String -> (Int -> Int -> Int) -> List Int -> Int -> Int -> List Token -> List Token
+semGo typeArr modArr toCol xs line col acc =
+    case xs of
+
+        dl :: ds :: len :: ty :: md :: rest ->
+            let
+                l = line + dl
+                c =
+                    if dl == 0 then
+                        col + ds
 
                     else
-                        Nothing)
-                (List.range 0 (Array.length modArr - 1))
-        go xs line col acc =
-            case xs of
+                        ds
+                kind =
+                    kindOf
+                        (Maybe.withDefault "" (Array.get ty typeArr))
+                        (if md == 0 then
+                            []
 
-                dl :: ds :: len :: ty :: md :: rest ->
-                    let
-                        l = line + dl
-                        c =
-                            if dl == 0 then
-                                col + ds
+                        else
+                            semModNames modArr md)
+                acc2 =
+                    if kind == "" || len <= 0 then
+                        acc
 
-                            else
-                                ds
-                        kind =
-                            kindOf
-                                (Maybe.withDefault "" (Array.get ty typeArr))
-                                (if md == 0 then
-                                    []
+                    else
+                        { line = l
+                        , start = toCol l c
+                        , end = toCol l (c + len)
+                        , kind = kind
+                        }
+                            :: acc
+            in
+                semGo typeArr modArr toCol rest l c acc2
 
-                                else
-                                    modNames md)
-                        acc2 =
-                            if kind == "" || len <= 0 then
-                                acc
-
-                            else
-                                { line = l
-                                , start = toCol l c
-                                , end = toCol l (c + len)
-                                , kind = kind
-                                }
-                                    :: acc
-                    in
-                        go rest l c acc2
-
-                _ ->
-                    List.reverse acc
-    in
-        go data 0 0 []
+        _ ->
+            List.reverse acc
 
 
 pow2 : Int -> Int

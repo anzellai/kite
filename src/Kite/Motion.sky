@@ -367,39 +367,74 @@ lineEndCol buf l =
 findChar : FindKind -> String -> Buffer -> Pos -> Maybe Pos
 findChar kind ch buf h =
     let
-        -- On a long line, the 64 Ki code points each side of the head.
-        ( line, start ) =
-            if Buffer.isLong h.line buf then
-                ( Buffer.sliceLine
-                      h.line
-                      (max 0 (h.col - 65536))
-                      (h.col + 65536)
-                      buf
-                , max 0 (h.col - 65536)
-                )
-
-            else
-                ( Buffer.get h.line buf, 0 )
-        idxs = List.map (\i -> i + start) (String.indexes ch line)
+        len = Buffer.lineLength h.line buf
+        at i = pos h.line i
     in
-        case kind of
+        if ch == "" then
+            Nothing
 
-            FindNext ->
-                List.head (List.filter (\i -> i > h.col) idxs)
-                    |> Maybe.map (\i -> pos h.line i)
+        else
+            case kind of
 
-            TillNext ->
-                List.head (List.filter (\i -> i > h.col + 1) idxs)
-                    |> Maybe.map (\i -> pos h.line (i - 1))
+                FindNext ->
+                    Maybe.map at (findColFwd buf h.line len ch (h.col + 1))
 
-            FindPrev ->
-                List.head (List.reverse (List.filter (\i -> i < h.col) idxs))
-                    |> Maybe.map (\i -> pos h.line i)
+                TillNext ->
+                    Maybe.map
+                        (\i -> at (i - 1))
+                        (findColFwd buf h.line len ch (h.col + 2))
 
-            TillPrev ->
-                List.head
-                    (List.reverse (List.filter (\i -> i < h.col - 1) idxs))
-                    |> Maybe.map (\i -> pos h.line (i + 1))
+                FindPrev ->
+                    Maybe.map at (findColBwd buf h.line ch h.col)
+
+                TillPrev ->
+                    Maybe.map
+                        (\i -> at (i + 1))
+                        (findColBwd buf h.line ch (h.col - 1))
+
+
+{-| The first column at or after `from` where `ch` is, on line `l` (of length
+`len`). The line is read in windows of 64 Ki code points, one after the
+other, so a far target on a line of millions of characters is found and the
+stack stays constant. -}
+findColFwd : Buffer -> Int -> Int -> String -> Int -> Maybe Int
+findColFwd buf l len ch from =
+    if from >= len then
+        Nothing
+
+    else
+        case String.indexes ch (Buffer.sliceLine l from (from + findWindow) buf) of
+
+            i :: _ ->
+                Just (from + i)
+
+            [] ->
+                findColFwd buf l len ch (from + findWindow)
+
+
+{-| The last column before `upto` where `ch` is, on line `l`. -}
+findColBwd : Buffer -> Int -> String -> Int -> Maybe Int
+findColBwd buf l ch upto =
+    if upto <= 0 then
+        Nothing
+
+    else
+        let
+            start = max 0 (upto - findWindow)
+        in
+            case List.reverse
+                     (String.indexes ch (Buffer.sliceLine l start upto buf)) of
+
+                i :: _ ->
+                    Just (start + i)
+
+                [] ->
+                    findColBwd buf l ch start
+
+
+findWindow : Int
+findWindow =
+    65536
 
 
 isBlankLine : Buffer -> Int -> Bool
@@ -751,18 +786,9 @@ paragraphObject inner buf l =
         last = Buffer.lineCount buf - 1
         blank = isBlankLine buf l
         same i = isBlankLine buf i == blank
-        up i =
-            if i > 0 && same (i - 1) then
-                up (i - 1)
-
-            else
-                i
-        down pred i =
-            if i < last && pred (i + 1) then
-                down pred (i + 1)
-
-            else
-                i
+        -- Constant stack: a paragraph may have a million lines.
+        up i = skipLines (-1) 0 (\j -> same (j - 1)) i
+        down pred i = skipLines 1 last (\j -> pred (j + 1)) i
         a = up l
         z = down same l
         z2 =

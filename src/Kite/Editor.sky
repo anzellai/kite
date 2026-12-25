@@ -1309,6 +1309,22 @@ regexEscape s =
 {-| Helix `s`: the first match of a regex inside the selection becomes the
 selection (Kite has one selection, so the later matches are reached with
 `n`, as the pattern becomes the search). -}
+{-| The position after the characters `cs`, from `p` (constant stack). -}
+walkChars : Pos -> List Char -> Pos
+walkChars p cs =
+    case cs of
+
+        c :: rest ->
+            if c == '\n' then
+                walkChars (pos (p.line + 1) 0) rest
+
+            else
+                walkChars { p | col = p.col + 1 } rest
+
+        [] ->
+            p
+
+
 selectRegex : String -> Model -> Model
 selectRegex pattern m =
     case Regex.fromString pattern of
@@ -1326,19 +1342,7 @@ selectRegex pattern m =
                         (List.filter
                             (\mt -> mt.match /= "")
                             (Regex.findAllMatches re text))
-                walk p cs =
-                    case cs of
-
-                        c :: rest ->
-                            if c == '\n' then
-                                walk (pos (p.line + 1) 0) rest
-
-                            else
-                                walk { p | col = p.col + 1 } rest
-
-                        [] ->
-                            p
-                at n = walk from (String.toList (String.left n text))
+                at n = walkChars from (String.toList (String.left n text))
             in
                 case found of
 
@@ -4107,24 +4111,101 @@ verticalBy : Int -> Model -> Model
 verticalBy n m =
     if m.config.editor.wrap then
         let
-            go i x =
-                if i <= 0 then
-                    x
-
-                else
-                    let
-                        y = screenMove (n > 0) x
-                    in
-                        if (currentDoc y).sel.head == (currentDoc x).sel.head then
-                            y
-
-                        else
-                            go (i - 1) y
+            down = n > 0
         in
-            go (abs n) m
+            if abs n > 64 then
+                screenMovesFast down (abs n) m
+
+            else
+                screenMoves down (abs n) m
 
     else
         moveVertical n m
+
+
+{-| A large count of screen-line moves: walk the lines by their row counts,
+then place the cursor once (the cell in its row stays the one it started
+in). Constant stack and one row count per line: `999999j` on a million lines
+takes well under a second. -}
+screenMovesFast : Bool -> Int -> Model -> Model
+screenMovesFast down n m =
+    let
+        d = currentDoc m
+        buf = d.buffer
+        tw = m.config.editor.tabWidth
+        w = max 1 (textWidth m d)
+        h = d.sel.head
+        dc = Buffer.displayCol tw h.line h.col buf
+        ( l2, r2 ) =
+            screenRowsWalk m d down (Buffer.lineCount buf) n h.line (dc // w)
+        ( c, _ ) = Buffer.colAtDisplay tw l2 (r2 * w + modBy w dc) buf
+        p = S.clampNormal buf (pos l2 c)
+    in
+        setDoc
+            { d
+                | sel =
+                    if m.extend then
+                        S.range d.sel.anchor p
+
+                    else
+                        S.single p
+                , wantCol = p.col
+            }
+            m
+
+
+{-| `k` rows on from row `r` of line `l`: the line and the row reached. It
+stops at the first row of the buffer or the last. -}
+screenRowsWalk : Model -> Doc -> Bool -> Int -> Int -> Int -> Int -> ( Int, Int )
+screenRowsWalk m d down count k l r =
+    if k <= 0 then
+        ( l, r )
+
+    else if down then
+        let
+            left = wrapRows m d l - 1 - r
+        in
+            if k <= left then
+                ( l, r + k )
+
+            else if l + 1 >= count then
+                ( l, r + left )
+
+            else
+                screenRowsWalk m d down count (k - left - 1) (l + 1) 0
+
+    else if k <= r then
+        ( l, r - k )
+
+    else if l <= 0 then
+        ( l, 0 )
+
+    else
+        screenRowsWalk
+            m
+            d
+            down
+            count
+            (k - r - 1)
+            (l - 1)
+            (wrapRows m d (l - 1) - 1)
+
+
+{-| `i` screen-line moves (constant stack: `1000000j` with wrap on). -}
+screenMoves : Bool -> Int -> Model -> Model
+screenMoves down i x =
+    if i <= 0 then
+        x
+
+    else
+        let
+            y = screenMove down x
+        in
+            if (currentDoc y).sel.head == (currentDoc x).sel.head then
+                y
+
+            else
+                screenMoves down (i - 1) y
 
 
 {-| The display width of a line, in cells. -}
@@ -4142,8 +4223,15 @@ wrapRows : Model -> Doc -> Int -> Int
 wrapRows m d l =
     let
         w = max 1 (textWidth m d)
+        len = Buffer.lineLength l d.buffer
     in
-        max 1 ((lineCells m d l + w - 1) // w)
+        -- A line too short to fill a row even if every character were a tab
+        -- or a wide character is one row; it is not measured.
+        if len * max 2 m.config.editor.tabWidth <= w then
+            1
+
+        else
+            max 1 ((lineCells m d l + w - 1) // w)
 
 
 {-| One screen line down (or up) with soft wrap: the same cell of the next
@@ -5216,44 +5304,46 @@ awaitKey aw ch n m =
 
 {-| A text object with a count: `2mi(` is inside the second bracket pair
 out from the cursor. A count on a word, paragraph or quote object is one. -}
+{-| The `n`th bracket pair out from `p` (step `i`; constant stack). -}
+climbObject : Int -> String -> Buffer -> Int -> Pos -> Maybe Sel
+climbObject n ch buf i p =
+    case Motion.textObject False ch buf (S.single p) of
+
+        Just s ->
+            if i >= n then
+                Just s
+
+            else
+                let
+                    a = S.selFrom s
+                in
+                    if S.prevPos buf a == a then
+                        Nothing
+
+                    else
+                        climbObject n ch buf (i + 1) (S.prevPos buf a)
+
+        Nothing ->
+            Nothing
+
+
 objectN : Int -> Bool -> String -> Buffer -> Sel -> Maybe Sel
 objectN n inner ch buf sel =
     if n <= 1 || not (List.member ch [ "(", ")", "[", "]", "{", "}", "<", ">" ]) then
         Motion.textObject inner ch buf sel
 
     else
-        let
-            climb i p =
-                case Motion.textObject False ch buf (S.single p) of
+        case climbObject n ch buf 1 sel.head of
 
-                    Just s ->
-                        if i >= n then
-                            Just s
+            Just s ->
+                if inner then
+                    Motion.textObject True ch buf (S.single (S.selFrom s))
 
-                        else
-                            let
-                                a = S.selFrom s
-                            in
-                                if S.prevPos buf a == a then
-                                    Nothing
+                else
+                    Just s
 
-                                else
-                                    climb (i + 1) (S.prevPos buf a)
-
-                    Nothing ->
-                        Nothing
-        in
-            case climb 1 sel.head of
-
-                Just s ->
-                    if inner then
-                        Motion.textObject True ch buf (S.single (S.selFrom s))
-
-                    else
-                        Just s
-
-                Nothing ->
-                    Nothing
+            Nothing ->
+                Nothing
 
 
 selectLine : Bool -> Model -> Model
@@ -5489,31 +5579,21 @@ joinLines m =
         else
             let
                 lines = Buffer.slice a (min last b + 1) buf
-                join acc rest =
-                    case rest of
+                joinOne t acc =
+                    let
+                        tt = String.trimStart t
+                        base = String.trimEnd (Tuple.first acc)
+                    in
+                        if tt == "" then
+                            ( base, String.length base )
 
-                        [] ->
-                            acc
-
-                        t :: more ->
-                            let
-                                tt = String.trimStart t
-                                base = String.trimEnd (Tuple.first acc)
-                            in
-                                if tt == "" then
-                                    join ( base, String.length base ) more
-
-                                else
-                                    join
-                                        ( base ++ " " ++ tt
-                                        , String.length base
-                                        )
-                                        more
+                        else
+                            ( base ++ " " ++ tt, String.length base )
                 ( joined, col ) =
                     case lines of
 
                         first :: rest ->
-                            join ( first, 0 ) rest
+                            List.foldl joinOne ( first, 0 ) rest
 
                         [] ->
                             ( "", 0 )

@@ -8,6 +8,8 @@
 # 9. scroll budget of the built-in colouring on a 200,000-line .c file
 # (the built-in colouring has its own end-to-end step after step 3)
 # 10. kite mcp call budget on a 1,000,000-line file
+# 11. scan budget: every line-scanning key on a 5,000,000-character word, a
+#     10 MB line and a 1,000,000-line paragraph (constant stack, bounded time)
 # Every step has its own hard timeouts (each kite mcp call, each pty wait, a
 # watchdog on the pty run), so the run cannot hang.
 set -eu
@@ -39,4 +41,6 @@ echo "== scroll budget: 200,000-line .c with block comments (pty)"
 python3 -B -I tests/bench/scroll_budget.py kite-out/kite
 echo "== kite mcp call budget: 1,000,000 lines"
 python3 -B -I tests/bench/mcp_budget.py kite-out/kite
+echo "== scan budget: a 5,000,000-character word, a 10 MB line, 1,000,000 lines (kite mcp)"
+python3 -B -I tests/bench/long_scan_budget.py kite-out/kite
 echo "== all tests passed"

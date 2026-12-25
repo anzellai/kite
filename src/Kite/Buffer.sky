@@ -623,14 +623,18 @@ slice a b buf =
     let
         lo = max 0 a
         hi = min (lineCount buf) b
-        go i acc =
-            if i < lo then
-                acc
-
-            else
-                go (i - 1) (get i buf :: acc)
     in
-        go (hi - 1) []
+        sliceGo buf lo (hi - 1) []
+
+
+{-| Lines `lo` to `i`, built from the end (constant stack). -}
+sliceGo : Buffer -> Int -> Int -> List String -> List String
+sliceGo buf lo i acc =
+    if i < lo then
+        acc
+
+    else
+        sliceGo buf lo (i - 1) (get i buf :: acc)
 
 
 {-| Lines `a` up to (not including) `b`, each Nothing when it is a long line
@@ -643,38 +647,41 @@ shortLines a b buf =
         lo = max 0 a
         hi = min bb.count b
         ( c0, off0 ) = locate lo buf
-        go c off left acc =
-            if left <= 0 then
-                List.reverse acc
-
-            else
-                case Array.get c bb.chunks of
-
-                    Just chunk ->
-                        if off >= Array.length chunk then
-                            go (c + 1) 0 left acc
-
-                        else
-                            let
-                                r =
-                                    Maybe.withDefault "" (Array.get off chunk)
-                                v =
-                                    if ropeKey r == Nothing then
-                                        Just r
-
-                                    else
-                                        Nothing
-                            in
-                                go c (off + 1) (left - 1) (v :: acc)
-
-                    Nothing ->
-                        List.reverse acc
     in
         if hi <= lo then
             []
 
         else
-            go c0 off0 (hi - lo) []
+            shortLinesGo bb.chunks c0 off0 (hi - lo) []
+
+
+{-| The walk of `shortLines` along the chunks (constant stack). -}
+shortLinesGo : Array (Array String) -> Int -> Int -> Int -> List (Maybe String) -> List (Maybe String)
+shortLinesGo chunks c off left acc =
+    if left <= 0 then
+        List.reverse acc
+
+    else
+        case Array.get c chunks of
+
+            Just chunk ->
+                if off >= Array.length chunk then
+                    shortLinesGo chunks (c + 1) 0 left acc
+
+                else
+                    let
+                        r = Maybe.withDefault "" (Array.get off chunk)
+                        v =
+                            if ropeKey r == Nothing then
+                                Just r
+
+                            else
+                                Nothing
+                    in
+                        shortLinesGo chunks c (off + 1) (left - 1) (v :: acc)
+
+            Nothing ->
+                List.reverse acc
 
 
 -- ── Write ──────────────────────────────────────────────────────────
@@ -788,14 +795,7 @@ split : Array String -> List (Array String)
 split chunk =
     let
         n = Array.length chunk
-        go i acc =
-            if i >= n then
-                List.reverse acc
-
-            else
-                go
-                    (i + targetChunk)
-                    (Array.slice i (min n (i + targetChunk)) chunk :: acc)
+        go i acc = splitGo chunk n i acc
     in
         if n == 0 then
             []
@@ -805,6 +805,19 @@ split chunk =
 
         else
             go 0 []
+
+
+splitGo : Array String -> Int -> Int -> List (Array String) -> List (Array String)
+splitGo chunk n i acc =
+    if i >= n then
+        List.reverse acc
+
+    else
+        splitGo
+            chunk
+            n
+            (i + targetChunk)
+            (Array.slice i (min n (i + targetChunk)) chunk :: acc)
 
 
 {-| Join the new pieces between `before` and `after`. A lone piece smaller than
