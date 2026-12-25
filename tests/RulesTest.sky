@@ -119,7 +119,7 @@ enterCases =
     , ( "a.go", "x := []int{<ret>1,", "x := []int{\n\t1,\n}" )
     , ( "a.py", "def f():<ret>return 1", "def f():\n    return 1" )
     , ( "a.py", "if x:<ret>y", "if x:\n    y" )
-    , ( "a.js", "if (a) {<ret>b()", "if (a) {\n    b()\n}" )
+    , ( "a.js", "if (a) {<ret>b()", "if (a) {\n  b()\n}" )
     , ( "a.txt", "a {<ret>b", "a {\n    b\n}" )
     , ( "a.txt", "a<ret>b", "a\nb" )
     ]

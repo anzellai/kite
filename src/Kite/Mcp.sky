@@ -46,6 +46,7 @@ type alias Proc =
     { proc : Process
     , offset : Int
     , buf : String
+    , out : Queue (Maybe String)
     }
 
 type alias Session =
@@ -216,7 +217,7 @@ closeAll s0 =
             Task.sequence
                 (List.map
                     (\p ->
-                        Process.close p.proc
+                        endWriter p |> Task.andThen (\_ -> Process.close p.proc)
                             |> Task.onError (\_ -> Task.succeed ()))
                     (Dict.values s.host))
         _ <-
@@ -252,19 +253,26 @@ runEffects effects s =
                         case started of
 
                             Ok ( p, command ) ->
-                                applyThen
-                                    (E.LspStarted r.key (Ok command))
-                                    rest
-                                    { s
-                                        | host =
-                                            Dict.insert
-                                                r.key
-                                                { proc = p
-                                                , offset = 0
-                                                , buf = ""
-                                                }
-                                                s.host
-                                    }
+                                let
+                                    out <- Sync.newQueue 4096
+                                    _ <-
+                                        Task.spawn
+                                            (Task.loop (writeLoop p out) ())
+                                in
+                                    applyThen
+                                        (E.LspStarted r.key (Ok command))
+                                        rest
+                                        { s
+                                            | host =
+                                                Dict.insert
+                                                    r.key
+                                                    { proc = p
+                                                    , offset = 0
+                                                    , buf = ""
+                                                    , out = out
+                                                    }
+                                                    s.host
+                                        }
 
                             Err reason ->
                                 applyThen
@@ -276,9 +284,12 @@ runEffects effects s =
                     case Dict.get r.key s.host of
 
                         Just p ->
+                            -- The writer task sends it (see `writeLoop`): a
+                            -- server busy with a large document never holds
+                            -- the call.
                             let
                                 _ <-
-                                    Process.write p.proc (Frame.encode r.body)
+                                    Sync.push (Just (Frame.encode r.body)) p.out
                                         |> Task.toResult
                             in
                                 runEffects rest s
@@ -291,6 +302,7 @@ runEffects effects s =
 
                         Just p ->
                             let
+                                _ <- endWriter p
                                 _ <- Process.close p.proc |> Task.toResult
                             in
                                 runEffects
@@ -544,6 +556,7 @@ pumpKeys ms keys s =
                                 in
                                     if chunk.eof then
                                         let
+                                            _ <- endWriter p
                                             how <-
                                                 Process.wait p.proc
                                                     |> Task.map Host.exitText
@@ -568,6 +581,7 @@ pumpKeys ms keys s =
 
                             Err e ->
                                 let
+                                    _ <- endWriter p
                                     s4 <-
                                         applyMsgs
                                             [ E.LspExited key (Error.toString e)
@@ -580,6 +594,29 @@ pumpKeys ms keys s =
 
                 Nothing ->
                     pumpKeys ms rest s
+
+
+{-| Write what the core sends a server, in order, on a task of its own: a
+write to a server that does not read (busy with a large change) waits here,
+not in a call. `Nothing` ends the task. -}
+writeLoop : Process -> Queue (Maybe String) -> () -> Task Error (Step () ())
+writeLoop p q _ =
+    let
+        item <- Sync.pop q
+    in
+        case item of
+
+            Just (Just body) ->
+                Process.write p body |> Task.toResult
+                    |> Task.map (\_ -> Loop ())
+
+            _ ->
+                Task.succeed (Done ())
+
+
+endWriter : Proc -> Task Error ()
+endWriter p =
+    Sync.push Nothing p.out |> Task.toResult |> Task.map (\_ -> ())
 
 
 fireTimers : Session -> Task Error Session

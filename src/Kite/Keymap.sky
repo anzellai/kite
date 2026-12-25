@@ -621,8 +621,12 @@ actionNames =
       , "re-indent by the language's rules: the selection's lines, else wait for a motion (==, =ip)"
       )
     , ( "change_lines", "change whole lines, keeping the indent (as cc)" )
-    , ( "indent", "indent the selected lines" )
-    , ( "unindent", "unindent the selected lines" )
+    , ( "indent"
+      , "indent one level: the selected lines, else wait for a motion (>>, >j)"
+      )
+    , ( "unindent"
+      , "unindent one level: the selected lines, else wait for a motion (<<, <j)"
+      )
     , ( "undo", "undo" )
     , ( "redo", "redo" )
     , ( "repeat_change", "repeat the last change" )

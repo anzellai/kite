@@ -29,14 +29,28 @@ Then:
   `d/foo<Enter>`, `ciw` `ca(` `cw` (as `ce`), `2dw`, `d2w`. The status line
   (and the MCP `pending` field) shows the waiting operator (`d`, `2c`). Esc,
   or a key that is not a motion, ends it and changes nothing.
+- **Which selections the two rules below take back**: a selection that lay on
+  one line (a line break at its end counts as on the line) and that no
+  whole-line command made. So `w` `e` `b` `W` `B` `E`, a search match, `*`
+  `n` `N`, `f` `t` `F` `T`, `mi` `ma` and a one-line paste. A selection over
+  several lines (`3w`, a paste of two lines) or one made by `x`, `X` or `%`
+  is never taken back: `d` deletes it, and the next `d` is a fresh operator
+  on the new cursor, as in Helix and Vim (`xxdd` deletes two lines and waits
+  for a motion, `xxddd` deletes a third, `%dd` empties the buffer and
+  waits). The register named before the operator (`"a`, `"A` to add to it,
+  `"_` to keep nothing) and the count typed before it go to the operator Kite
+  runs: `w"ayy` yanks the line into `a`, `w"Ayy` adds it, `w"_dd` keeps the
+  registers, `w2dd` and `/foo<Enter>2dd` delete two lines, and a count after
+  the operator multiplies (`w2d3d` is six lines), as in Vim.
 - **A text object right after an explicit selection**: when `d` `c` `y` acted
   on an explicit selection and the next two keys are `i` or `a` and a
   text-object character (`w` `W` `p` `(` `)` `[` `]` `{` `}` `<` `>` `"` `'`
   `` ` ``), Kite takes the keys as the Vim operator: it puts back the text,
-  the register and the mode as they were before the operator and runs
+  the registers and the mode as they were before the operator and runs
   `diw` / `ciw` / `ya(` from Vim's cursor (after `w` or `W`, the start of the
   next word; else the head). So `wyiw` yanks the next word, `wciw` changes
-  it, `fadi(` empties the brackets. Any other key after `i` / `a` is typed or
+  it, `fadi(` empties the brackets, `w"ayiw` yanks into `a`, `w2diw` takes
+  the word and the blanks after it. Any other key after `i` / `a` is typed or
   acts as usual (`wyiz` yanks, then inserts `z`).
 - **The same operator key right after an explicit selection**: when `d` `c`
   `y` acted on an explicit selection and the next key is the same operator
@@ -55,6 +69,16 @@ Then:
 
 So a Helix user selects first and a Vim user types the operator first, and
 both get what they expect: `d` never deletes one character and moves on.
+
+The same rule holds for the other operators: `>` and `<` (indent, unindent),
+`=` (re-indent), `gU` `gu` `g~` (upper case, lower case, toggle case). With an
+explicit selection they act on it at once (`x>`, `wgU`, `xx=`); after a plain
+cursor move they wait for a motion or a text object, and the key again (or
+`U` `u` `~` after `gU` `gu` `g~`) works on whole lines: `>>` and `<<` move
+the line one level, `3>>` three lines, `>j`, `>ip`, `==`, `=G`, `gUiw`,
+`gUU`, `guu`, `g~~`, `g~w`. `u` after one puts the cursor back where it
+started, and `.` repeats it from Vim's cursor (also after a selecting motion:
+`gUiw` then `w` then `.` upper-cases the next word).
 `dd` deletes the line, `cc` keeps its indent. `j` `k` `gg` `G` and the page
 keys make the operator work on whole lines; `h` `l` `b` `0` `^` `F` `T` `{`
 `}` and searches stop before their far end (Vim's exclusive motions); `dw` on
@@ -110,11 +134,13 @@ inside a count (`10j`); alone it is "line start".
 | `3n` `3N` | the 3rd next / previous match |
 | `2]d` `2[d`, `2gn` `2gp`, `2C-o` `2C-i` | 2 diagnostics, buffers, jumps |
 | `3x`, `3X` | select 3 lines (down / up); `3xd` deletes them |
-| `2>` `2<` | indent / unindent 2 levels |
+| `3>>` `3<<`, `3==`, `2gUU` | indent / unindent / re-indent / upper-case 3 lines; on a selection, `2>` `2<` indent / unindent it 2 levels |
+| `2diw`, `3daw` | a word object counts words and the runs of blanks between them (Vim): `2diw` is the word and the blanks after it, `2daw` two words with their blanks, on the cursor's line |
+| `3S` | change 3 lines (as `3cc`) |
 | `3@a`, `2@@` | play a macro 3 times (also a macro with a search in it) |
 | `3rx` | replace 3 characters with `x` |
 | `3gcc` | toggle the comment of 3 lines |
-| `2mi(`, `2ma{` | the 2nd bracket pair out from the cursor |
+| `2mi(`, `2ma{` | the 2nd bracket pair out from the cursor (a word object with a count: see `2diw` above) |
 | `2"ayy`, `"a2yy` | a count before or after the register |
 | `3dd`, `2yy`, `2cc`, `2dw`, `d3w` | an operator over lines or motions (the counts multiply: `2d3w` is six words) |
 | `3J` | join 3 lines into one |
@@ -193,17 +219,26 @@ there at once.
 | `p` / `P` | paste after / before the selection (a yank that ends in a line break pastes as lines below / above) |
 | `r` + char | replace every selected character |
 | `D` / `C` | delete / change to the line end |
+| `S` | change the whole line, keeping its indent (Vim's `S`, as `cc`); on a selection, its lines |
 | `Y` | yank the whole line(s) |
 | `J` | join the selected lines (or this line and the next) |
-| `~` | toggle case |
-| `>` / `<` | indent / unindent the selected lines by one level of the file's indent style: a tab line gets a tab, a space line the space unit ([files.md](files.md#indent-style)) |
+| `~` | toggle the case of the selection (or of the character under the cursor) |
+| `gU` / `gu` / `g~` | upper case / lower case / toggle case: the selection, else wait for a motion (`gUiw`, `gUU`, `guu`, `g~~`) |
+| `>` / `<` | indent / unindent by one level of the file's indent style: a tab line gets a tab, a space line the space unit ([files.md](files.md#indent-style)). The selected lines, else wait for a motion: `>>` `<<` the line, `>j`, `>ip` |
+| `=` | re-indent by the language's rules (the indent Enter would give, a closer back to its block, a Go `case` at its `switch`; in Python a line only moves in under a `:` line): the selected lines, else wait for a motion (`==`, `=G`, `=ip`). One undo step |
 | `u` / `U`, `C-r` | undo / redo (an Insert session is one step) |
 | `+` / `-`, `C-x` | add / take the count (1 by default) to the number at or after the cursor on its line (a `-` before the digits is its sign; leading zeros stay). `C-a` is line start, not increment: see Move |
 | `R` | Replace mode: typing goes over the text (Backspace puts it back); status `REP` |
 | `&` | repeat the last `:s` on the cursor line |
 | `q` + reg, `q` | record a macro into a register (`a`-`z`, `0`-`9`), `q` again stops |
 | `@` + reg, `@@` | play a macro (a count plays it that many times), `@@` the last one |
-| `"` + reg | the register of the next yank, delete or paste: `a`-`z` (`A`-`Z` adds to it), `0`-`9`, `_` (keeps nothing), `+` (the system clipboard) |
+| `"` + reg | the register of the next yank, delete or paste: `a`-`z` (`A`-`Z` adds to it), `0`-`9`, `-`, `_` (keeps nothing), `+` (the system clipboard) |
+
+The numbered registers work as in Vim: `"0` holds the last yank made with no
+register named; a delete or change of text with a line break in it moves
+`"1`-`"8` to `"2`-`"9` and goes to `"1` (also when a register was named); a
+smaller delete with no register named goes to `"-`. `"_` writes none of
+them.
 | `ZZ` / `ZQ` | write if changed and quit (`:x`) / quit and drop changes (`:q!`) |
 | `C-z` | not supported yet: the Sky terminal runtime cannot give the terminal back and take it again, so Kite says so and stays |
 | `.` | repeat the last change; when the change acted on a selection made just before it (`wd`, `xd`, `miwc`), the selection keys repeat too |
@@ -220,7 +255,7 @@ there at once.
 |---|---|
 | `i` / `a` | insert before / after the selection |
 | `I` / `A` | insert at the first non-blank / at the line end |
-| `o` / `O` | open a line below / above, indented as Enter would: `o` after a line that opens a block (`func f() {`, `if x:`) is one level deeper, `O` above a line that closes one (`}`, `end`) is one level deeper than it |
+| `o` / `O` | open a line below / above, indented as Enter would: `o` after a line that opens a block (`func f() {`, `if x:`) is one level deeper, `O` above a line that closes one (`}`, `end`) is one level deeper than it. On a comment line both go on with the comment (`// `, `# `), and `o` on a Markdown list item or quote goes on with it (`O` too, except a numbered item); an empty comment or item does not go on |
 
 In Insert mode: text, Backspace (in indentation made of spaces it goes back
 to the previous indent stop, as Vim's softtabstop), Delete, Enter (keeps the
@@ -257,29 +292,55 @@ noauto-pairs` for this session):
 - After Enter split such a pair, typing the same closer on the line above it
   steps over the closer Kite put there (the cursor goes after it, and a line
   holding only blanks goes away), also with a `;` `,` `)` after it (`});`).
-  Kite remembers which closers it put in: a closer that was in the file
-  before is never stepped over.
+  Kite remembers every closer it put in (nested blocks each have theirs, the
+  nearest below the cursor is the one), also after Esc and back in Insert
+  mode (`o}`, `i}`), so `func f() {`, `if a {`, `b()`, `}`, `}` ends with two
+  closers, not four. A closer that was in the file before is never stepped
+  over: Kite forgets its records of a buffer when a change it does not follow
+  (a delete, a paste, `u`, `U`) changes the number of lines.
 
 Indent rules (Enter, `o`, `O`, Esc), by the file's language:
 
 - The next line is one level deeper after a line that opens a block: `{`
-  `[` `(` everywhere, `:` in Python and YAML, `then` `do` `else` `{` and
-  `case … in` in shell, `then` `do` `else` `repeat` and `function (…)` in
-  Lua, `do` (`do |x|`) and a line that starts with `def` `class` `module`
-  `if` `unless` `while` `case` `begin` `else` `elsif` `when` in Ruby. After a
-  YAML list item `- key: x` the next line lines up under `key`.
+  `[` `(` everywhere, `:` in Python (a `# comment` after it does not count:
+  `if x:  # note`) and YAML (also `key: |` and `key: >`), `case …:` and
+  `default:` in Go, `then` `do` `else` `{`, `case … in` and a `case`
+  pattern (`a)`, `*)`) in shell, `then` `do` `else` `repeat` and
+  `function (…)` in Lua, `do` (`do |x|`) and a line that starts with `def`
+  `class` `module` `if` `unless` `while` `case` `begin` `else` `elsif`
+  `when` in Ruby. After a YAML list item `- key: x` the next line lines up
+  under `key`. In C-like languages (Go, Rust, C, JavaScript, TypeScript,
+  Java, …) a line that ends in `,` with a bracket still open (`foo(a,`) goes
+  on one level deeper (gofmt); in JavaScript, TypeScript, C and Java a
+  brace-less `if (x)`, `for (…)`, `while (…)` or `else` indents the next
+  line only, and the line after it goes back.
+- The next line is one level less after `return` `pass` `break` `continue`
+  `raise` in Python, and after `;;` in shell.
 - A line that closes a block goes back to the indent of the line that opened
   it, when you leave it with Enter or Esc: `fi` `done` `esac` `else` `elif`
   in shell, `end` `else` `elseif` `until` in Lua, `end` `else` `elsif` `when`
-  `rescue` `ensure` in Ruby (nested blocks are counted). In Python, `else:`
-  `elif …:` `except …:` `finally:` go back as you type the `:`.
+  `rescue` `ensure` in Ruby (nested blocks are counted; `esac` goes past the
+  `case` patterns). In Python, `else:` `elif …:` `except …:` `finally:` go
+  back as you type the `:`, and in Go `case …:` and `default:` go to the
+  level of their `switch` (gofmt).
 - A line comment (`//`, `#`, `--`, `;`, by the language) goes on to the new
   line; Enter on an empty comment line ends the comment (the marker goes).
-  A Markdown list item (`-` `*` `+`, `1.` with the next number, `- [ ]`) goes
-  on the same way, and Enter on an empty item ends the list.
+  In C-like languages `/*` or `/**` goes on with ` * `, and a ` * ` line
+  with `* `. A Markdown list item (`-` `*` `+`, `1.` with the next number,
+  `- [ ]`) and a quote (`>`, also `> - item`) go on the same way, and Enter
+  on an empty one ends it. A thematic break (`---`, `***`, `* * *`, `___`)
+  is not an item. Tab right after a fresh list marker (`- ` with nothing
+  after it) moves the whole item one level in; S-Tab moves the line one
+  level out (in any file).
 - A line that holds only the indent Kite put there (after Enter, `o`, `O`)
   is emptied when you leave it (Esc, Enter, up or down), as in Vim and
-  Helix. A line that had blanks before is left alone.
+  Helix. Only that indent: a Tab or spaces you typed on the line, and a
+  blank line that was in the file before (also Enter on it), are left
+  alone, with tabs and with spaces.
+- With no indented line in the file to learn from, the indent is the
+  language's usual one: 2 spaces for YAML, Ruby, JavaScript, TypeScript,
+  JSON, Nix and Lua, 4 for Python and Rust, a tab for Go and Makefiles, else
+  `tab-width` spaces ([files.md](files.md#indent-style)).
 
 An Esc and the next key in one read of the terminal (`<Esc>:w<Enter>` typed
 fast) can reach Kite as Alt and the key. When that Alt key has no binding,

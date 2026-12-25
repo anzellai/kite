@@ -402,9 +402,9 @@ type alias Continuation =
 
 
 {-| The continuation of `left` (the line's text before the cursor), for a
-language with line comment `token` ("" for none). -}
+language with line comment `leader` ("" for none). -}
 continuation : String -> String -> String -> Maybe Continuation
-continuation lang token left =
+continuation lang leader left =
     let
         t = String.trimStart left
     in
@@ -419,15 +419,15 @@ continuation lang token left =
             && not (String.endsWith ";" t) then
             Just { marker = "* ", empty = False }
 
-        else if token /= "" && String.startsWith token t
+        else if leader /= "" && String.startsWith leader t
             && not (String.startsWith "#!" t) then
             let
-                c = String.left 1 token
+                c = String.left 1 leader
                 run = String.length t - String.length (dropWhileChar c t)
                 lead = String.left run t
                 restRaw = String.dropLeft run t
                 bang =
-                    if String.startsWith "!" restRaw && token == "//" then
+                    if String.startsWith "!" restRaw && leader == "//" then
                         "!"
 
                     else
@@ -694,24 +694,55 @@ dedentTarget lang current above =
 
                     else
                         walk depth rest
-        byIndent lines =
+        -- Python: the nearest line above, at the line's indent or less, that
+        -- starts the block this part belongs to (`else:` to an `if`, `for`,
+        -- `while`, `try` or `except`), so `return 1` then Enter (already one
+        -- level out) then `else:` stays at the `if`.
+        part = firstWord (String.replace ":" " : " (String.trim current))
+        owners =
+            case part of
+
+                "elif" ->
+                    [ "if", "elif" ]
+
+                "except" ->
+                    [ "try", "except" ]
+
+                "finally" ->
+                    [ "try", "except", "else" ]
+
+                _ ->
+                    [ "if", "elif", "for", "while", "try", "except" ]
+        -- `low` is the least indent of the lines walked past: an owner must be
+        -- less indented than all of them (a line at its indent after it ended
+        -- its block).
+        byIndent low lines =
             case lines of
 
                 [] ->
                     Nothing
 
                 l :: rest ->
-                    if String.trim l == "" then
-                        byIndent rest
+                    let
+                        ind = String.length (leadingWs l)
+                        fw =
+                            firstWord (String.replace ":" " : " (String.trim l))
+                    in
+                        if String.trim l == "" then
+                            byIndent low rest
 
-                    else if String.length (leadingWs l) < cur then
-                        Just (leadingWs l)
+                        else if ind <= cur && ind < low && List.member fw owners
+                            && String.endsWith ":" (String.trimEnd (pyCode l)) then
+                            Just (leadingWs l)
 
-                    else
-                        byIndent rest
+                        else if ind == 0 && low == 0 then
+                            Nothing
+
+                        else
+                            byIndent (min low ind) rest
     in
         if lang == "python" then
-            byIndent above
+            byIndent 1000000 above
 
         else
             walk 0 above

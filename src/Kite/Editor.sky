@@ -7619,6 +7619,9 @@ dedentPythonPart t m =
         if t == ":" && docLang d == "go" && h.col <= 256 then
             dedentGoCase m
 
+        else if t == "/" && h.col <= 256 && lineToken m d == "//" then
+            closeBlockComment m
+
         else if t /= ":" || docLang d /= "python" || h.col > 256 then
             m
 
@@ -7721,6 +7724,34 @@ listNest deeper m =
                                 min (String.length unit) (String.length ind)
                     in
                         Just (put (String.dropLeft cut line) (0 - cut))
+
+
+{-| `*/` typed on a ` * ` line of a block comment (Kite put the ` * `):
+the line becomes ` */`, as in Vim. -}
+closeBlockComment : Model -> Model
+closeBlockComment m =
+    let
+        d = currentDoc m
+        buf = d.buffer
+        h = d.sel.head
+        line = Buffer.get h.line buf
+        before = String.left h.col line
+        ind = leadingWs before
+    in
+        if String.trimStart before == "* */" then
+            setDoc
+                (modify
+                    (Buffer.replaceLines
+                        h.line
+                        (h.line + 1)
+                        [ ind ++ "*/" ++ String.dropLeft h.col line ]
+                        buf)
+                    (S.single (pos h.line (String.length ind + 2)))
+                    d)
+                m
+
+        else
+            m
 
 
 {-| Go: `case …:` and `default:` go to the level of their `switch` (gofmt)

@@ -240,7 +240,7 @@ countTests =
           "2tx stops before the second x"
           (\_ -> Test.equal ( 0, 2 ) (headOf (run "2tx" (start "axbxcxd\n"))))
     , Test.test
-          "2> indents two levels"
+          "x2> indents the selection two levels"
           (\_ -> Test.equal [ "        a" ] (lines (run "x2>" (start "a\n"))))
     , Test.test
           "3J joins three lines"

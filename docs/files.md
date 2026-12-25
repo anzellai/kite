@@ -47,11 +47,13 @@ A binary file keeps its bytes as they are, `\r` included.
 On open, Kite looks at the first 1000 lines. When most indented lines start
 with a tab, the buffer indents with tabs; else with the smallest run of
 leading spaces (2 to 8). A file with no indented line uses a tab for Go
-(`.go`) and Makefiles (`Makefile`, `makefile`, `GNUmakefile`, `.mk`), and
-`tab-width` spaces for the rest. The MCP state has `indent` (`"tab"` or
+(`.go`) and Makefiles (`Makefile`, `makefile`, `GNUmakefile`, `.mk`), 2
+spaces for YAML, Ruby, JavaScript, TypeScript, JSON, Nix and Lua, 4 spaces for
+Python and Rust (each language's usual indent, as Helix and Neovim and the
+languages' formatters use), and `tab-width` spaces for the rest. The MCP state has `indent` (`"tab"` or
 `"4 spaces"`).
 
-- `>` keeps each line's own style: a line that starts with a tab gets one more
+- `>` (`>>` on the cursor line) keeps each line's own style: a line that starts with a tab gets one more
   tab, a line that starts with spaces gets the space unit, a line with no
   indent gets the buffer's unit. `<` takes off one tab or up to one space unit.
 - Tab in Insert mode inserts the buffer's unit (a tab in a Go file or a

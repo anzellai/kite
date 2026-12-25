@@ -49,7 +49,7 @@ syntax-attribute = "#f9e2af"
 syntax-bracket = "#9399b2"
 
 [editor]
-tab-width = 4             # cells of a tab; the indent of a file with no indented line (a file keeps its own style: docs/files.md)
+tab-width = 4             # cells of a tab; the indent of a file with no indented line, when its language has no usual one (a file keeps its own style: docs/files.md)
 line-numbers = "relative" # relative, absolute or off
 scrolloff = 3             # lines kept above and below the cursor
 format-on-save = true     # format with the language server before a write

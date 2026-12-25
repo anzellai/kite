@@ -578,6 +578,29 @@ def a_server_that_never_answers_cannot_hold_a_call():
         eq(p.k.text(), "x = 12\n", "edits still work")
 
 
+@test
+def a_slow_server_never_holds_an_edit_an_undo_or_a_write():
+    # The server takes a second over every change before it reads on, and
+    # answers requests after 30 s. On 40,000 lines (about 1 MB, sent whole on
+    # each change) an edit and an undo wait for nothing, and a write that asks
+    # for a format waits no longer than KITE_LSP_WAIT_MS.
+    cfg = ('[lsp.python]\ncommand = "python3"\nargs = ["-u", "-B", "-I", "slow_lsp.py"]\n')
+    wait = 3000
+    with Project("slow", [], config=cfg) as p:
+        p.write("a.py", "".join(f"def f{i}(x):\n    return x + {i}\n" for i in range(20000)))
+        p.k.close()
+        p.k = Kite(BINARY, p.dir, files=["a.py"], config=os.path.join(p.dir, "kite.toml"),
+                   env={"KITE_LSP_WAIT_MS": str(wait)}, size="30x100")
+        timed(p.k.state, 6, "open")
+        for keys in ["Gox<esc>", "u", "u", "ggdd", "u", "ggOimport os<esc>", "u", "50%", "jdd", "u"]:
+            timed(lambda: p.k.keys(keys), 1.5, keys)
+        timed(lambda: p.k.call("type", text="z = 1\n"), 1.5, "type")
+        timed(lambda: p.k.keys(":w<ret>"), wait / 1000 + 1.5, ":w")
+        timed(lambda: p.k.keys("u"), 1.5, "u after :w")
+        timed(lambda: p.k.keys(":w<ret>"), wait / 1000 + 1.5, ":w again")
+        eq(p.k.state()["dirty"], False, "written")
+
+
 def main():
     global BINARY
     BINARY = os.path.abspath(sys.argv[1])

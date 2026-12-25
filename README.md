@@ -161,7 +161,7 @@ message per line on stdin/stdout, protocol version `2025-06-18`). Tools:
 |---|---|---|
 | `open` | `path` (`path:line[:col]` works; spaces and quotes are part of the path; a file of the whole name, colon and all, wins: [files.md](docs/files.md#names-with-a-colon); a directory opens the tree) | state |
 | `keys` | `keys`, e.g. `"ggxd"` or `"<esc>:w<ret>"` | state |
-| `type` | `text` (inserted exactly: a newline is a line break with no auto-indent, a tab is a tab) | state |
+| `type` | `text` (inserted exactly, as one paste: a newline is a line break with no auto-indent, a tab is a tab, no auto-pairs, one undo step, in time linear in the text); optional `keys: true` types each character as a key instead (completion and signature help open; still no auto-indent) | state |
 | `state` | | mode, file, cursor, selection, dirty, message, pending keys, count, warnings, picker, tree, buffers |
 | `buffer` | optional `start`, `end` (lines from 1) | text, as a write would put it in the file (CRLF breaks in a CRLF buffer) |
 | `screen` | optional `rows`, `cols` (the size stays set) | the rendered rows, cursor row/col/shape, and `styles`: the coloured spans of each row ([docs/highlighting.md](docs/highlighting.md#over-mcp)) |
@@ -183,9 +183,19 @@ the current file's `diagnostics`, `popup` (hover or signature help),
 screen, from the language server or built in), `recording` (the register of a
 macro being recorded), `register` (the text of the unnamed register) and
 `registerName` (a register named with `"` for the next yank, delete or
-paste). Every call waits until no request to a language server is in
-flight (at most `$KITE_LSP_WAIT_MS`, default 10000 ms), so `gd`, `K` or a
-completion show their result in the same answer.
+paste). A call waits until no request it made to a language server is in
+flight (at most `$KITE_LSP_WAIT_MS`, default 10000 ms), so `gd`, `K`, a
+completion or a format-on-save show their result in the same answer. It does
+not wait for semantic tokens (they colour a later answer) or for a completion
+after Insert mode ended, so an edit or `u` never waits on a slow server, and a
+change goes to a server on a task of its own (a busy server that does not read
+never holds a call).
+
+Every call has a time limit, `$KITE_MCP_CALL_MS` (default 15000 ms). The keys
+of a `keys` or `type` call stop at it, and the answer is an error that says
+how many ran (the state is after them); every wait for a server stops at it
+too. So no call answers later than the limit plus the time of the one key
+that runs when it passes.
 
 Key notation for `keys`: each character is a key; `<esc> <ret> <tab> <bs>
 <del> <space> <left> <right> <up> <down> <home> <end> <pageup> <pagedown>`,
@@ -244,7 +254,8 @@ That deletes the first line of `notes.txt` and writes the file.
    `gd`, `K`), pylsp on a Python file with a 16 KB line and on one of
    120,000 lines (each call within its time budget, the edit reaches the
    server, no CPU when idle), a server that never answers (each call within
-   its wait); a missing server, a broken override.
+   its wait), a slow server on 40,000 lines (an edit, `u` and `type` wait for
+   nothing, `:w` waits at most the wait); a missing server, a broken override.
 4. `tests/e2e/test_files.py`: files on disk through `kite mcp`: CRLF line
    endings, recovery files, changes on disk (`:w!`, `:reload`), large
    counts, the indent style, read-only buffers, atomic writes with links
@@ -267,7 +278,17 @@ That deletes the first line of `notes.txt` and writes the file.
    Python, YAML, shell, Lua, Ruby, comments, Markdown lists), the screen
    column of vertical moves, block operators (`o` `O` `x` on a block), and
    the history of two Kites running at once (merged,
-   0600, never written through a link). `tests/e2e/test_highlight.py` and
+   0600, never written through a link). `tests/e2e/test_vim.py`: the rescue
+   of `dd` `cc` `yy` keeps the register (`w"ayy`, `"A`, `"_`) and the count
+   (`w2dd`, `w2d3d`), when it rescues (one line, not `x` `X` `%`), counted
+   word objects (`2diw`), the numbered registers (`"0`, `"1`-`"9`, `"-`),
+   `gU` `gu` `g~`, `S`, `>>` `<<` and `==`. `tests/e2e/test_indent.py`: every
+   closer Kite put on its own line in nested blocks (Go, TypeScript, Rust),
+   which blank lines Kite empties, the indent rules (Python after `return`
+   and with a comment after `:`, Go `case` and continuation lines, JS `/**`
+   and brace-less `if`, shell `case`, YAML `|` and `>`), each language's
+   usual indent, and comment, quote and list continuation (`o` `O`, Tab and
+   S-Tab on a list item). `tests/e2e/test_highlight.py` and
    `tests/HighlightTest.sky`: the built-in colouring (blocks over lines,
    keywords, Markdown).
 7. `tests/tui/smoke.py`: the real terminal UI in a pty (start, type, save,
@@ -292,7 +313,11 @@ That deletes the first line of `notes.txt` and writes the file.
    of 5,000,000 characters, a 10 MB line and a 1,000,000-line paragraph: each
    within its time budget, at a constant stack.
 11. `tests/bench/join_budget.py`: `ggVGJ` on 500,000 lines within its budget
-   (linear), and `u`.
+   (linear), and `u`. `tests/bench/type_budget.py`: the MCP `type` tool puts
+   40,000 lines and a 1 MB Python file in within 5 s each, exactly as given,
+   and one `u` takes it out; with `KITE_MCP_CALL_MS=2000`, a `keys` call of
+   300,000 keys and a `type` call with `keys: true` stop at the limit with an
+   error.
 12. `tests/tui/lsp_idle.py`: the terminal UI with pylsp on a large Python
    file: a typed edit reaches the server, then the editor is idle.
 

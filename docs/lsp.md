@@ -84,7 +84,12 @@ items shown). The `diagnostics` tool gives a file's diagnostics; with `wait`
 its last change, with at least `min` of them.
 
 Every tool call (`keys`, `type`, `open`, `command`, ...) waits until no request
-to a server is in flight, so its answer shows the result of `gd`, `K`, a
+it is waiting for is in flight, so its answer shows the result of `gd`, `K`, a
 completion or a format-on-save. The wait is bounded by `$KITE_LSP_WAIT_MS`
-(default 10000). Timers (the completion pause, the format timeout) fire at
+(default 10000) and by the call's limit `$KITE_MCP_CALL_MS` (default 15000).
+Semantic tokens and a completion after Insert mode ended are not waited for,
+and a request still in flight from an earlier call is not waited for again,
+so an edit or `u` answers at once with a slow server. A change goes to the
+server on a task of its own: a server busy with a large document, which does
+not read for a while, never holds a call. Timers (the completion pause, the format timeout) fire at
 the end of the call, after the replies.
