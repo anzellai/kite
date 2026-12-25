@@ -55,6 +55,7 @@ type alias Session =
     , timers : List E.Msg
     , later : List { due : Int, msg : E.Msg }
     , input : Queue (Maybe String)
+    , callDeadline : Int
     }
 
 
@@ -72,6 +73,7 @@ serve argv =
             , timers = []
             , later = []
             , input = input
+            , callDeadline = 0
             }
         s1 <- runEffects effects s0
         s2 <- settle s1
@@ -416,6 +418,67 @@ applyMsgs msgs s =
                 applyMsgs rest settled
 
 
+{-| The longest one tool call may take: `$KITE_MCP_CALL_MS`, default 15 s.
+The keys of a call stop at it (the answer is an error that says how many
+ran), and every wait for a server stops at it, so no call answers later than
+this plus the time of the one key that runs when it passes. -}
+callLimitMs : () -> Int
+callLimitMs _ =
+    Maybe.withDefault
+        15000
+        (Maybe.map (max 1) (String.toInt (System.getenvOr "KITE_MCP_CALL_MS" "")))
+
+
+{-| Apply the messages of a call until the call's limit. Answers the session
+and how many messages ran (all of them unless the limit passed). -}
+applyBounded : List E.Msg -> Session -> Task Error ( Session, Int )
+applyBounded msgs s =
+    applyBoundedFrom 0 msgs s
+
+
+applyBoundedFrom : Int -> List E.Msg -> Session -> Task Error ( Session, Int )
+applyBoundedFrom n msgs s =
+    case msgs of
+
+        [] ->
+            Task.succeed ( s, n )
+
+        msg :: rest ->
+            let
+                now <- Time.now ()
+            in
+                if s.callDeadline > 0 && now >= s.callDeadline then
+                    Task.succeed ( s, n )
+
+                else
+                    let
+                        next <- applyThen msg [] s
+                    in
+                        applyBoundedFrom (n + 1) rest next
+
+
+{-| The answer to a call whose messages ran (`ran` of `total`). -}
+boundedAnswer : String -> Int -> Int -> Session -> Task Error ( Outcome, Session )
+boundedAnswer what ran total s =
+    if ran < total then
+        Task.succeed
+            ( ToolError
+                  ("the call reached its time limit of "
+                      ++ String.fromInt (callLimitMs ())
+                      ++ " ms (KITE_MCP_CALL_MS): "
+                      ++ String.fromInt ran
+                      ++ " of "
+                      ++ String.fromInt total
+                      ++ " "
+                      ++ what
+                      ++ " ran, the rest did not; the editor shows the state after them")
+            , s
+            )
+
+    else
+        withState s
+
+
 -- ── Language servers ───────────────────────────────────────────────
 {-| How long a call waits for language-server answers: `$KITE_LSP_WAIT_MS`,
 default 10 s. -}
@@ -538,13 +601,38 @@ settle s =
         let
             now <- Time.now ()
         in
-            settleUntil (now + lspWaitMs ()) s
+            settleUntil (capped s (now + lspWaitMs ())) s
+
+
+{-| A deadline, never past the call's own limit (see `callLimitMs`). -}
+capped : Session -> Int -> Int
+capped s deadline =
+    if s.callDeadline > 0 then
+        min deadline s.callDeadline
+
+    else
+        deadline
+
+
+{-| Before a call: take in what the servers sent since the last call and fire
+the waiting timers once, with no wait. A request still in flight from an
+earlier call already had its wait; the call does not wait for it again. -}
+drain : Session -> Task Error Session
+drain s =
+    if Dict.isEmpty s.host && List.isEmpty s.timers then
+        Task.succeed s
+
+    else
+        let
+            now <- Time.now ()
+        in
+            settleUntil now s
 
 
 settleUntil : Int -> Session -> Task Error Session
 settleUntil deadline s =
     let
-        busy = E.lspPendingCount s.model > 0
+        busy = E.lspAwaitedCount s.model > 0
         s1 <-
             pump
                 (if busy then
@@ -559,7 +647,7 @@ settleUntil deadline s =
                  { now = now
                  , deadline = deadline
                  , pending =
-                     E.lspPendingCount s1.model > 0
+                     E.lspAwaitedCount s1.model > 0
                          && not (Dict.isEmpty s1.host)
                  , timers = not (List.isEmpty s1.timers)
                  } of
@@ -793,10 +881,15 @@ callToolAnswer : Encode.Value -> String -> Encode.Value -> Session -> Task Error
 callToolAnswer id name args model0 =
     let
         m0 = model0.model
-        model = { model0 | model = { m0 | diskRefusal = "" } }
+        now <- Time.now ()
+        model =
+            { model0
+                | model = { m0 | diskRefusal = "" }
+                , callDeadline = now + callLimitMs ()
+            }
         result <- Task.toResult (callTool name args model)
     in
-        case result of
+        case Result.map (\( o, n ) -> ( o, { n | callDeadline = 0 } )) result of
 
             Ok ( outcome, next ) ->
                 -- A write refused because the file changed on disk is an
@@ -820,7 +913,7 @@ callToolAnswer id name args model0 =
                           (response
                               id
                               (toolResult (ToolError (Error.toString e))))
-                    , model
+                    , { model | callDeadline = 0 }
                     )
 
 type Outcome
@@ -929,8 +1022,15 @@ tools =
               [ "keys" ])
     , tool
           "type"
-          "Insert text exactly as given: a newline is a line break with no auto-indent, a tab is a tab. From Normal mode it inserts before the selection and goes back to Normal mode. Returns the state."
-          (schema [ ( "text", "string", "text to insert" ) ] [ "text" ])
+          "Insert text exactly as given, as one paste: a newline is a line break with no auto-indent, a tab is a tab, no auto-pairs, one undo step, in time linear in the text. From Normal mode it inserts before the selection and goes back to Normal mode. keys: true types each character as a key instead (completion and signature help open; still no auto-indent). Returns the state."
+          (schema
+              [ ( "text", "string", "text to insert" )
+              , ( "keys"
+                , "boolean"
+                , "type each character as a key (slower, opens completion)"
+                )
+              ]
+              [ "text" ])
     , tool
           "state"
           "The editor state: mode, file, cursor, selection, dirty flag, message, pending keys, picker, tree."
@@ -1030,7 +1130,7 @@ diagJson x =
 callTool : String -> Encode.Value -> Session -> Task Error ( Outcome, Session )
 callTool name args s0 =
     let
-        settled0 <- settle s0
+        settled0 <- drain s0
         -- A cheap stat of every open file: a change on disk shows in the state.
         s <- applyMsgs [ E.CheckDisk ] settled0
         m = s.model
@@ -1070,11 +1170,17 @@ callTool name args s0 =
 
                             Ok parsed ->
                                 let
-                                    next <-
-                                        applyMsgs (List.map E.KeyPress parsed) s
+                                    ( next, ran ) <-
+                                        applyBounded
+                                            (List.map E.KeyPress parsed)
+                                            s
                                     settled <- settle next
                                 in
-                                    withState settled
+                                    boundedAnswer
+                                        "keys"
+                                        ran
+                                        (List.length parsed)
+                                        settled
 
                             Err e ->
                                 -- No key of the call runs.
@@ -1087,26 +1193,62 @@ callTool name args s0 =
                 case argString "text" args of
 
                     Just t ->
-                        -- The text goes in exactly as given: a newline and a
-                        -- tab are inserted as they are (no auto-indent, no
-                        -- spaces for the tab); other characters are typed, so
-                        -- completion and signature help still open.
+                        -- The text goes in exactly as given, as one paste: no
+                        -- auto-indent, no auto-pairs, a tab is a tab, one
+                        -- undo step, in time linear in the text. With
+                        -- `keys: true` each character is typed as a key
+                        -- instead (so completion and signature help open), a
+                        -- newline and a tab still going in as they are.
                         let
-                            typed = List.map typedMsg (String.toList t)
-                            msgs =
-                                if m.mode == Insert then
-                                    typed
+                            body =
+                                if argBool "keys" args then
+                                    List.map typedMsg (String.toList t)
 
                                 else
-                                    [ E.KeyPress "i" ] ++ typed
+                                    [ E.Pasted t ]
+                            msgs =
+                                if m.mode == Insert then
+                                    body
+
+                                else
+                                    [ E.KeyPress "i" ] ++ body
                                         ++ [ E.KeyPress "esc" ]
                         in
                             if m.mode == Insert || m.mode == Normal then
                                 let
-                                    next <- applyMsgs msgs s
-                                    settled <- settle next
+                                    ( next, ran ) <- applyBounded msgs s
+                                    -- Stopped at the limit: leave Insert mode
+                                    -- as the call would have.
+                                    left <-
+                                        if ran < List.length msgs
+                                            && m.mode == Normal then
+                                            applyMsgs [ E.KeyPress "esc" ] next
+
+                                        else
+                                            Task.succeed next
+                                    settled <- settle left
+                                    lead =
+                                        if m.mode == Insert then
+                                            0
+
+                                        else
+                                            1
+                                    -- How many characters went in.
+                                    done =
+                                        if ran >= lead + List.length body then
+                                            String.length t
+
+                                        else if argBool "keys" args then
+                                            max 0 (ran - lead)
+
+                                        else
+                                            0
                                 in
-                                    withState settled
+                                    boundedAnswer
+                                        "characters"
+                                        done
+                                        (String.length t)
+                                        settled
 
                             else
                                 Task.succeed
@@ -1243,7 +1385,7 @@ diagnosticsTool path args s =
         now <- Time.now ()
         s2 <-
             if wait > 0 then
-                waitDiagnostics path min (now + wait) s
+                waitDiagnostics path min (capped s (now + wait)) s
 
             else
                 Task.succeed s

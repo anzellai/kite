@@ -2,11 +2,15 @@ module Kite.Indent exposing
     ( Continuation
     , continuation
     , dedentTarget
+    , goCaseTarget
     , isCloserLine
+    , isGoCaseLine
     , isPythonDedentLine
     , leadingWs
     , nextIndent
+    , nextIndentWith
     , opens
+    , reindentLine
     , softBack
     )
 
@@ -67,14 +71,34 @@ opens lang left =
         else if List.member lastChar [ "{", "[", "(" ] then
             True
 
-        else if lang == "python" || lang == "yaml" then
+        else if lang == "python" then
+            -- `if x:  # note`: the comment after the `:` does not count.
+            not (String.startsWith "#" tt)
+                && String.endsWith ":" (String.trimEnd (pyCode t))
+
+        else if lang == "yaml" then
             lastChar == ":"
-                && not (lang == "python" && String.startsWith "#" tt)
+                || List.any
+                       (\b -> String.endsWith b t)
+                       [ ": |"
+                       , ": >"
+                       , ": |-"
+                       , ": >-"
+                       , ": |+"
+                       , ": >+"
+                       , "- |"
+                       , "- >"
+                       ]
+
+        else if lang == "go" then
+            isGoCaseLine t
 
         else if lang == "bash" then
             not (String.startsWith "#" tt)
                 && (List.member lw [ "then", "do", "else" ]
-                       || (fw == "case" && lw == "in"))
+                       || (fw == "case" && lw == "in")
+                       -- A `case` pattern: `a)`, `*)`, `start|stop)`.
+                       || (lastChar == ")" && not (String.contains "(" tt)))
 
         else if lang == "lua" then
             not (String.startsWith "--" tt)
@@ -138,6 +162,236 @@ nextIndent lang unit indent left =
         else
             indent
 
+
+{-| The code of a Python line, without a trailing `#` comment (a `#` inside a
+string is code). -}
+pyCode : String -> String
+pyCode t =
+    let
+        step c ( acc, quote, stop ) =
+            if stop then
+                ( acc, quote, stop )
+
+            else if quote == ' ' && c == '#' then
+                ( acc, quote, True )
+
+            else if quote == ' ' && (c == '"' || c == '\'') then
+                ( c :: acc, c, False )
+
+            else if quote /= ' ' && c == quote then
+                ( c :: acc, ' ', False )
+
+            else
+                ( c :: acc, quote, False )
+        ( kept, _, _ ) =
+            List.foldl step ( [], ' ', False ) (String.toList t)
+    in
+        String.fromList (List.reverse kept)
+
+
+{-| Languages with C-style blocks and comments. -}
+cLike : String -> Bool
+cLike lang =
+    List.member
+        lang
+        [ "go"
+        , "rust"
+        , "c"
+        , "cpp"
+        , "javascript"
+        , "typescript"
+        , "tsx"
+        , "jsx"
+        , "javascriptreact"
+        , "typescriptreact"
+        , "java"
+        , "kotlin"
+        , "swift"
+        , "zig"
+        , "dart"
+        , "scala"
+        , "csharp"
+        , "json"
+        , "jsonc"
+        , "css"
+        ]
+
+
+{-| `if (x)`, `for (…)`, `while (…)`, `else` with no brace: the next line
+only is one level deeper (C, JavaScript, TypeScript, Java; Go and Rust always
+take a brace). -}
+bracelessControl : String -> String -> Bool
+bracelessControl lang left =
+    let
+        tt = String.trim left
+        starts w =
+            String.startsWith (w ++ " ") tt || String.startsWith (w ++ "(") tt
+    in
+        cLike lang && lang /= "go" && lang /= "rust"
+            && ((List.any starts [ "if", "for", "while", "else if", "} else if" ]
+                   && String.endsWith ")" tt)
+                   || tt == "else"
+                   || tt == "} else")
+
+
+{-| A line that ends in `,` with a bracket it opened still open (`foo(a,`):
+the next line is a continuation, one level deeper (gofmt). -}
+openContinuation : String -> Bool
+openContinuation left =
+    let
+        t = String.trimEnd left
+        count cs =
+            List.length (List.filter (\c -> List.member c cs) (String.toList t))
+    in
+        String.endsWith "," t
+            && count [ '(', '[', '{' ] > count [ ')', ']', '}' ]
+
+
+{-| One indent level less (a tab, or the unit, or what spaces there are). -}
+dropUnit : String -> String -> String
+dropUnit unit indent =
+    if String.endsWith unit indent then
+        String.dropRight (String.length unit) indent
+
+    else if String.endsWith "\t" indent then
+        String.dropRight 1 indent
+
+    else
+        String.dropRight
+            (min
+                (String.length unit)
+                (String.length indent - String.length (String.trimEnd indent)))
+            indent
+
+
+{-| The indent of the line after `left` (a line with indent `indent`), when the
+line above it is `prev`: `nextIndent`, and the rules that need more than the
+one line. Python goes back a level after `return` `pass` `break` `continue`
+`raise`; shell after `;;`; a brace-less `if (x)` indents the next line only;
+`foo(a,` continues one level deeper; the line after a ` */` loses the space
+the comment's ` * ` lines had. -}
+nextIndentWith : String -> String -> String -> String -> String -> String
+nextIndentWith lang unit indent prev left =
+    let
+        tt = String.trim left
+        fw = firstWord tt
+    in
+        if opens lang left then
+            nextIndent lang unit indent left
+
+        else if lang == "python"
+            && List.member fw [ "return", "pass", "break", "continue", "raise" ] then
+            dropUnit unit indent
+
+        else if lang == "bash" && String.endsWith ";;" tt then
+            dropUnit unit indent
+
+        else if cLike lang && String.startsWith "*" tt && String.endsWith "*/" tt
+            && String.endsWith " " indent then
+            String.dropRight 1 indent
+
+        else if bracelessControl lang left then
+            indent ++ unit
+
+        else if cLike lang && openContinuation left then
+            indent ++ unit
+
+        else if bracelessControl lang prev
+            && String.length (leadingWs prev) < String.length indent then
+            leadingWs prev
+
+        else
+            nextIndent lang unit indent left
+
+
+{-| Go: a `case …:` or `default:` line. -}
+isGoCaseLine : String -> Bool
+isGoCaseLine line =
+    let
+        tt = String.trim line
+    in
+        (String.startsWith "case " tt || String.startsWith "default" tt)
+            && String.endsWith ":" tt
+
+
+{-| Go: the indent a `case` line goes to (gofmt puts it at the level of its
+`switch` or `select`), from the lines above it, nearest first. Nothing when
+the nearest line with less indent is not a `case` or a `switch`. -}
+goCaseTarget : String -> List String -> Maybe String
+goCaseTarget current above =
+    let
+        cur = String.length (leadingWs current)
+        walk lines =
+            case lines of
+
+                [] ->
+                    Nothing
+
+                l :: rest ->
+                    let
+                        ind = leadingWs l
+                        tt = String.trim l
+                    in
+                        if tt == "" || String.length ind >= cur then
+                            walk rest
+
+                        else if isGoCaseLine l || String.startsWith "switch" tt
+                            || String.startsWith "select" tt then
+                            Just ind
+
+                        else
+                            Nothing
+    in
+        walk above
+
+
+{-| The indent `==` gives line `line`, from the lines above it (nearest
+first): the indent Enter would give after the nearest non-blank line, a
+closing bracket or word back to its block, a Go `case` at its `switch`. In
+Python, where the indent is the meaning, a line only moves in under a `:`
+line, never out. Nothing when the line stays. -}
+reindentLine : String -> String -> String -> List String -> Maybe String
+reindentLine lang unit line above =
+    let
+        tt = String.trim line
+        cur = leadingWs line
+        prevs = List.filter (\l -> String.trim l /= "") above
+        prev = Maybe.withDefault "" (List.head prevs)
+        prev2 = Maybe.withDefault "" (List.head (List.drop 1 prevs))
+        after = nextIndentWith lang unit (leadingWs prev) prev2 prev
+        closer = List.member (String.left 1 tt) [ "}", "]", ")" ]
+    in
+        if tt == "" || List.isEmpty prevs
+            || List.member lang [ "", "markdown", "yaml" ] then
+            Nothing
+
+        else if lang == "python" then
+            if opens lang prev
+                && String.length cur <= String.length (leadingWs prev) then
+                Just after
+
+            else if isPythonDedentLine line then
+                dedentTarget lang line above
+
+            else
+                Nothing
+
+        else if lang == "go" && isGoCaseLine line then
+            goCaseTarget after above
+
+        else if isCloserLine lang line then
+            dedentTarget lang ((leadingWs prev ++ unit) ++ tt) above
+
+        else if closer then
+            if opens lang prev then
+                Just (leadingWs prev)
+
+            else
+                Just (dropUnit unit after)
+
+        else
+            Just after
+
 {-| What goes on to the next line after Enter: the text to put after the
 indent (`marker`), and whether the line itself is an empty item (`empty`:
 then Enter clears the marker instead). -}
@@ -156,6 +410,14 @@ continuation lang token left =
     in
         if lang == "markdown" then
             listItem t
+
+        else if cLike lang && String.startsWith "/*" t && not (String.contains "*/" t) then
+            -- `/**` then Enter: the comment goes on with ` * `.
+            Just { marker = " * ", empty = False }
+
+        else if cLike lang && (String.startsWith "* " t || t == "*")
+            && not (String.endsWith ";" t) then
+            Just { marker = "* ", empty = False }
 
         else if token /= "" && String.startsWith token t
             && not (String.startsWith "#!" t) then
@@ -218,8 +480,36 @@ listItem t =
             in
                 Just { marker = bullet ++ b, empty = String.trim text == "" }
         digits = String.fromList (takeDigits (String.toList t))
+        quoteLead =
+            String.left (String.length t - String.length (dropQuote t)) t
     in
-        if List.any (\b -> String.startsWith b t) [ "- ", "* ", "+ " ] then
+        if thematicBreak t then
+            -- `---`, `* * *`, `___`: a rule, not an item.
+            Nothing
+
+        else if String.startsWith ">" t then
+            -- A quote goes on with its `>`s (and a list item inside it).
+            let
+                rest = dropQuote t
+                lead =
+                    if String.endsWith " " quoteLead then
+                        quoteLead
+
+                    else
+                        quoteLead ++ " "
+            in
+                case listItem rest of
+
+                    Just inner ->
+                        Just
+                            { marker = lead ++ inner.marker
+                            , empty = inner.empty
+                            }
+
+                    Nothing ->
+                        Just { marker = lead, empty = String.trim rest == "" }
+
+        else if List.any (\b -> String.startsWith b t) [ "- ", "* ", "+ " ] then
             item (String.left 2 t) (String.dropLeft 2 t)
 
         else if t == "-" || t == "*" || t == "+" then
@@ -245,6 +535,27 @@ listItem t =
 
         else
             Nothing
+
+
+{-| The text after the leading `>` and blanks of a Markdown quote. -}
+dropQuote : String -> String
+dropQuote t =
+    if String.startsWith ">" t || String.startsWith " " t then
+        dropQuote (String.dropLeft 1 t)
+
+    else
+        t
+
+
+{-| A Markdown thematic break: three or more `-`, `*` or `_` and blanks. -}
+thematicBreak : String -> Bool
+thematicBreak t =
+    let
+        cs = String.toList (String.replace " " "" (String.trim t))
+    in
+        List.length cs >= 3
+            && (List.all (\c -> c == '-') cs || List.all (\c -> c == '*') cs
+                   || List.all (\c -> c == '_') cs)
 
 
 takeDigits : List Char -> List Char
@@ -293,6 +604,16 @@ isCloserLine lang line =
 
         else
             False
+
+
+{-| Shell: a `case` pattern line (`a)`, `*)`, `start|stop)`). -}
+isBashPattern : String -> Bool
+isBashPattern l =
+    let
+        tt = String.trim l
+    in
+        String.endsWith ")" tt && not (String.contains "(" tt)
+            && not (String.startsWith "#" tt)
 
 
 {-| `end)`, `end,`, `done;` count as the word. -}
@@ -358,6 +679,11 @@ dedentTarget lang current above =
 
                     else if isCloserLine lang l then
                         walk (depth + 1) rest
+
+                    else if lang == "bash" && isBashPattern l then
+                        -- A `case` pattern (`a)`) is inside the `case`, not a
+                        -- block of its own: `esac` goes past it.
+                        walk depth rest
 
                     else if opens lang l then
                         if depth == 0 then

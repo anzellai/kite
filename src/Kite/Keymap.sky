@@ -468,8 +468,13 @@ defaultNormal =
     , ( "Y", "yank_line" )
     , ( "J", "join_lines" )
     , ( "~", "toggle_case" )
+    , ( "g ~", "swap_case" )
+    , ( "g u", "lowercase" )
+    , ( "g U", "uppercase" )
     , ( ">", "indent" )
     , ( "<", "unindent" )
+    , ( "=", "reindent" )
+    , ( "S", "change_lines" )
     , ( "u", "undo" )
     , ( "U", "redo" )
     , ( ".", "repeat_change" )
@@ -603,6 +608,19 @@ actionNames =
     , ( "yank_line", "yank the whole line" )
     , ( "join_lines", "join the selected lines (or this and the next)" )
     , ( "toggle_case", "toggle the case of the selection" )
+    , ( "swap_case"
+      , "toggle the case: of the selection, else wait for a motion (g~w, g~~)"
+      )
+    , ( "uppercase"
+      , "upper case: the selection, else wait for a motion (gUiw, gUU)"
+      )
+    , ( "lowercase"
+      , "lower case: the selection, else wait for a motion (guiw, guu)"
+      )
+    , ( "reindent"
+      , "re-indent by the language's rules: the selection's lines, else wait for a motion (==, =ip)"
+      )
+    , ( "change_lines", "change whole lines, keeping the indent (as cc)" )
     , ( "indent", "indent the selected lines" )
     , ( "unindent", "unindent the selected lines" )
     , ( "undo", "undo" )

@@ -241,7 +241,7 @@ countTests =
           (\_ -> Test.equal ( 0, 2 ) (headOf (run "2tx" (start "axbxcxd\n"))))
     , Test.test
           "2> indents two levels"
-          (\_ -> Test.equal [ "        a" ] (lines (run "2>" (start "a\n"))))
+          (\_ -> Test.equal [ "        a" ] (lines (run "x2>" (start "a\n"))))
     , Test.test
           "3J joins three lines"
           (\_ ->

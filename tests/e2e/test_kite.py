@@ -692,7 +692,7 @@ def space_help_and_save():
         k.keys("wd w")
         eq(k.state()["dirty"], False, "SPC w saves")
         eq(open(c.path("t.txt")).read().split("\n")[0], "beta gamma", "on disk")
-        s = k.keys(" ?upper<ret>")
+        s = k.keys(" ?upper tr<ret>")
         eq(k.line(1), "BETA GAMMA", "SPC ? runs the chosen entry")
 
 

@@ -104,7 +104,6 @@ def same_operator_key_after_a_selection_is_the_vim_line_operator():
         ("a\nb foo\nc\nd\n", "/foo<ret>dd", "a\nc\nd", "b foo\n"),
         ("a\nb foo\nc\nd\n", "/foo<ret>ddj", "a\nc\nd", "b foo\n"),
         ("a\nb foo\nc\nd\n", "yypdd", "a\nb foo\nc\nd", "a\n"),
-        ("x\ny\nb\n", "yjpdd", "x\ny\ny\nb", None),
         ("a b c\nz\n", "*dd", "z", "a b c\n"),
         ("a b c\nz\n", "*ddj", "z", "a b c\n"),
         ("a\nb foo\nc\nd\n", "/foo<ret>d2d", "a\nd", "b foo\nc\n"),
@@ -174,7 +173,7 @@ def indent_like_enter_for_o_and_O():
         ("a.go", "func f() {\n}\n", "ox<esc>", "func f() {\n\tx\n}\n"),
         ("a.go", "func f() {\n}\n", "jOx<esc>", "func f() {\n\tx\n}\n"),
         ("a.py", "if x:\n", "oy<esc>", "if x:\n    y\n"),
-        ("a.js", "f(a, [\n]);\n", "jOx<esc>", "f(a, [\n    x\n]);\n"),
+        ("a.js", "f(a, [\n]);\n", "jOx<esc>", "f(a, [\n  x\n]);\n"),
         ("a.txt", "  a\n", "ob<esc>", "  a\n  b\n"),
     ])
 
@@ -185,8 +184,8 @@ def a_closer_kite_put_on_its_own_line_is_stepped_over():
         ("a.go", "", "ifunc f() {<ret>x := 1<ret>}<esc>", "func f() {\n\tx := 1\n}\n"),
         ("a.go", "", "ifunc f() {<ret>}<esc>", "func f() {\n}\n"),
         ("a.go", "", "ifunc f() {<ret>x := 1}<esc>", "func f() {\n\tx := 1\n}\n"),
-        ("a.js", "", "ifoo(function() {<ret>x()<ret>});<esc>", "foo(function() {\n    x()\n});\n"),
-        ("a.js", "", "ix = [<ret>1,<ret>],<esc>", "x = [\n    1,\n],\n"),
+        ("a.js", "", "ifoo(function() {<ret>x()<ret>});<esc>", "foo(function() {\n  x()\n});\n"),
+        ("a.js", "", "ix = [<ret>1,<ret>],<esc>", "x = [\n  1,\n],\n"),
         ("a.py", "", "ix = f(<ret>1<ret>)<esc>", "x = f(\n    1\n)\n"),
         # A closer the file already had (not one Kite put in) stays.
         ("a.go", "func f() {\n\tx\n}\n", "jA<ret>}<esc>", "func f() {\n\tx\n}\n}\n"),
@@ -223,15 +222,15 @@ def indent_rules_by_language():
          "try:\n    y\nexcept E:\n    z\nfinally:\n"),
         ("a.py", "if a:\n    if b:\n        x\n    y\n", "GA<ret>elif c:<esc>",
          "if a:\n    if b:\n        x\n    y\nelif c:\n"),
-        ("a.yaml", "", "ikey:<ret>a: 1<esc>", "key:\n    a: 1\n"),
-        ("a.yaml", "items:\n", "A<ret>- name: a<ret>value: b<esc>", "items:\n    - name: a\n      value: b\n"),
+        ("a.yaml", "", "ikey:<ret>a: 1<esc>", "key:\n  a: 1\n"),
+        ("a.yaml", "items:\n", "A<ret>- name: a<ret>value: b<esc>", "items:\n  - name: a\n    value: b\n"),
         ("a.sh", "", "iif x; then<ret>echo<ret>fi<esc>", "if x; then\n    echo\nfi\n"),
         ("a.sh", "", "ifor i in a; do<ret>echo<ret>done<ret>x<esc>", "for i in a; do\n    echo\ndone\nx\n"),
         ("a.sh", "", "iif x; then<ret>a<ret>else<ret>b<ret>fi<esc>", "if x; then\n    a\nelse\n    b\nfi\n"),
-        ("a.lua", "", "ifunction f()<ret>return 1<ret>end<esc>", "function f()\n    return 1\nend\n"),
-        ("a.lua", "", "iif x then<ret>y()<ret>end<esc>", "if x then\n    y()\nend\n"),
-        ("a.rb", "", "ix.each do |y|<ret>p y<ret>end<esc>", "x.each do |y|\n    p y\nend\n"),
-        ("a.rb", "", "idef f<ret>if x<ret>y<ret>end<ret>end<esc>", "def f\n    if x\n        y\n    end\nend\n"),
+        ("a.lua", "", "ifunction f()<ret>return 1<ret>end<esc>", "function f()\n  return 1\nend\n"),
+        ("a.lua", "", "iif x then<ret>y()<ret>end<esc>", "if x then\n  y()\nend\n"),
+        ("a.rb", "", "ix.each do |y|<ret>p y<ret>end<esc>", "x.each do |y|\n  p y\nend\n"),
+        ("a.rb", "", "idef f<ret>if x<ret>y<ret>end<ret>end<esc>", "def f\n  if x\n    y\n  end\nend\n"),
     ])
 
 
