@@ -1,0 +1,46 @@
+# Build, unit tests and the kite mcp end-to-end tests on Linux and macOS,
+# with the tools pinned in flake.nix (Sky 0.34.4, Go 1.27.5, rg, fd, sd).
+# The language-server, terminal (pty) and budget steps of `make test` run
+# locally (scripts/test.sh).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: unit tests
+        run: >
+          nix develop -c sky test tests/BufferTest.sky tests/ConfigTest.sky
+          tests/MotionTest.sky tests/EditorTest.sky tests/LspTest.sky
+          tests/EndOfFileTest.sky tests/HighlightTest.sky tests/RulesTest.sky
+          tests/UpgradeTest.sky
+      - name: build
+        run: nix develop -c ./scripts/build.sh
+      - name: end-to-end (kite mcp)
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          for t in test_kite test_files test_more test_highlight test_editing \
+                   test_rules test_vim test_indent test_upgrade; do
+            echo "== $t"
+            nix develop -c python3 -B -I "tests/e2e/$t.py" kite-out/kite
+          done

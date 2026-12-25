@@ -1,0 +1,101 @@
+# On a v* tag: build kite once with the pinned tools, cross-compile the
+# emitted Go for macOS and Linux (amd64, arm64; Linux covers Windows WSL),
+# smoke-test the binaries a runner can start, and publish a GitHub release
+# with kite-<os>-<arch>.tar.gz, SHA256SUMS and VERSION (what install.sh and
+# `kite upgrade` read).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: stamp the version
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          sed -i "s/^    \"[^\"]*\"\$/    \"$v\"/" src/Kite/Version.sky
+          grep -q "\"$v\"" src/Kite/Version.sky || { echo "could not stamp $v"; exit 1; }
+      - name: unit tests
+        run: >
+          nix develop -c sky test tests/BufferTest.sky tests/ConfigTest.sky
+          tests/MotionTest.sky tests/EditorTest.sky tests/LspTest.sky
+          tests/EndOfFileTest.sky tests/HighlightTest.sky tests/RulesTest.sky
+          tests/UpgradeTest.sky
+      - name: build
+        run: nix develop -c ./scripts/build.sh
+      - name: cross-compile and package
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+            os="${t%/*}"; arch="${t#*/}"
+            out="$PWD/dist/build-$os-$arch"
+            mkdir -p "$out"
+            (cd .skyapp/terminal-tui/sky-out && \
+              nix develop "$GITHUB_WORKSPACE" -c env CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+                go build -trimpath -o "$out/kite" .)
+            tar -C "$out" -czf "dist/kite-$os-$arch.tar.gz" kite
+          done
+          ./dist/build-linux-amd64/kite --version | grep -qx "kite $v"
+          rm -rf dist/build-darwin-* dist/build-linux-arm64
+          mv dist/build-linux-amd64 build-linux-amd64
+          (cd dist && sha256sum kite-*.tar.gz > SHA256SUMS)
+          echo "v$v" > dist/VERSION
+          cat dist/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  smoke:
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: kite-linux-amd64
+          - os: macos-latest
+            asset: kite-darwin-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: install.sh from the built release, then kite --version
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          KITE_RELEASE_DIR="$PWD/dist" KITE_INSTALL_DIR="$RUNNER_TEMP/bin" sh ./install.sh
+          "$RUNNER_TEMP/bin/kite" --version | grep -qx "kite $v"
+          KITE_RELEASE_DIR="$PWD/dist" KITE_INSTALL_DIR="$RUNNER_TEMP/bin" "$RUNNER_TEMP/bin/kite" upgrade --check | grep -q "is the latest release"
+
+  publish:
+    needs: [build, smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" \
+            --title "Kite $GITHUB_REF_NAME" --generate-notes \
+            dist/kite-*.tar.gz dist/SHA256SUMS dist/VERSION

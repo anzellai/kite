@@ -29,6 +29,32 @@ for now.
   dump) is held in pieces, so a key reads and copies only the part it needs
   ([docs/files.md](docs/files.md#long-lines)).
 
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/anzellai/kite/main/install.sh | sh
+```
+
+macOS and Linux on amd64 and arm64 (on Windows, run it inside WSL). It
+downloads the latest release, checks its SHA-256 against the release's
+`SHA256SUMS`, and installs `~/.local/bin/kite` (or `$KITE_INSTALL_DIR/kite`).
+While the repository is private, the download needs the GitHub CLI signed in
+(`gh auth login`); the script uses `gh release download` then, and never reads
+a token.
+
+`kite upgrade` (or `kite update`) installs the latest release the same way and
+prints the old and the new version; `kite upgrade --check` only reports.
+`kite --version` prints the version the release was built as (`0.1.0-dev` for
+a build from a checkout).
+
+Releases: a `v*` tag runs `.github/workflows/release.yml`, which builds once
+with the pinned tools, cross-compiles the emitted Go for darwin-arm64,
+darwin-amd64, linux-amd64 and linux-arm64, tests `install.sh` and the binary on
+Linux and macOS, and publishes `kite-<os>-<arch>.tar.gz`, `SHA256SUMS` and
+`VERSION`. `.github/workflows/ci.yml` runs the build, the unit tests and the
+`kite mcp` end-to-end tests on Linux and macOS for each push to `main` and each
+pull request.
+
 ## Try it
 
 ```sh
@@ -245,7 +271,11 @@ That deletes the first line of `notes.txt` and writes the file.
    timer of a large document, the bound of the MCP settle loop),
    `tests/RulesTest.sky` (auto-pairs on real Python, Go, JS, shell, Rust and
    Markdown snippets typed key by key, Enter indent, the explicit-selection
-   rule of `d` `c` `y` (the Judge reproductions: `wcclass`, `wdiprint`), every block operator and `.` on a block).
+   rule of `d` `c` `y` (the Judge reproductions: `wcclass`, `wdiprint`), every block operator and `.` on a block),
+   `tests/UpgradeTest.sky` (the release asset for each OS and CPU, the
+   `SHA256SUMS` check). `tests/e2e/test_upgrade.py`: `kite upgrade`,
+   `kite update`, `--check` and `install.sh` against a local release directory
+   (`$KITE_RELEASE_DIR`, no network), a wrong checksum refused.
 2. `tests/e2e/test_kite.py`: end-to-end through `kite mcp`, every key in
    docs/keys.md, the pickers, grep, the tree, `:sd`, user commands, save and
    reopen, the screen.
@@ -330,7 +360,9 @@ That deletes the first line of `notes.txt` and writes the file.
    300,000 keys and a `type` call with `keys: true` stop at the limit with an
    error.
 12. `tests/tui/lsp_idle.py`: the terminal UI with pylsp on a large Python
-   file: a typed edit reaches the server, then the editor is idle.
+   file: a typed edit reaches the server, then the editor is idle, and no
+   unchanged frame is written again for the server's messages; a small file
+   writes nothing for 10 s after its diagnostics.
 
 `make bench FILE=big.txt` measures key latency and memory in a pty
 (`python3 -B -I tests/bench/bench.py --make big.txt 200000` makes a 10 MB file).
@@ -349,6 +381,7 @@ That deletes the first line of `notes.txt` and writes the file.
 | `src/Kite/Effects.sky` | performs effects (files: atomic writes, stamps, recovery files; shell, directory lists, project roots) |
 | `src/Kite/Lsp/*.sky` | LSP: framing, the server table, messages, edits, spawning |
 | `src/Kite/Mcp.sky`, `src/Main.sky` | the MCP front end and the terminal front end |
+| `src/Kite/Upgrade.sky`, `src/Kite/Version.sky`, `install.sh` | `kite upgrade`, the version a release stamps, the install script |
 
 ## Known limits
 
