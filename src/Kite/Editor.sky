@@ -25,6 +25,7 @@ module Kite.Editor exposing
     , Target
     , WriteResult(..)
     , bodyRows
+    , watchedFiles
     , textWidth
     , currentDoc
     , displayCol
@@ -330,6 +331,9 @@ type alias Popup =
     , lines : List String
     }
 
+{-| The completion list. `index` is the item the user moved to with `C-n` /
+`C-p`, or -1 when none is chosen (no item is preselected, as in Helix): then
+Enter breaks the line and Tab / `C-y` take the first item. -}
 type alias Completion =
     { docId : Int
     , line : Int
@@ -2337,24 +2341,7 @@ step msg m =
 
         CheckDisk ->
             ( m
-            , case List.filterMap
-                       (\d ->
-                           case d.disk of
-
-                               Just st ->
-                                   if d.path /= "" && not d.diskChanged then
-                                       Just
-                                           { docId = d.id
-                                           , path = d.path
-                                           , stamp = st
-                                           }
-
-                                   else
-                                       Nothing
-
-                               Nothing ->
-                                   Nothing)
-                       m.docs of
+            , case watchedFiles m of
 
                   [] ->
                       []
@@ -7157,8 +7144,17 @@ insertKeyOneBy k m =
             else if k == "C-p" || k == "up" then
                 plain { m | completion = Just (moveCompletion (-1) c) }
 
-            else if k == "tab" || k == "ret" then
+            else if k == "tab" || k == "C-y" then
                 plain (acceptCompletion c m)
+
+            else if k == "ret" && c.index >= 0 then
+                -- Enter accepts only an item the user moved to (C-n / C-p);
+                -- with no item chosen it closes the list and breaks the
+                -- line, as in Helix (no item is preselected).
+                plain (acceptCompletion c m)
+
+            else if k == "ret" then
+                afterInsertKey k (insertKeyBase k { m | completion = Nothing })
 
             else if k == "esc" then
                 -- One Esc closes the list and leaves Insert mode, as in Helix
@@ -11124,6 +11120,27 @@ onDiskHashed h m =
 
 {-| A file's stamp, read on idle: a change of its bytes marks the buffer and
 says so once; the same bytes with a new time only update the stamp. -}
+{-| The files whose change on disk Kite looks for, with the stamp each had
+when Kite last read or wrote it: every buffer with a file that is not already
+marked as changed on disk. -}
+watchedFiles : Model -> List { docId : Int, path : String, stamp : Stamp }
+watchedFiles m =
+    List.filterMap
+        (\d ->
+            case d.disk of
+
+                Just st ->
+                    if d.path /= "" && not d.diskChanged then
+                        Just { docId = d.id, path = d.path, stamp = st }
+
+                    else
+                        Nothing
+
+                Nothing ->
+                    Nothing)
+        m.docs
+
+
 onDiskStat : { docId : Int, path : String, stamp : Maybe Stamp } -> ( Model, List Effect ) -> ( Model, List Effect )
 onDiskStat st ( m0, effs ) =
     let
@@ -14422,7 +14439,7 @@ refilter c m =
                     { m | completion = Nothing }
 
                 else
-                    { m | completion = Just { c | shown = shown, index = 0 } }
+                    { m | completion = Just { c | shown = shown, index = -1 } }
 
 
 moveCompletion : Int -> Completion -> Completion
@@ -14433,13 +14450,24 @@ moveCompletion delta c =
         if n == 0 then
             c
 
+        else if c.index < 0 then
+            -- No item chosen yet: Down picks the first, Up the last.
+            { c
+                | index =
+                    if delta > 0 then
+                        0
+
+                    else
+                        n - 1
+            }
+
         else
             { c | index = modBy n (c.index + delta) }
 
 
 acceptCompletion : Completion -> Model -> Model
 acceptCompletion c m =
-    case List.head (List.drop c.index c.shown) of
+    case List.head (List.drop (max 0 c.index) c.shown) of
 
         Just item ->
             let

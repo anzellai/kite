@@ -228,19 +228,25 @@ def go_completion_struct_field():
         eq(s["popup"], None, ") closes the signature")
         s = p.k.keys("<esc>")
         eq(s["mode"], "normal", "Esc leaves Insert")
-        # Auto completion after a pause on identifier characters, then C-n and Enter.
+        # Auto completion after a pause on identifier characters. No item is
+        # preselected (Helix), so Enter breaks the line; C-n then Enter accepts.
         p.k.keys("o")
         s = p.k.call("type", keys=True, text="Descr")
         ok(s["completion"] is not None and "Describe" in s["completion"]["items"], f"auto completion: {s['completion']}")
+        eq(s["completion"]["index"], -1, "no item is preselected")
         s = p.k.keys("<ret>")
-        eq(p.k.line(14), "\tDescribe", "Enter accepts")
+        eq((p.k.line(14), p.k.line(15), s["completion"]), ("\tDescr", "\t", None), "Enter with no item chosen breaks the line")
+        s = p.k.call("type", keys=True, text="Descr")
+        ok(s["completion"] is not None, "list open again")
+        s = p.k.keys("<C-n><ret>")
+        eq(p.k.line(15), "\tDescribe", "C-n then Enter accepts")
         s = p.k.keys("<esc>")
         # Esc on the list closes it and leaves Insert, as in Helix and Vim.
         p.k.keys("o")
         s = p.k.call("type", keys=True, text="fmt.Pri")
         ok(s["completion"] is not None, "list open")
         s = p.k.keys("<C-n>")
-        eq(s["completion"]["index"], 1, "C-n moves")
+        eq(s["completion"]["index"], 0, "C-n moves to the first item")
         s = p.k.keys("<esc>")
         eq((s["mode"], s["completion"]), ("normal", None), "one Esc closes the list and leaves Insert")
         # <esc>:w<ret> with the list open writes, and types nothing.
@@ -250,6 +256,31 @@ def go_completion_struct_field():
         s = p.k.keys("<esc>:w<ret>")
         eq((s["mode"], s["dirty"]), ("normal", False), "Esc then :w writes")
         ok(":w" not in p.k.text(), "no :w typed into the buffer")
+
+
+@test
+def go_enter_with_the_list_open_breaks_the_line():
+    # The Judge's case: bbb with bbbccc offered, then Enter. No item is
+    # preselected (Helix), so Enter gives a new line and closes the list.
+    with Project("go", ["main.go"]) as p:
+        ready(p)
+        p.k.keys(":12<ret>o")
+        p.k.call("type", keys=True, text="bbbccc := 2")
+        p.k.keys("<ret>")
+        s = p.k.call("type", keys=True, text="_ = bbb")
+        n = s["cursor"]["line"]
+        ok(s["completion"] is not None and "bbbccc" in s["completion"]["items"], f"the list offers bbbccc: {s['completion']}")
+        s = p.k.keys("<ret>")
+        eq((p.k.line(n), p.k.line(n + 1), s["cursor"]["line"], s["mode"], s["completion"]),
+           ("\t_ = bbb", "\t", n + 1, "insert", None), "bbb<ret> gives a new line")
+        s = p.k.keys("<esc>")
+        eq(p.k.line(n), "\t_ = bbb", "the word stays as typed")
+        # Tab and C-y accept (the first item when none is chosen).
+        p.k.keys("o")
+        s = p.k.call("type", keys=True, text="_ = bbb")
+        ok(s["completion"] is not None, "list open for C-y")
+        s = p.k.keys("<C-y>")
+        eq((p.k.line(s["cursor"]["line"]).strip(), s["completion"]), ("_ = bbbccc", None), "C-y accepts the first item")
 
 
 @test
