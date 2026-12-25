@@ -328,7 +328,8 @@ def go_two_buffers_share_one_server():
         p.k.call("diagnostics", path="main.go", wait=WAIT)
         # An edit in util.go is seen from main.go: rename the function in
         # util.go, and main.go gets an undefined-name error.
-        p.k.keys(":6<ret>wmiwcDesc<esc>")
+        # The first file on the command line (main.go) is current.
+        p.k.keys(":e util.go<ret>:6<ret>wmiwcDesc<esc>")
         eq(p.k.state()["file"], "util.go", "editing util.go")
         d = p.k.call("diagnostics", path="main.go", wait=WAIT, min=1)
         ok(any("Describe" in x["message"] for x in d["diagnostics"]), d)
