@@ -35,7 +35,7 @@ echo "== editing: pick lines, counts, history, completion, operators, wrap, pair
 python3 -B -I tests/e2e/test_editing.py kite-out/kite
 echo "== rules: waiting operator, explicit selections, pairs, blocks, shared history (kite mcp)"
 python3 -B -I tests/e2e/test_rules.py kite-out/kite
-echo "== Vim keys: the rescue's register and count, case operators, S, >>, ==, numbered registers (kite mcp)"
+echo "== Vim keys: dd / yy after a selection keep the register and count, case operators, S, >>, ==, numbered registers (kite mcp)"
 python3 -B -I tests/e2e/test_vim.py kite-out/kite
 echo "== typing code: nested closers, blank lines, indent rules, continuation (kite mcp)"
 python3 -B -I tests/e2e/test_indent.py kite-out/kite

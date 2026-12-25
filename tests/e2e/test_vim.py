@@ -1,6 +1,6 @@
 """End-to-end tests through `kite mcp` for the Vim keys a Vim user types
-without thinking: the rescue of `dd` / `cc` / `yy` after an explicit
-selection keeps the register and the count, the rule of when it rescues,
+without thinking: `dd` / `yy` after an explicit
+selection keep the register and the count, the rule of when they apply,
 the case operators (`gU` `gu` `g~`), `S`, `==`, `>>` / `<<`, and the
 numbered registers.
 
