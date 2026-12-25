@@ -2876,7 +2876,8 @@ finishBlockInsert m =
 
 -- ── Vim operators ──────────────────────────────────────────────────
 {-| `d`, `c` and `y` wait for a motion (Vim) when nothing is selected: the
-selection is only the cursor, and neither extend mode, `V` nor a block is on.
+selection is only the cursor, the key before did not select (`x`, `%`, `mi`),
+and neither extend mode, `V` nor a block is on.
 With an explicit selection they act on it at once (Helix). -}
 startsOperator : String -> Model -> Bool
 startsOperator action m =
@@ -2884,6 +2885,9 @@ startsOperator action m =
         d = currentDoc m
     in
         List.member action [ "delete", "change", "yank" ] && S.isCollapsed d.sel
+            -- `x` on an empty line selects it, though the selection is one
+            -- cell: that is an explicit selection.
+            && not (List.member m.lastAction objectMotions)
             && not m.extend
             && not m.lineSelect
             && not m.block
@@ -3530,9 +3534,11 @@ runCounted n action m =
             else
                 ( m2, effects )
 
-    else if action == "move_right" || action == "move_left" then
+    else if (action == "move_right" || action == "move_left") && n > 64 then
         -- One step to the target column, so `1500000l` costs no more than
-        -- `l` (a step a count would be one update each).
+        -- `l` (a step a count would be one update each). It counts code
+        -- points and lands on a cluster start; a small count steps by
+        -- cluster.
         let
             d = currentDoc m
             h = d.sel.head

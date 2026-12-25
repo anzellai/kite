@@ -176,7 +176,7 @@ def redo_zz_and_ZZ():
         eq(get(c, "p.txt"), "twoa\n", "ZZ writes first")
     c = fresh("x\n")
     with c as k:
-        s = k.keys("dZQ")
+        s = k.keys("xdZQ")
         eq((s["quit"], get(c, "p.txt")), (True, "x\n"), "ZQ quits without a write")
     c = fresh("".join(f"line {i}\n" for i in range(1, 61)), size="12x80")
     with c as k:
@@ -328,7 +328,7 @@ def noh_set_edit_bang_cq_and_splits():
         assert scr["lines"][0].startswith("abc"), scr["lines"][0]
         s = k.keys(":set bogus<ret>")
         assert "unknown option" in s["message"], s["message"]
-        k.keys("dd")
+        k.keys("xd")
         s = k.keys(":e!<ret>")
         eq((k.text(), s["dirty"]), ("abc\nabd\n", False), ":e! drops the changes")
         s = k.keys(":vs<ret>")
