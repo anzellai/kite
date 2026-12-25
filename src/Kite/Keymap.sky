@@ -9,6 +9,7 @@ module Kite.Keymap exposing
     , isKnownAction
     , keyChar
     , parseInput
+    , parseInputChecked
     , parseSeq
     , seqString
     )
@@ -72,6 +73,8 @@ aliases =
         , ( "lt", "<" )
         , ( "gt", ">" )
         , ( "spc", "space" )
+        , ( "c-[", "esc" )
+        , ( "backtab", "S-tab" )
         ]
 
 
@@ -112,6 +115,11 @@ modified raw =
         else if String.length raw > 2
             && (String.startsWith "a-" lower || String.startsWith "m-" lower) then
             prefixed "A-"
+
+        else if String.length raw > 2 && String.startsWith "s-" lower then
+            -- Shift goes with named keys only (`S-tab`); a shifted letter
+            -- is the capital letter.
+            Maybe.map (\n -> "S-" ++ n) (normalName rest)
 
         else if String.startsWith "ctrl-" lower && String.length raw > 5 then
             modified ("C-" ++ String.dropLeft 5 raw)
@@ -154,12 +162,25 @@ parseWord w =
 
 parseInput : String -> List String
 parseInput text =
+    Result.withDefault [] (parseInputWith False text)
+
+
+{-| `parseInput` for the MCP `keys` tool: a `<name>` that is not a key name
+is an error (write `<lt>` for a literal `<`, or use the `type` tool for
+text), so a typo never types its letters into the buffer. -}
+parseInputChecked : String -> Result String (List String)
+parseInputChecked text =
+    parseInputWith True text
+
+
+parseInputWith : Bool -> String -> Result String (List String)
+parseInputWith strict text =
     let
         go cs acc =
             case cs of
 
                 [] ->
-                    List.reverse acc
+                    Ok (List.reverse acc)
 
                 '<' :: rest ->
                     let
@@ -174,7 +195,13 @@ parseInput text =
                                         go after (n :: acc)
 
                                     Nothing ->
-                                        go rest ("<" :: acc)
+                                        if strict then
+                                            Err
+                                                ("unknown key <" ++ name
+                                                    ++ "> (key names: docs/keys.md; <lt> is a literal <)")
+
+                                        else
+                                            go rest ("<" :: acc)
 
                             Nothing ->
                                 go rest ("<" :: acc)
@@ -247,7 +274,11 @@ fromEvent ev =
                 Just ev.value
 
         "ctrl" ->
-            Just ("C-" ++ String.toLower ev.value)
+            if ev.value == "[" then
+                Just "esc"
+
+            else
+                Just ("C-" ++ String.toLower ev.value)
 
         "escape" ->
             Just "esc"
@@ -265,7 +296,11 @@ fromEvent ev =
             Just "space"
 
         "tab" ->
-            Just "tab"
+            if ev.shift then
+                Just "S-tab"
+
+            else
+                Just "tab"
 
         "left" ->
             Just "left"
