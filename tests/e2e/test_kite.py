@@ -1075,6 +1075,132 @@ def wide_characters_take_two_cells():
         eq(width, 30, "the row is exactly the screen width")
 
 
+# ── Last line and end of file ──────────────────────────────────────
+
+
+def eof_ctx(text, config=None):
+    """A Ctx with e.txt holding `text` (and kite.toml text `config`)."""
+    c = Ctx(config=False)
+    c.k.close()
+    with open(c.path("e.txt"), "w") as f:
+        f.write(text)
+    cfg = None
+    if config is not None:
+        cfg = c.path("eof.toml")
+        with open(cfg, "w") as f:
+            f.write(config)
+    c.k = Kite(BINARY, c.dir, files=["e.txt"], config=cfg)
+    return c
+
+
+def written(c, keys="<esc>:w<ret>"):
+    c.k.keys(keys)
+    with open(c.path("e.txt")) as f:
+        return f.read()
+
+
+@test
+def eof_change_last_line_keeps_the_text():
+    c = eof_ctx("a foo\nb foo\n")
+    with c as k:
+        s = k.keys("Gxcnew")
+        eq((s["mode"], cur(s)), ("insert", (2, 4)), "Insert after the typed text")
+        eq(k.text(), "a foo\nnew\n", "the typed text is in the buffer")
+        eq(written(c), "a foo\nnew\n", ":w writes the changed last line")
+    for text, want in [("a foo\nb foo", "a foo\nnew"), ("a foo\n", "new\n"), ("a foo", "new"),
+                       ("a foo\n\n", "a foo\nnew\n")]:
+        c = eof_ctx(text)
+        with c as k:
+            eq(written(c, "Gxcnew<esc>:w<ret>"), want, f"c on the last line of {text!r}")
+    c = eof_ctx("a foo\nb foo\n")
+    with c as k:
+        eq(written(c, "%cnew<esc>:w<ret>"), "new\n", "c on the whole buffer")
+
+
+@test
+def eof_replace_adds_no_line():
+    cases = [
+        ("a foo\nb foo\n", "Gx", "sd foo baz", "a foo\nb baz\n"),
+        ("a foo\nb foo\n", "%", "sd foo baz", "a baz\nb baz\n"),
+        ("a foo\nb foo\n", "ggx", "sd foo baz", "a baz\nb foo\n"),
+        ("a foo\nb foo", "Gx", "sd foo baz", "a foo\nb baz"),
+        ("a foo\nb foo", "%", "sd foo baz", "a baz\nb baz"),
+        ("a foo\n", "x", "sd foo baz", "a baz\n"),
+        ("a foo", "x", "sd foo baz", "a baz"),
+        ("a foo\nb foo\n", "%", "upper", "A FOO\nB FOO\n"),
+        ("a foo\nb foo\n", "Gx", "upper", "a foo\nB FOO\n"),
+        ("a foo\nb foo", "%", "upper", "A FOO\nB FOO"),
+    ]
+    for text, sel_keys, command, want in cases:
+        c = eof_ctx(text, config="[commands]\nupper = 'echo replace; tr a-z A-Z'\n")
+        with c as k:
+            k.keys(sel_keys)
+            s = k.call("command", command=command)
+            assert s["message"].endswith("replaced"), s["message"]
+            eq(k.text(), want, f"{command} on {sel_keys} of {text!r}: buffer")
+            eq(written(c), want, f"{command} on {sel_keys} of {text!r}: file")
+
+
+@test
+def eof_case_and_other_edits():
+    cases = [
+        ("a foo\nb foo\n", "%~", "A FOO\nB FOO\n"),
+        ("a foo\nb foo\n", "Gx~", "a foo\nB FOO\n"),
+        ("a foo\nb foo", "%~", "A FOO\nB FOO"),
+        ("a foo\nb foo\n", "Gxr<ret>", "a foo\n\n"),
+        ("a foo\nb foo\n", "Gxms(", "a foo\n(b foo)\n"),
+        ("a foo\nb foo\n", "Gxd", "a foo\n"),
+        ("a foo\nb foo\n", "GxyGp", "a foo\nb foo\nb foo\n"),
+        ("a foo\nb foo\n", "%J", "a foo b foo\n"),
+        ("a foo\nb foo\n", "Gx>", "a foo\n    b foo\n"),
+        ("a foo\nb foo\n", "Gxcnew<esc>u", "a foo\nb foo\n"),
+    ]
+    for text, keys, want in cases:
+        c = eof_ctx(text)
+        with c as k:
+            eq(written(c, keys + "<esc>:w<ret>"), want, f"{keys} on {text!r}")
+
+
+# ── MCP quit, Insert-mode sequences ────────────────────────────────
+
+
+@test
+def mcp_quit_points_at_close():
+    with Ctx() as k:
+        for cmd in [":q<ret>", ":x<ret>"]:
+            s = k.keys(cmd)
+            assert "close tool" in s["message"], (cmd, s["message"])
+            eq(s["error"], False, f"{cmd}: not an error")
+        k.keys("xd")
+        s = k.keys(":q!<ret>")
+        assert "close tool" in s["message"], s["message"]
+    c = Ctx()
+    with c as k:
+        k.keys("xd")
+        s = k.keys(":wq<ret>")
+        assert s["message"].startswith("written t.txt") and "close tool" in s["message"], s["message"]
+        eq(open(c.path("t.txt")).read().split("\n")[0], "  delta (epsilon [zeta] eta) theta", ":wq writes")
+        eq(k.keys("ix<esc>")["mode"], "normal", "the session goes on")
+
+
+@test
+def insert_sequence_jk():
+    cfg = '[keys.insert]\n"j k" = "normal_mode"\n'
+    c = eof_ctx("abc\n", config=cfg)
+    with c as k:
+        s = k.keys("ijk")
+        eq((s["mode"], k.text()), ("normal", "abc\n"), "j k leaves Insert and types nothing")
+        s = k.keys("ij")
+        eq(s["mode"], "insert", "a lone j stays in Insert")
+        eq(k.text(), "jabc\n", "the timeout types the lone j")
+        s = k.keys("xjjk")
+        eq((s["mode"], k.text()), ("normal", "jxjabc\n"), "j j k types one j")
+        eq(k.keys("ij<esc>")["mode"], "normal", "Esc after j")
+        eq(k.text(), "jxjjabc\n", "and the j is typed")
+        s = k.call("type", text="jk")
+        eq((s["mode"], k.text()), ("normal", "jxjkjjabc\n"), "the type tool inserts text exactly")
+
+
 def main():
     global BINARY
     BINARY = os.path.abspath(sys.argv[1])

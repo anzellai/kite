@@ -34,6 +34,7 @@ tab-width = 4             # spaces for Tab, > and <
 line-numbers = "relative" # relative, absolute or off
 scrolloff = 3             # lines kept above and below the cursor
 format-on-save = true     # format with the language server before a write
+key-timeout = 300         # ms an Insert-mode sequence ("j k") waits for its next key
 
 [keys.normal]
 # key = built-in action name, or ":command". Keys: one character, or a name
@@ -45,8 +46,11 @@ format-on-save = true     # format with the language server before a write
 "space t" = ":todo"
 
 [keys.insert]
-# Single keys only. "normal_mode" leaves Insert mode.
+# A key, or a sequence of keys. "normal_mode" leaves Insert mode.
+# In a sequence the first key waits up to key-timeout ms for the next; with no
+# next key (or another key) it is typed as usual. Vim's "jk to escape":
 "C-s" = ":w"
+"j k" = "normal_mode"
 
 [commands]
 # name = shell line, run with sh -c. See docs/commands.md for the protocol.

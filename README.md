@@ -84,6 +84,7 @@ tab-width = 4
 line-numbers = "relative"   # relative, absolute or off
 scrolloff = 3
 format-on-save = true
+key-timeout = 300           # ms an Insert-mode sequence waits for its next key
 
 [lsp.python]                # only to change the built-in servers
 command = "pylsp"
@@ -91,6 +92,9 @@ command = "pylsp"
 [keys.normal]
 "C-s" = ":w"
 "space u" = ":upper"
+
+[keys.insert]
+"j k" = "normal_mode"       # Vim's "jk to escape"
 
 [commands]
 upper = 'echo replace; tr a-z A-Z'
@@ -146,6 +150,12 @@ Key notation for `keys`: each character is a key; `<esc> <ret> <tab> <bs>
 `<C-x>` for Ctrl, `<A-x>` for Alt, `<lt>` for `<`. Lines and columns in
 answers count from 1. Each call performs every effect it starts (file IO,
 shell commands) before it answers.
+
+`:q`, `:q!`, `:qa`, `:wq` and `:x` do not end `kite mcp` (`:wq` and `:x`
+still write): the state says `quit`, and the message says to close a buffer
+with the `close` tool and to end the session from the client. An Insert-mode
+sequence (`"j k"`) that is still waiting at the end of a call is typed then,
+so `keys "ij"` types a `j`; the `type` tool never starts a sequence.
 
 To use it from an MCP client, register the command `kite mcp` (with the full
 path to `kite-out/kite`) as a stdio server.

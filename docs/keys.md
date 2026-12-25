@@ -77,7 +77,7 @@ count goes on the motion that makes it: `3xd`, `2wd`, `2wc`. `o`, `O`, `i`,
 | Key | Action |
 |---|---|
 | `d` | delete the selection (and yank it) |
-| `c` | change: delete the selection and insert (a whole-line selection keeps its line break) |
+| `c` | change: delete the selection and insert (a whole-line selection keeps its line break, on the last line too: `Gxc` changes the last line) |
 | `y` | yank the selection |
 | `p` / `P` | paste after / before the selection (a yank that ends in a line break pastes as lines below / above) |
 | `r` + char | replace every selected character |
@@ -107,6 +107,18 @@ In Insert mode: text, Backspace, Delete, Enter (keeps the indent), Tab
 (`tab-width` spaces), arrows, Home, End, `C-w` (delete a word back), `C-u`
 (delete to the line start), `Esc` or `C-c` (back to Normal, the cursor steps
 back one).
+
+`[keys.insert]` takes single keys and sequences. With `"j k" = "normal_mode"`
+(Vim's "jk to escape"), `j` waits: `k` next leaves Insert mode and types
+nothing. Any other key next, or no key for `[editor] key-timeout` ms (default
+300), types the `j` as usual (then the other key). The status line shows the
+waiting key.
+
+Edits that replace a selection (`c`, `r`, `~`, `ms`, `:sd`, a `replace`
+command) keep the text outside it and add no blank line, also on the last
+line and in a file with no final newline. A whole-line selection ends in the
+line's break; a replacement keeps it, so the lines stay lines. `d` of whole
+lines takes their break with them; deleting every line leaves one empty line.
 
 ### Search
 
@@ -207,7 +219,8 @@ kite.toml changes the token for a language name or a bare extension
 
 Ctrl-C never quits. In the command line, a search, a picker or after `f`
 `t` `r` `m`, it cancels like Esc. Quit with `:q` (refuses unsaved changes), `:q!`, `:qa`,
-`:qa!`, `:wq` or `:x`. Kite asks the terminal for the kitty keyboard protocol,
+`:qa!`, `:wq` or `:x` (in `kite mcp` these do not end the session: the
+message points at the `close` tool). Kite asks the terminal for the kitty keyboard protocol,
 so Ctrl-C is a key in terminals that have it (kitty, Ghostty, WezTerm, foot,
 iTerm2, recent Alacritty). In a terminal without it the Sky runtime ends the
 program on the Ctrl-C byte before Kite sees the key; Kite then saves every
