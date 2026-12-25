@@ -488,11 +488,101 @@ def broken_override_shows_a_message():
         eq((s["lsp"]["status"], s["lsp"]["servers"]), ("LSP off", []), "off")
 
 
+# ── pylsp, and calls that must stay bounded ──────────────────────────
+PYLSP = '[lsp.python]\ncommand = "pylsp"\n'
+
+
+def cpu_seconds(pid):
+    """CPU time a process used so far (user + system), from ps."""
+    import subprocess
+    t = subprocess.run(["ps", "-o", "time=", "-p", str(pid)],
+                       capture_output=True, text=True).stdout.strip()
+    parts = t.replace("-", ":").split(":")
+    secs = 0.0
+    for p in parts:
+        secs = secs * 60 + float(p)
+    return secs
+
+
+def timed(fn, budget, what):
+    t = time.time()
+    r = fn()
+    took = time.time() - t
+    ok(took < budget, f"{what}: {took:.1f} s, budget {budget} s")
+    return r
+
+
+def large_python_edits(text):
+    """Edit a large Python document (Buffer.isLarge) with pylsp on: every
+    call answers in time, the server gets the edit, and the editor is idle
+    (no CPU) once it is sent."""
+    with Project("py", [], config=PYLSP) as p:
+        p.write("x.py", text)
+        p.k.close()
+        p.k = Kite(BINARY, p.dir, files=["x.py"], config=os.path.join(p.dir, "kite.toml"),
+                   env={"KITE_LSP_WAIT_MS": "3000"}, size="30x100")
+        s = timed(p.k.state, 10, "open")
+        eq(s["lsp"]["status"], "pylsp", "pylsp runs")
+        timed(lambda: p.k.keys("A + 9<esc>"), 10, "first edit")
+        timed(lambda: p.k.keys("ggI#<esc>"), 10, "second edit")
+        timed(lambda: p.k.keys("u"), 10, "undo")
+        # A name pyflakes does not know, at the end: once the copy reaches
+        # the server it reports it.
+        timed(lambda: p.k.keys("Go<esc>"), 10, "open a line")
+        timed(lambda: p.k.call("type", text="zz = no_such_name_q"), 10, "type")
+        timed(lambda: p.k.keys("<esc>"), 10, "esc")
+        # pylsp may still publish for an earlier copy (it lints on a timer, and
+        # pyflakes on 120,000 lines takes a while): ask until it reports the
+        # name, each call bounded.
+        end = time.time() + 90
+        seen = []
+        while time.time() < end:
+            d = timed(lambda: p.k.call("diagnostics", wait=3000, min=1), 10, "diagnostics")
+            seen = d["diagnostics"][:3]
+            if any("no_such_name_q" in x["message"] for x in d["diagnostics"]):
+                break
+            time.sleep(1)
+        ok(any("no_such_name_q" in x["message"] for x in seen),
+           f"the server saw the edit: {seen}")
+        # Idle: nothing re-arms a timer, so no CPU is spent.
+        pid = p.k.proc.pid
+        c0 = cpu_seconds(pid)
+        time.sleep(3)
+        used = cpu_seconds(pid) - c0
+        ok(used < 0.5, f"idle kite mcp used {used:.2f} s of CPU in 3 s")
+
+
+@test
+def pylsp_long_line_edits_are_bounded():
+    large_python_edits("x = [" + ", ".join(str(i) for i in range(3000)) + "]\n")
+
+
+@test
+def pylsp_120000_lines_edits_are_bounded():
+    large_python_edits("".join(f"x{i} = {i}\n" for i in range(120000)))
+
+
+@test
+def a_server_that_never_answers_cannot_hold_a_call():
+    # It answers initialize, then never answers a request, and floods log
+    # notifications. Every call still answers within the wait.
+    cfg = ('[lsp.python]\ncommand = "python3"\nargs = ["-u", "-B", "-I", "fake_lsp.py"]\n')
+    with Project("fake", [], config=cfg) as p:
+        p.write("a.py", "x = 1\n")
+        p.k.close()
+        p.k = Kite(BINARY, p.dir, files=["a.py"], config=os.path.join(p.dir, "kite.toml"),
+                   env={"KITE_LSP_WAIT_MS": "1500"}, size="30x100")
+        timed(p.k.state, 6, "open")
+        for keys in ["K", "gd", "A2<esc>", "<space>=", ":w<ret>", "ggK"]:
+            timed(lambda: p.k.keys(keys), 6, keys)
+        eq(p.k.text(), "x = 12\n", "edits still work")
+
+
 def main():
     global BINARY
     BINARY = os.path.abspath(sys.argv[1])
     only = sys.argv[2:] if len(sys.argv) > 2 else None
-    for tool in ("gopls", "sky"):
+    for tool in ("gopls", "sky", "pylsp"):
         if shutil.which(tool) is None:
             print(f"FAIL: {tool} is not on PATH; run inside the dev shell (nix develop)")
             sys.exit(1)

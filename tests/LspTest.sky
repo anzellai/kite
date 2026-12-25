@@ -15,6 +15,7 @@ import Kite.Lsp.Edit as Edit
 import Kite.Lsp.Frame as Frame
 import Kite.Lsp.Protocol as P
 import Kite.Lsp.Servers as Servers exposing (Resolution(..))
+import Kite.Mcp as Mcp exposing (SettleAction(..))
 import Kite.Toml as Toml
 
 
@@ -462,9 +463,174 @@ coreTests =
     ]
 
 
+{-| A Go buffer of one line over 16,384 bytes (`Buffer.isLarge`), with a
+ready server. -}
+readyLarge : ( E.Model, List Effect )
+readyLarge =
+    let
+        ( m1, _ ) =
+            E.update
+                (FileRead
+                    { path = "main.go", line = 0, col = 0 }
+                    (Ok
+                        (Just
+                            ("package main\n\nvar x = []int{"
+                                ++ String.join
+                                       ", "
+                                       (List.map
+                                           String.fromInt
+                                           (List.range 0 4000))
+                                ++ "}\n"))))
+                (Tuple.first (E.init initArgs))
+        id = (E.currentDoc m1).id
+    in
+        feed
+            [ RootFound { docId = id, language = "go" } "/proj"
+            , LspStarted key (Ok "gopls")
+            , LspIncoming key initReply
+            ]
+            m1
+
+
+initArgs : E.Boot
+initArgs =
+    { config = Config.defaultConfig
+    , configPath = ""
+    , files = []
+    , cwd = "/proj"
+    , rows = 10
+    , cols = 60
+    , recoverDir = ""
+    , instance = E.noInstance
+    }
+
+
+syncTicks : List Effect -> List Msg
+syncTicks effs =
+    List.filterMap
+        (\e ->
+            case e of
+
+                Later r ->
+                    case r.msg of
+
+                        SyncTick _ ->
+                            Just r.msg
+
+                        _ ->
+                            Nothing
+
+                _ ->
+                    Nothing)
+        effs
+
+
+{-| Fire the armed sync ticks the way `kite mcp` does (every one at once),
+round after round, at most `n` rounds. The rounds used, the ticks still armed
+after them, and every effect on the way. -}
+fireSyncRounds : Int -> Int -> List Msg -> E.Model -> List Effect -> ( Int, Int, List Effect )
+fireSyncRounds n used ticks m effs =
+    if List.isEmpty ticks || used >= n then
+        ( used, List.length ticks, effs )
+
+    else
+        let
+            ( m2, e ) = feed ticks m
+        in
+            fireSyncRounds n (used + 1) (syncTicks e) m2 (effs ++ e)
+
+
+largeSyncTests : List Test
+largeSyncTests =
+    [ Test.test
+          "a large document arms one sync tick, and the ticks stop once it is sent"
+          (\_ ->
+              let
+                  ( m0, _ ) = readyLarge
+                  ( m1, e1 ) = keys "A9<esc>ggi1<esc>" m0
+                  ( rounds, left, effs ) =
+                      fireSyncRounds 20 0 (syncTicks e1) m1 []
+              in
+                  Test.equal
+                      ( 1, 1, 0, True )
+                      ( List.length (syncTicks e1)
+                      , rounds
+                      , left
+                      , List.member "textDocument/didChange" (methodsOf effs)
+                      ))
+    , Test.test
+          "a stale sync tick arms nothing"
+          (\_ ->
+              let
+                  ( m0, _ ) = readyLarge
+                  ( m1, _ ) = keys "A9<esc>" m0
+                  ( _, e2 ) = feed [ SyncTick (-5) ] m1
+              in
+                  Test.equal [] (syncTicks e2))
+    , Test.test
+          "with nothing changed, no update arms a sync tick"
+          (\_ ->
+              let
+                  ( m0, _ ) = readyLarge
+                  ( _, e1 ) = keys "jjkkwb" m0
+              in
+                  Test.equal [] (syncTicks e1))
+    ]
+
+
+settleTests : List Test
+settleTests =
+    [ Test.test
+          "past the deadline the settle loop stops, whatever is in flight"
+          (\_ ->
+              Test.equal
+                  SettleDone
+                  (Mcp.settleStep
+                      { now = 10
+                      , deadline = 10
+                      , pending = True
+                      , timers = False
+                      }))
+    , Test.test
+          "past the deadline waiting timers fire once, then the loop stops"
+          (\_ ->
+              Test.equal
+                  SettleLast
+                  (Mcp.settleStep
+                      { now = 11, deadline = 10, pending = True, timers = True }))
+    , Test.test
+          "before the deadline it reads while a request is in flight"
+          (\_ ->
+              Test.equal
+                  SettleRead
+                  (Mcp.settleStep
+                      { now = 1, deadline = 10, pending = True, timers = True }))
+    , Test.test
+          "before the deadline it fires timers, then stops when none wait"
+          (\_ ->
+              Test.equal
+                  ( SettleFire, SettleDone )
+                  ( Mcp.settleStep
+                        { now = 1
+                        , deadline = 10
+                        , pending = False
+                        , timers = True
+                        }
+                  , Mcp.settleStep
+                        { now = 1
+                        , deadline = 10
+                        , pending = False
+                        , timers = False
+                        }
+                  ))
+    ]
+
+
 tests : List Test
 tests =
     [ Test.suite "core" coreTests
+    , Test.suite "large documents sync on a timer" largeSyncTests
+    , Test.suite "settle is bounded" settleTests
     , Test.suite "server errors" errorTests
     , Test.suite
           "framing"

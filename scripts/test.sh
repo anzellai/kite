@@ -10,6 +10,9 @@
 # 10. kite mcp call budget on a 1,000,000-line file
 # 11. scan budget: every line-scanning key on a 5,000,000-character word, a
 #     10 MB line and a 1,000,000-line paragraph (constant stack, bounded time)
+# 12. join budget: J over 500,000 lines
+# 13. the terminal UI with pylsp on a large Python file: the edit reaches the
+#     server and the editor is then idle
 # Every step has its own hard timeouts (each kite mcp call, each pty wait, a
 # watchdog on the pty run), so the run cannot hang.
 set -eu
@@ -31,7 +34,7 @@ echo "== editing: pick lines, counts, history, completion, operators, wrap, pair
 python3 -B -I tests/e2e/test_editing.py kite-out/kite
 echo "== rules: waiting operator, explicit selections, pairs, blocks, shared history (kite mcp)"
 python3 -B -I tests/e2e/test_rules.py kite-out/kite
-echo "== language servers end-to-end (kite mcp + gopls, sky lsp)"
+echo "== language servers end-to-end (kite mcp + gopls, sky lsp, pylsp)"
 python3 -B -I tests/e2e/test_lsp.py kite-out/kite
 echo "== terminal smoke test (pty)"
 python3 -B -I tests/tui/smoke.py kite-out/kite
@@ -45,4 +48,8 @@ echo "== kite mcp call budget: 1,000,000 lines"
 python3 -B -I tests/bench/mcp_budget.py kite-out/kite
 echo "== scan budget: a 5,000,000-character word, a 10 MB line, 1,000,000 lines (kite mcp)"
 python3 -B -I tests/bench/long_scan_budget.py kite-out/kite
+echo "== join budget: J over 500,000 lines (kite mcp)"
+python3 -B -I tests/bench/join_budget.py kite-out/kite
+echo "== terminal UI idle after edits to a large Python file with pylsp (pty)"
+python3 -B -I tests/tui/lsp_idle.py kite-out/kite
 echo "== all tests passed"

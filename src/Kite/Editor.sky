@@ -87,6 +87,7 @@ import Kite.Buffer as Buffer exposing (Buffer)
 import Kite.Comment as Comment
 import Kite.Config as Config exposing (Config)
 import Kite.Highlight as Hl
+import Kite.Indent as Indent
 import Kite.Keymap as Keymap
 import Kite.Lsp.Edit as LspEdit exposing (LspPos, TextEdit)
 import Kite.Lsp.Protocol as P
@@ -510,6 +511,11 @@ type alias Model =
     , writeForce : Bool
     , diskRefusal : String
     , syncToken : Int
+    , syncArmed : Bool
+    , vertGoal : Maybe VertGoal
+    , autoIndent : Maybe { doc : Int, line : Int }
+    , autoClose : Maybe { doc : Int, at : Pos }
+    , stepCloser : Maybe StepCloser
     , semToken : Int
     , semFor : ( Int, Int, Int )
     , registers : Dict String String
@@ -597,6 +603,26 @@ two keys: when they are `i` or `a` and a text-object character (`wyiw`,
 goes back to the state before the operator and runs that instead
 (docs/keys.md). `cursor` is where Vim's cursor would be (after `w`, the start
 of the next word). -}
+{-| The screen cell a run of vertical moves keeps (Vim's goal column): kept
+while the head stays where the last vertical move put it (`at`), in the same
+buffer. Any other move or edit that moves the head starts a new goal from the
+head's cell. -}
+{-| A closer Kite put on its own line when Enter split an auto-paired `{|}`:
+typing that closer on the line above it steps over it (`lines` is the line
+count then: any other change of the line count drops the record). -}
+type alias StepCloser =
+    { doc : Int
+    , line : Int
+    , char : String
+    , lines : Int
+    }
+
+type alias VertGoal =
+    { doc : Int
+    , cell : Int
+    , at : Pos
+    }
+
 type alias ObjRetry =
     { op : String
     , opKey : String
@@ -606,6 +632,7 @@ type alias ObjRetry =
     , cursor : Pos
     , stage : Int
     , key : String
+    , digits : String
     }
 
 {-| A `:s` to repeat with `&`. -}
@@ -780,6 +807,11 @@ init boot =
             , writeForce = False
             , diskRefusal = ""
             , syncToken = 0
+            , syncArmed = False
+            , vertGoal = Nothing
+            , autoIndent = Nothing
+            , autoClose = Nothing
+            , stepCloser = Nothing
             , semToken = 0
             , semFor = ( 0, -1, -1 )
             , registers = Dict.empty
@@ -2196,7 +2228,7 @@ step msg m =
                 plain m
 
             else
-                syncDocsWith True m
+                syncDocsWith True { m | syncArmed = False }
 
         SemanticTick token ->
             if token /= m.semToken then
@@ -2435,6 +2467,18 @@ handleKey k model =
                 in
                     ( { m2 | objRetry = Just { r | stage = 1, key = k } }, e )
 
+            else if r.stage == 0 && k == r.opKey then
+                retryAsLines r model
+
+            else if r.stage == 0 && retryCountDigit r.digits k then
+                let
+                    ( m2, e ) =
+                        handleKeyCore k { model | objRetry = Nothing }
+                in
+                    ( { m2 | objRetry = Just { r | digits = r.digits ++ k } }
+                    , e
+                    )
+
             else if r.stage == 1 && List.member k textObjectChars then
                 retryAsObject r k model
 
@@ -2445,16 +2489,49 @@ handleKey k model =
             handleKeyCore k model
 
 
+{-| A digit that continues a count typed after the operator (`d2d`): `1`
+to `9`, or `0` after one of them. -}
+retryCountDigit : String -> String -> Bool
+retryCountDigit digits k =
+    List.member k [ "1", "2", "3", "4", "5", "6", "7", "8", "9" ]
+        || (k == "0" && digits /= "")
+
+
 {-| The characters that name a text object after `i` / `a`. -}
 textObjectChars : List String
 textObjectChars =
     [ "w", "W", "p", "(", ")", "[", "]", "{", "}", "<", ">", "\"", "'", "`" ]
 
 
+{-| `/foo<ret>dd`, `yypdd`, `wcc`, `*y2y`: the operator acted on an explicit
+selection and the next key is the same operator key (a count may come
+between). Put back the state before the operator, then run Vim's linewise
+`dd` / `cc` / `yy` (with the count) on the line of Vim's cursor. So no
+operator is left waiting that the user did not start. -}
+retryAsLines : ObjRetry -> Model -> ( Model, List Effect )
+retryAsLines r model =
+    let
+        withOp = retryBase r model
+    in
+        handleKeyCore r.opKey withOp
+
+
 {-| `wyiw`, `wciw`: put back the state before the operator, then run the
 operator with `i` / `a` and the object from Vim's cursor. -}
 retryAsObject : ObjRetry -> String -> Model -> ( Model, List Effect )
 retryAsObject r k model =
+    let
+        withOp = retryBase r model
+        ( m2, e2 ) = handleKeyCore r.key withOp
+        ( m3, e3 ) = handleKeyCore k m2
+    in
+        ( m3, e2 ++ e3 )
+
+
+{-| The state before the operator of a retry, with the operator waiting again
+at Vim's cursor (and the count typed after it). -}
+retryBase : ObjRetry -> Model -> Model
+retryBase r model =
     let
         d0 = r.doc
         base =
@@ -2490,10 +2567,8 @@ retryAsObject r k model =
                         , motion = ""
                         }
             }
-        ( m2, e2 ) = handleKeyCore r.key withOp
-        ( m3, e3 ) = handleKeyCore k m2
     in
-        ( m3, e2 ++ e3 )
+        { withOp | count = Maybe.withDefault 0 (String.toInt r.digits) }
 
 
 handleKeyCore : String -> Model -> ( Model, List Effect )
@@ -2758,7 +2833,24 @@ normalKey k m =
                                     operatorKey o action k m
 
                                 Nothing ->
-                                    if m.block && List.member action blockActions then
+                                    if m.block && action == "open_below" then
+                                        plain
+                                            (blockCorner
+                                                False
+                                                { m | pending = [], count = 0 })
+
+                                    else if m.block && action == "open_above" then
+                                        plain
+                                            (blockCorner
+                                                True
+                                                { m | pending = [], count = 0 })
+
+                                    else if m.block && action == "select_line" then
+                                        blockAction
+                                            "delete"
+                                            { m | pending = [], count = 0 }
+
+                                    else if m.block && List.member action blockActions then
                                         blockAction
                                             action
                                             { m | pending = [], count = 0 }
@@ -2852,6 +2944,7 @@ normalAction action m =
                         , cursor = vimCursor m
                         , stage = 0
                         , key = ""
+                        , digits = ""
                         }
 
                 else
@@ -2884,8 +2977,9 @@ lastKeyOf rs =
 
 
 {-| Where Vim's cursor would be after the selection's motion: after `w` /
-`W` the start of the next word (the cell after the head, past blanks),
-else the head. -}
+`W` the start of the next word (the cell after the head, past blanks); after
+a paste or a search the start of what it selected (Vim puts the cursor on the
+pasted text's start and on the match's start); else the head. -}
 vimCursor : Model -> Pos
 vimCursor m =
     let
@@ -2904,6 +2998,11 @@ vimCursor m =
                     Maybe.withDefault
                         h
                         (Motion.findFwd buf n (\c -> not (Motion.isBlank c)))
+
+        else if List.member
+            m.lastAction
+            ([ "paste_after", "paste_before" ] ++ searchMotions) then
+            S.minPos d.sel.anchor h
 
         else
             h
@@ -3007,6 +3106,35 @@ blockCharRange m d l =
                 g.right
                 False
                 (Buffer.sliceLine l 0 (g.right + 65) d.buffer)
+
+
+{-| `o` on a block: the head goes to the opposite corner (anchor and head
+swap). `O` (`sameLine`): the head goes to the other corner of its own line
+(the two ends swap their screen columns, each keeping its line), as in Vim. -}
+blockCorner : Bool -> Model -> Model
+blockCorner sameLine m =
+    let
+        d = currentDoc m
+        a = d.sel.anchor
+        h = d.sel.head
+        tw = m.config.editor.tabWidth
+        cellOf p = Buffer.displayCol tw p.line p.col d.buffer
+        at l x =
+            S.clampNormal
+                d.buffer
+                (pos l (Tuple.first (Buffer.colAtDisplay tw l x d.buffer)))
+        sel = d.sel
+        swapped =
+            if sameLine then
+                { sel
+                    | anchor = at a.line (cellOf h)
+                    , head = at h.line (cellOf a)
+                }
+
+            else
+                { sel | anchor = h, head = a }
+    in
+        setDoc { d | sel = swapped, wantCol = swapped.head.col } m
 
 
 {-| A key that changes text but does not work on a block: refused, the
@@ -4419,7 +4547,7 @@ moveVertical delta m =
             max
                 0
                 (min (Buffer.lineCount d.buffer - 1) (d.sel.head.line + delta))
-        p = S.clampNormal d.buffer (pos l d.wantCol)
+        ( p, m1 ) = verticalTarget False l m
         want = d.wantCol
     in
         withDoc
@@ -4434,7 +4562,40 @@ moveVertical delta m =
                             else
                                 S.single p
                     })
-                m)
+                m1)
+
+
+{-| Where a vertical move to line `l` lands: on the character that covers the
+goal cell (so tabs and wide characters keep the screen column, as in Vim), and
+the model with the goal kept for the next vertical move. `insert` lets the
+cursor sit past the last character. -}
+verticalTarget : Bool -> Int -> Model -> ( Pos, Model )
+verticalTarget insert l m =
+    let
+        d = currentDoc m
+        h = d.sel.head
+        tw = m.config.editor.tabWidth
+        cell =
+            case m.vertGoal of
+
+                Just g ->
+                    if g.doc == d.id && g.at == h then
+                        g.cell
+
+                    else
+                        Buffer.displayCol tw h.line h.col d.buffer
+
+                Nothing ->
+                    Buffer.displayCol tw h.line h.col d.buffer
+        ( c, _ ) = Buffer.colAtDisplay tw l cell d.buffer
+        p =
+            if insert then
+                S.clampPos d.buffer (pos l c)
+
+            else
+                S.clampNormal d.buffer (pos l c)
+    in
+        ( p, { m | vertGoal = Just { doc = d.id, cell = cell, at = p } } )
 
 
 -- ── Soft wrap ──────────────────────────────────────────────────────
@@ -4744,9 +4905,16 @@ startInsert f m =
 
 
 leaveInsert : Model -> Model
-leaveInsert m0 =
+leaveInsert m00 =
     let
-        m = finishBlockInsert m0
+        m0 = reindentCloserLine (dropAutoIndent m00)
+        m =
+            finishBlockInsert
+                { m0
+                    | autoIndent = Nothing
+                    , autoClose = Nothing
+                    , stepCloser = Nothing
+                }
         d = currentDoc m
         dropped =
             if d.version == m.insertBase then
@@ -4779,6 +4947,40 @@ leaveInsert m0 =
                 , burst = False
                 , retHeld = False
             }
+
+
+{-| Esc on a line that is only a closing word (`fi`, `end`): it goes back to
+its block's indent. -}
+reindentCloserLine : Model -> Model
+reindentCloserLine m =
+    let
+        d = currentDoc m
+        h = d.sel.head
+        buf = d.buffer
+    in
+        if m.mode /= Insert || Buffer.lineLength h.line buf > 256 then
+            m
+
+        else
+            let
+                line = Buffer.get h.line buf
+                ( line2, shift ) =
+                    reindentCloser (docLang d) h.line buf line
+            in
+                if shift == 0 then
+                    m
+
+                else
+                    setDoc
+                        (modify
+                            (Buffer.replaceLines
+                                h.line
+                                (h.line + 1)
+                                [ line2 ]
+                                buf)
+                            (S.single (pos h.line (max 0 (h.col + shift))))
+                            d)
+                        m
 
 
 selectedText : Doc -> String
@@ -5923,21 +6125,43 @@ joinLines m =
         else
             let
                 lines = Buffer.slice a (min last b + 1) buf
+                -- Linear in the joined text: the pieces are kept in a list
+                -- (reversed) and only the last one is trimmed at its end, as
+                -- every separator is followed by a piece with a non-blank.
                 joinOne t acc =
                     let
+                        lt = String.trimEnd acc.last
                         tt = String.trimStart t
-                        base = String.trimEnd (Tuple.first acc)
+                        before = acc.doneLen + String.length lt
                     in
                         if tt == "" then
-                            ( base, String.length base )
+                            { acc | last = lt, col = before }
 
                         else
-                            ( base ++ " " ++ tt, String.length base )
+                            { done = " " :: lt :: acc.done
+                            , doneLen = before + 1
+                            , last = tt
+                            , col = before
+                            }
                 ( joined, col ) =
                     case lines of
 
                         first :: rest ->
-                            List.foldl joinOne ( first, 0 ) rest
+                            let
+                                r =
+                                    List.foldl
+                                        joinOne
+                                        { done = []
+                                        , doneLen = 0
+                                        , last = first
+                                        , col = 0
+                                        }
+                                        rest
+                            in
+                                ( String.concat
+                                      (List.reverse (r.last :: r.done))
+                                , r.col
+                                )
 
                         [] ->
                             ( "", 0 )
@@ -6217,12 +6441,36 @@ record r m =
         { m | recording = m.recording ++ [ r ] }
 
 
+{-| `o` / `O`: a new line below / above, with the indent Enter would give:
+after an opener (`func f() {`, `if x:`) one level deeper; above a line that
+closes a block (`}`, `end`) one level deeper than that line. -}
 openLine : Bool -> Model -> Model
 openLine below m =
     let
         d = currentDoc m
         h = d.sel.head
-        indent = leadingWs (Buffer.get h.line d.buffer)
+        lang = docLang d
+        unit = indentUnit m d
+        lineText =
+            if Buffer.lineLength h.line d.buffer <= 4096 then
+                Buffer.get h.line d.buffer
+
+            else
+                Buffer.sliceLine h.line 0 4096 d.buffer
+        base = leadingWs lineText
+        t = String.trim lineText
+        closesBlock =
+            List.member (String.left 1 t) [ "}", "]", ")" ]
+                || Indent.isCloserLine lang lineText
+        indent =
+            if below then
+                Indent.nextIndent lang unit base lineText
+
+            else if closesBlock then
+                base ++ unit
+
+            else
+                base
         at =
             if below then
                 h.line + 1
@@ -6236,7 +6484,14 @@ openLine below m =
                     (Buffer.replaceLines at at [ indent ] x.buffer)
                     (S.single (pos at (String.length indent)))
                     x)
-            m
+            { m
+                | autoIndent =
+                    if indent == "" then
+                        Nothing
+
+                    else
+                        Just { doc = d.id, line = at }
+            }
 
 
 surroundAdd : String -> Model -> Model
@@ -6602,6 +6857,380 @@ insertAction action m =
         runAction action m
 
 
+{-| Insert mode's up / down: the cursor goes to `p` (from `verticalTarget`),
+and the goal it set stays. A line left with only its auto-indent is emptied. -}
+insertVertical : Pos -> Model -> Model
+insertVertical p m0 =
+    let
+        m = dropAutoIndent m0
+        d = currentDoc m
+    in
+        setDoc { d | sel = S.single p, wantCol = p.col } m
+
+
+{-| The line comment token of a buffer ("" for none or a pair). -}
+lineToken : Model -> Doc -> String
+lineToken m d =
+    case Comment.tokenFor m.config.comments d.path of
+
+        Comment.Line t ->
+            t
+
+        _ ->
+            ""
+
+
+{-| The lines above line `l`, nearest first (at most 400). -}
+linesAbove : Int -> Buffer -> List String
+linesAbove l buf =
+    List.reverse (Buffer.slice (max 0 (l - 400)) l buf)
+
+
+{-| A line that is only a closing word (`fi`, `done`, `end`, `else`) goes back
+to the indent of the line that opened its block. The line, with the change of
+its length (to move a cursor on it). -}
+reindentCloser : String -> Int -> Buffer -> String -> ( String, Int )
+reindentCloser lang l buf line =
+    if Indent.isCloserLine lang line then
+        reindentTo (Indent.dedentTarget lang line (linesAbove l buf)) line
+
+    else
+        ( line, 0 )
+
+
+reindentTo : Maybe String -> String -> ( String, Int )
+reindentTo target line =
+    case target of
+
+        Just ind ->
+            let
+                cur = leadingWs line
+            in
+                if String.length ind < String.length cur then
+                    ( ind ++ String.trimStart line
+                    , String.length ind - String.length cur
+                    )
+
+                else
+                    ( line, 0 )
+
+        Nothing ->
+            ( line, 0 )
+
+
+{-| Leaving the line that holds only the indent Kite put there (Esc, Enter,
+up / down): the indent goes, as in Vim and Helix. -}
+dropAutoIndent : Model -> Model
+dropAutoIndent m =
+    let
+        d = currentDoc m
+        h = d.sel.head
+    in
+        case m.autoIndent of
+
+            Just a ->
+                if a.doc == d.id && a.line == h.line
+                    && Buffer.lineLength h.line d.buffer <= 256 then
+                    let
+                        line = Buffer.get h.line d.buffer
+                    in
+                        if line /= "" && String.trim line == "" then
+                            setDoc
+                                (modify
+                                    (Buffer.replaceLines
+                                        h.line
+                                        (h.line + 1)
+                                        [ "" ]
+                                        d.buffer)
+                                    (S.single (pos h.line 0))
+                                    d)
+                                { m | autoIndent = Nothing }
+
+                        else
+                            { m | autoIndent = Nothing }
+
+                else
+                    { m | autoIndent = Nothing }
+
+            Nothing ->
+                m
+
+
+{-| Enter in Insert mode. It keeps the indent; after an opener (`{ [ (`, `:`
+in Python and YAML, `then` / `do` in shell and Lua, `do` and `def` in Ruby,
+see `Kite.Indent`) the new line is one level deeper. When the matching closer
+follows the cursor (`{|}`), it goes on its own line at the outer indent and
+the cursor is on the indented line between. A line comment and a Markdown
+list item go on to the new line; Enter on an empty one clears it instead. A
+line that is only a closing word (`fi`, `end`) goes back to its block first.
+A line left with only blanks before the cursor is emptied. -}
+insertReturn : Model -> Model
+insertReturn m0 =
+    let
+        m = { m0 | autoIndent = Nothing }
+        d = currentDoc m
+        buf = d.buffer
+        h = d.sel.head
+        lang = docLang d
+        rawLine = Buffer.get h.line buf
+        ( line, shift ) =
+            if String.trim (String.dropLeft h.col rawLine) == "" then
+                reindentCloser lang h.line buf rawLine
+
+            else
+                ( rawLine, 0 )
+        col = max 0 (h.col + shift)
+        indent = leadingWs line
+        first = String.left col line
+        rest = String.trimStart (String.dropLeft col line)
+        firstKept =
+            if String.trim first == "" then
+                ""
+
+            else
+                first
+        lastChar = String.right 1 (String.trimEnd first)
+        cont = Indent.continuation lang (lineToken m d) first
+        unit = indentUnit m d
+        deeper = Indent.nextIndent lang unit indent first
+        closes =
+            List.member lastChar [ "{", "[", "(" ]
+                && String.startsWith (Pairs.closerOf lastChar) rest
+        auto =
+            case m.autoClose of
+
+                Just a ->
+                    a.doc == d.id && a.at == pos h.line h.col
+
+                Nothing ->
+                    False
+    in
+        case cont of
+
+            Just c ->
+                if c.empty && String.trim rest == "" then
+                    -- An empty comment or list item: Enter ends the list.
+                    setDoc
+                        (modify
+                            (Buffer.replaceLines
+                                h.line
+                                (h.line + 1)
+                                [ indent ]
+                                buf)
+                            (S.single (pos h.line (String.length indent)))
+                            d)
+                        { m
+                            | autoIndent =
+                                if indent == "" then
+                                    Nothing
+
+                                else
+                                    Just { doc = d.id, line = h.line }
+                        }
+
+                else
+                    let
+                        next = indent ++ c.marker
+                    in
+                        setDoc
+                            (modify
+                                (Buffer.replaceLines
+                                    h.line
+                                    (h.line + 1)
+                                    [ firstKept, next ++ rest ]
+                                    buf)
+                                (S.single (pos (h.line + 1) (String.length next)))
+                                d)
+                            (shiftStepCloser h.line m)
+
+            Nothing ->
+                let
+                    newLines =
+                        if closes then
+                            [ firstKept, deeper, indent ++ rest ]
+
+                        else
+                            [ firstKept, deeper ++ rest ]
+                    b2 =
+                        Buffer.replaceLines h.line (h.line + 1) newLines buf
+                    m2 = shiftStepCloser h.line m
+                    m3 =
+                        { m2
+                            | autoIndent =
+                                if deeper /= "" && (closes || rest == "") then
+                                    Just { doc = d.id, line = h.line + 1 }
+
+                                else
+                                    Nothing
+                            , stepCloser =
+                                if closes && auto then
+                                    Just
+                                        { doc = d.id
+                                        , line = h.line + 2
+                                        , char = Pairs.closerOf lastChar
+                                        , lines = Buffer.lineCount b2
+                                        }
+
+                                else
+                                    m2.stepCloser
+                            , autoClose = Nothing
+                        }
+                in
+                    setDoc
+                        (modify
+                            b2
+                            (S.single (pos (h.line + 1) (String.length deeper)))
+                            d)
+                        m3
+
+
+{-| Enter split line `l`: a recorded closer below it moves down a line. -}
+shiftStepCloser : Int -> Model -> Model
+shiftStepCloser l m =
+    case m.stepCloser of
+
+        Just r ->
+            if l < r.line then
+                { m
+                    | stepCloser =
+                        Just { r | line = r.line + 1, lines = r.lines + 1 }
+                }
+
+            else
+                m
+
+        Nothing ->
+            m
+
+
+{-| Typing the closer Kite put on its own line (see `StepCloser`) on the line
+above it, with only blanks after the cursor and only blank lines between: the
+cursor steps over it. A line holding only blanks goes away. -}
+stepOverCloser : String -> Model -> Maybe Model
+stepOverCloser t m =
+    let
+        d = currentDoc m
+        buf = d.buffer
+        h = d.sel.head
+    in
+        case m.stepCloser of
+
+            Just r ->
+                if r.doc == d.id && r.char == t && r.lines == Buffer.lineCount buf
+                    && h.line < r.line
+                    && r.line - h.line <= 50 then
+                    let
+                        target = Buffer.get r.line buf
+                        tt = String.trimStart target
+                        after = String.dropLeft (String.length t) tt
+                        between = Buffer.slice (h.line + 1) r.line buf
+                        here = Buffer.get h.line buf
+                        rest = String.dropLeft h.col here
+                    in
+                        if String.startsWith t tt
+                            && List.all
+                                   (\c ->
+                                       List.member
+                                           c
+                                           [ ';', ',', ')', ']', '}', ' ' ])
+                                   (String.toList after)
+                            && List.all (\l -> String.trim l == "") between
+                            && String.trim rest == "" then
+                            let
+                                closerCol =
+                                    String.length target - String.length tt
+                                        + String.length t
+                                blankHere = String.trim here == ""
+                                from =
+                                    if blankHere then
+                                        h.line
+
+                                    else
+                                        h.line + 1
+                                b2 =
+                                    if blankHere then
+                                        Buffer.replaceLines from r.line [] buf
+
+                                    else
+                                        Buffer.replaceLines
+                                            h.line
+                                            r.line
+                                            [ String.trimEnd here ]
+                                            buf
+                                newLine =
+                                    if blankHere then
+                                        h.line
+
+                                    else
+                                        h.line + 1
+                            in
+                                Just
+                                    (setDoc
+                                        (modify
+                                            b2
+                                            (S.single (pos newLine closerCol))
+                                            d)
+                                        { m
+                                            | stepCloser = Nothing
+                                            , autoIndent = Nothing
+                                        })
+
+                        else
+                            Nothing
+
+                else
+                    Nothing
+
+            Nothing ->
+                Nothing
+
+
+{-| Python: `else:`, `elif x:`, `except E:`, `finally:` typed (the `:` was just
+typed at the end) go back to the indent of their block. -}
+dedentPythonPart : String -> Model -> Model
+dedentPythonPart t m =
+    let
+        d = currentDoc m
+        buf = d.buffer
+        h = d.sel.head
+    in
+        if t /= ":" || docLang d /= "python" || h.col > 256 then
+            m
+
+        else
+            let
+                line = Buffer.get h.line buf
+            in
+                if String.trim (String.dropLeft h.col line) == ""
+                    && Indent.isPythonDedentLine line then
+                    let
+                        ( line2, shift ) =
+                            reindentTo
+                                (Indent.dedentTarget
+                                    "python"
+                                    line
+                                    (linesAbove h.line buf))
+                                line
+                    in
+                        if shift == 0 then
+                            m
+
+                        else
+                            setDoc
+                                (modify
+                                    (Buffer.replaceLines
+                                        h.line
+                                        (h.line + 1)
+                                        [ line2 ]
+                                        buf)
+                                    (S.single (pos h.line (h.col + shift)))
+                                    d)
+                                m
+
+                else
+                    m
+
+
 insertKeyDefault : String -> Model -> Model
 insertKeyDefault k m =
     let
@@ -6631,45 +7260,7 @@ insertKeyDefault k m =
                 -- the new line is one level deeper; when the matching closer
                 -- follows the cursor (`{|}`), it goes on its own line at the
                 -- outer indent and the cursor is on the indented line between.
-                let
-                    line = lineText ()
-                    indent = leadingWs line
-                    first = String.left h.col line
-                    rest = String.trimStart (String.dropLeft h.col line)
-                    firstKept =
-                        if String.trim first == "" then
-                            ""
-
-                        else
-                            first
-                    lastChar = String.right 1 (String.trimEnd first)
-                    opens =
-                        List.member lastChar [ "{", "[", "(" ]
-                            || (lastChar == ":" && docLang d == "python")
-                    deeper =
-                        if opens then
-                            indent ++ indentUnit m d
-
-                        else
-                            indent
-                    closes =
-                        opens && Pairs.closerOf lastChar /= ""
-                            && String.startsWith (Pairs.closerOf lastChar) rest
-                    newLines =
-                        if closes then
-                            [ firstKept, deeper, indent ++ rest ]
-
-                        else
-                            [ firstKept, deeper ++ rest ]
-                    b2 =
-                        Buffer.replaceLines h.line (h.line + 1) newLines buf
-                in
-                    setDoc
-                        (modify
-                            b2
-                            (S.single (pos (h.line + 1) (String.length deeper)))
-                            d)
-                        m
+                insertReturn m
 
             "tab" ->
                 typeText (indentUnit m d)
@@ -6726,6 +7317,26 @@ insertKeyDefault k m =
                         p = pos h.line (h.col - 1)
                     in
                         setDoc (modify (S.deleteRange p h buf) (S.single p) d) m
+
+                else if h.col > 0 && h.col <= 256
+                    && softBackCount m d (Buffer.sliceLine h.line 0 h.col buf)
+                           > 1 then
+                    -- In indentation made of spaces: back to the previous
+                    -- indent stop (Vim's softtabstop).
+                    let
+                        n =
+                            softBackCount
+                                m
+                                d
+                                (Buffer.sliceLine h.line 0 h.col buf)
+                        p = pos h.line (h.col - n)
+                    in
+                        setDoc
+                            (modify
+                                (Buffer.editLine h.line (h.col - n) h.col "" buf)
+                                (S.single p)
+                                d)
+                            m
 
                 else if h.col > 0 then
                     let
@@ -6810,11 +7421,20 @@ insertKeyDefault k m =
                 moveTo (S.nextPos buf h)
 
             "up" ->
-                moveTo (pos (max 0 (h.line - 1)) d.wantCol)
+                let
+                    ( p, m1 ) = verticalTarget True (max 0 (h.line - 1)) m
+                in
+                    insertVertical p m1
 
             "down" ->
-                moveTo
-                    (pos (min (Buffer.lineCount buf - 1) (h.line + 1)) d.wantCol)
+                let
+                    ( p, m1 ) =
+                        verticalTarget
+                            True
+                            (min (Buffer.lineCount buf - 1) (h.line + 1))
+                            m
+                in
+                    insertVertical p m1
 
             "home" ->
                 moveTo (pos h.line 0)
@@ -6858,10 +7478,22 @@ insertKeyDefault k m =
 
                             Nothing ->
                                 if m.config.editor.autoPairs && not m.noPairs then
-                                    typePaired t (dedentForCloser t m)
+                                    case stepOverCloser t m of
+
+                                        Just stepped ->
+                                            stepped
+
+                                        Nothing ->
+                                            dedentPythonPart
+                                                t
+                                                (typePaired
+                                                    t
+                                                    (dedentForCloser t m))
 
                                 else
-                                    typeIn t (dedentForCloser t m)
+                                    dedentPythonPart
+                                        t
+                                        (typeIn t (dedentForCloser t m))
 
                     Nothing ->
                         m
@@ -6982,10 +7614,30 @@ typePaired t m =
             stepOver
 
         else if closer /= "" && nextFree then
-            insert (t ++ closer) 1
+            let
+                m2 = insert (t ++ closer) 1
+            in
+                { m2
+                    | autoClose =
+                        Just { doc = d.id, at = pos h.line (h.col + 1) }
+                }
 
         else
             typeAlone
+
+
+{-| How many spaces Backspace deletes in space indentation (1 when the rule
+does not apply: a tab indent, or text before the cursor). -}
+softBackCount : Model -> Doc -> String -> Int
+softBackCount m d before =
+    let
+        unit = indentUnit m d
+    in
+        if unit == "\t" then
+            1
+
+        else
+            Maybe.withDefault 1 (Indent.softBack (String.length unit) before)
 
 
 {-| Type `t` at the cursor, with no pairing. -}
@@ -11077,7 +11729,12 @@ syncDocs m =
 {-| Bring the servers' copies of the documents up to date. A large document
 (a long line, or many lines) is sent at most every `syncDelay` ms while it
 changes, not on every key (`force` sends it now: before a request, a save,
-when the timer fires). A server that failed or is off gets nothing. -}
+when the timer fires). A server that failed or is off gets nothing.
+
+One timer at most is armed (`syncArmed`): a change while it waits does not arm
+another, and nothing arms it while every copy is up to date. (Re-arming on
+every update made each fired tick, stale or not, arm the next one, so the
+current token was never reached and the ticks never stopped.) -}
 syncDocsWith : Bool -> Model -> ( Model, List Effect )
 syncDocsWith force m0 =
     let
@@ -11101,15 +11758,16 @@ syncDocsWith force m0 =
                                       Nothing ->
                                           False))
                        m0.docs
+        arm = waiting && not m0.syncArmed
         m =
-            if waiting then
-                { m0 | syncToken = m0.syncToken + 1 }
+            if arm then
+                { m0 | syncToken = m0.syncToken + 1, syncArmed = True }
 
             else
                 m0
         ( m2, effects ) = syncDocsNow (not force) m
     in
-        if waiting then
+        if arm then
             ( m2
             , effects
                   ++ [ Later { ms = syncDelay, msg = SyncTick m.syncToken } ]

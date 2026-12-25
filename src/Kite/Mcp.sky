@@ -1,4 +1,4 @@
-module Kite.Mcp exposing (serve, stateJson)
+module Kite.Mcp exposing (SettleAction(..), serve, settleStep, stateJson)
 
 {-| `kite mcp`: the editor core driven over MCP (JSON-RPC 2.0, one JSON
 message per line on stdin and stdout, protocol version 2025-06-18).
@@ -553,25 +553,63 @@ settleUntil deadline s =
                 else
                     1)
                 s
+        now <- Time.now ()
     in
-        if E.lspPendingCount s1.model > 0 && not (Dict.isEmpty s1.host) then
-            let
-                now <- Time.now ()
-            in
-                if now >= deadline then
-                    fireTimers s1
+        case settleStep
+                 { now = now
+                 , deadline = deadline
+                 , pending =
+                     E.lspPendingCount s1.model > 0
+                         && not (Dict.isEmpty s1.host)
+                 , timers = not (List.isEmpty s1.timers)
+                 } of
 
-                else
-                    settleUntil deadline s1
+            SettleRead ->
+                settleUntil deadline s1
 
-        else if not (List.isEmpty s1.timers) then
-            let
-                s2 <- fireTimers s1
-            in
-                settleUntil deadline s2
+            SettleFire ->
+                let
+                    s2 <- fireTimers s1
+                in
+                    settleUntil deadline s2
+
+            SettleLast ->
+                fireTimers s1
+
+            SettleDone ->
+                Task.succeed s1
+
+{-| What the settle loop does next. -}
+type SettleAction
+    = SettleRead
+    | SettleFire
+    | SettleLast
+    | SettleDone
+
+
+{-| The settle loop's one rule: past the deadline it stops, whatever is in
+flight. It fires the waiting timers one last time (one round, not a loop: what
+they arm again stays queued for the next call), so no call can take longer
+than its wait. Before the deadline it reads while a request is in flight, else
+fires the waiting timers, else stops. A timer that arms itself again on every
+fire therefore costs at most the wait, never a hang. -}
+settleStep : { now : Int, deadline : Int, pending : Bool, timers : Bool } -> SettleAction
+settleStep r =
+    if r.now >= r.deadline then
+        if r.timers then
+            SettleLast
 
         else
-            Task.succeed s1
+            SettleDone
+
+    else if r.pending then
+        SettleRead
+
+    else if r.timers then
+        SettleFire
+
+    else
+        SettleDone
 
 
 {-| Wait until the server published diagnostics for `path` since its last

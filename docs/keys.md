@@ -38,6 +38,20 @@ Then:
   next word; else the head). So `wyiw` yanks the next word, `wciw` changes
   it, `fadi(` empties the brackets. Any other key after `i` / `a` is typed or
   acts as usual (`wyiz` yanks, then inserts `z`).
+- **The same operator key right after an explicit selection**: when `d` `c`
+  `y` acted on an explicit selection and the next key is the same operator
+  key (`dd`, `cc`, `yy`), with or without a count between (`d2d`), Kite takes
+  the keys as Vim's linewise operator: it puts back the text, the register
+  and the mode as they were before the operator and runs `dd` / `cc` / `yy`
+  (`2dd` for `d2d`) on the line of Vim's cursor (after a search or a paste,
+  the start of the match or of the pasted text; after `w` or `W`, the start
+  of the next word; else the head). So `/foo<Enter>dd` deletes the line of
+  the match, `yypdd` deletes the pasted line, `*dd`, `wcc`, `/x<Enter>yy`.
+  This holds for a selection that a selecting command made, not for `v`, `V`
+  or a block (there, as in Vim, `Vd` then `d` waits for a motion). No
+  operator is left waiting that the user did not start: any other key after
+  the operator acts as usual (`/foo<Enter>dj` deletes the match, then moves
+  down).
 
 So a Helix user selects first and a Vim user types the operator first, and
 both get what they expect: `d` never deletes one character and moves on.
@@ -61,6 +75,8 @@ cuts is inside the block whole. `$` makes the block go to each line's end
 | Key | On a block |
 |---|---|
 | `d` / `c` / `y` | delete / change / yank the rectangle; the register holds it as a block |
+| `x` | delete the rectangle, as `d` (not whole lines) |
+| `o` / `O` | move the head to the opposite corner / to the other corner of its own line (Vim) |
 | `r` + char | every character inside becomes the char |
 | `~` | toggle the case inside |
 | `>` / `<` | indent / unindent the text from the block's left edge |
@@ -128,7 +144,7 @@ there at once.
 
 | Key | Action |
 |---|---|
-| `h j k l`, arrows | move (a vertical move keeps the column); with soft wrap `j` `k` move by screen line |
+| `h j k l`, arrows | move; a run of vertical moves keeps the screen column of where it started (Vim's goal column: tabs and wide characters count by their cells, and a short line between does not lose it); with soft wrap `j` `k` move by screen line |
 | `gj` / `gk` | down / up one buffer line (with soft wrap off, the same as `j` / `k`) |
 | `w` `b` `e` | select to the next word start / previous word start / word end |
 | `W` `B` `E` | the same for WORDs (anything between blanks) |
@@ -204,9 +220,11 @@ there at once.
 |---|---|
 | `i` / `a` | insert before / after the selection |
 | `I` / `A` | insert at the first non-blank / at the line end |
-| `o` / `O` | open a line below / above (with the current line's indent) |
+| `o` / `O` | open a line below / above, indented as Enter would: `o` after a line that opens a block (`func f() {`, `if x:`) is one level deeper, `O` above a line that closes one (`}`, `end`) is one level deeper than it |
 
-In Insert mode: text, Backspace, Delete, Enter (keeps the indent), Tab
+In Insert mode: text, Backspace (in indentation made of spaces it goes back
+to the previous indent stop, as Vim's softtabstop), Delete, Enter (keeps the
+indent, see below), Tab
 (one level of the file's indent style: a tab in a Go file or a Makefile, else
 spaces), arrows, Home, End, `C-w` (delete a word back), `C-u`
 (delete to the line start), `Esc` or `C-c` (back to Normal, the cursor steps
@@ -236,6 +254,32 @@ noauto-pairs` for this session):
   outer indent and the cursor is on the indented line between (Helix,
   Neovim). A closer typed at the start of a line (only blanks before it)
   moves back one level.
+- After Enter split such a pair, typing the same closer on the line above it
+  steps over the closer Kite put there (the cursor goes after it, and a line
+  holding only blanks goes away), also with a `;` `,` `)` after it (`});`).
+  Kite remembers which closers it put in: a closer that was in the file
+  before is never stepped over.
+
+Indent rules (Enter, `o`, `O`, Esc), by the file's language:
+
+- The next line is one level deeper after a line that opens a block: `{`
+  `[` `(` everywhere, `:` in Python and YAML, `then` `do` `else` `{` and
+  `case … in` in shell, `then` `do` `else` `repeat` and `function (…)` in
+  Lua, `do` (`do |x|`) and a line that starts with `def` `class` `module`
+  `if` `unless` `while` `case` `begin` `else` `elsif` `when` in Ruby. After a
+  YAML list item `- key: x` the next line lines up under `key`.
+- A line that closes a block goes back to the indent of the line that opened
+  it, when you leave it with Enter or Esc: `fi` `done` `esac` `else` `elif`
+  in shell, `end` `else` `elseif` `until` in Lua, `end` `else` `elsif` `when`
+  `rescue` `ensure` in Ruby (nested blocks are counted). In Python, `else:`
+  `elif …:` `except …:` `finally:` go back as you type the `:`.
+- A line comment (`//`, `#`, `--`, `;`, by the language) goes on to the new
+  line; Enter on an empty comment line ends the comment (the marker goes).
+  A Markdown list item (`-` `*` `+`, `1.` with the next number, `- [ ]`) goes
+  on the same way, and Enter on an empty item ends the list.
+- A line that holds only the indent Kite put there (after Enter, `o`, `O`)
+  is emptied when you leave it (Esc, Enter, up or down), as in Vim and
+  Helix. A line that had blanks before is left alone.
 
 An Esc and the next key in one read of the terminal (`<Esc>:w<Enter>` typed
 fast) can reach Kite as Alt and the key. When that Alt key has no binding,

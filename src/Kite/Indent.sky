@@ -1,0 +1,415 @@
+module Kite.Indent exposing
+    ( Continuation
+    , continuation
+    , dedentTarget
+    , isCloserLine
+    , isPythonDedentLine
+    , leadingWs
+    , nextIndent
+    , opens
+    , softBack
+    )
+
+{-| Indent rules by language, as pure functions of line text. Enter, `o` and
+`O` use them for the next line's indent; Enter, Esc and a typed `:` use them
+to move a closing word back to its block (`fi`, `done`, `end`, `else:`).
+
+  - `opens lang left`: the text before the cursor opens a block, so the next
+    line is one level deeper. `{ [ (` everywhere; `:` in Python and YAML;
+    `then` `do` `else` `{` and `case … in` in shell; `then` `do` `else`
+    `repeat` and a `function (…)` in Lua; `do` (`do |x|`), and a line that
+    starts with `def` `class` `if` `while` … in Ruby.
+  - `nextIndent`: the indent of the next line. A YAML list item `- key: x`
+    puts the next line under `key`.
+  - `continuation`: a line comment (`//` `#` `--` `;`) and a Markdown list
+    item (`-` `*` `+` `1.`, with a `[ ]` box) go on to the next line; an empty
+    one stops.
+  - `isCloserLine` / `dedentTarget`: a line that is only a closing word goes
+    to the indent of the line that opened its block (counted back, so nested
+    blocks match).
+
+-}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Char as Char
+import Sky.Core.List as List
+import Sky.Core.String as String
+
+
+leadingWs : String -> String
+leadingWs s =
+    String.left (String.length s - String.length (String.trimStart s)) s
+
+
+lastWord : String -> String
+lastWord t =
+    Maybe.withDefault "" (List.head (List.reverse (String.words t)))
+
+
+firstWord : String -> String
+firstWord t =
+    Maybe.withDefault "" (List.head (String.words t))
+
+
+{-| The text before the cursor ends a line that opens a block. -}
+opens : String -> String -> Bool
+opens lang left =
+    let
+        t = String.trimEnd left
+        tt = String.trim t
+        lastChar = String.right 1 t
+        lw = lastWord t
+        fw = firstWord t
+    in
+        if tt == "" then
+            False
+
+        else if List.member lastChar [ "{", "[", "(" ] then
+            True
+
+        else if lang == "python" || lang == "yaml" then
+            lastChar == ":"
+                && not (lang == "python" && String.startsWith "#" tt)
+
+        else if lang == "bash" then
+            not (String.startsWith "#" tt)
+                && (List.member lw [ "then", "do", "else" ]
+                       || (fw == "case" && lw == "in"))
+
+        else if lang == "lua" then
+            not (String.startsWith "--" tt)
+                && (List.member lw [ "then", "do", "else", "repeat" ]
+                       || (List.member
+                              "function"
+                              (String.words (String.replace "(" " ( " t))
+                              && lastChar == ")"
+                              && not (String.endsWith " end" t)))
+
+        else if lang == "ruby" then
+            not (String.startsWith "#" tt)
+                && (lw == "do"
+                       || (lastChar == "|" && List.member "do" (String.words t))
+                       || (List.member fw rubyOpeners && lw /= "end"))
+
+        else
+            False
+
+
+rubyOpeners : List String
+rubyOpeners =
+    [ "def"
+    , "class"
+    , "module"
+    , "if"
+    , "unless"
+    , "while"
+    , "until"
+    , "case"
+    , "begin"
+    , "else"
+    , "elsif"
+    , "when"
+    , "rescue"
+    , "ensure"
+    ]
+
+
+{-| The indent of the line after `left` (the text before the cursor on a line
+with indent `indent`), with `unit` as one level. -}
+nextIndent : String -> String -> String -> String -> String
+nextIndent lang unit indent left =
+    let
+        tt = String.trim left
+    in
+        if lang == "yaml" && String.startsWith "- " tt then
+            -- Under the key of the item: `- name: x` then `  value: y`.
+            if String.endsWith ":" tt then
+                indent ++ "  " ++ unit
+
+            else if String.contains ": " tt || String.endsWith ":" tt then
+                indent ++ "  "
+
+            else
+                indent
+
+        else if opens lang left then
+            indent ++ unit
+
+        else
+            indent
+
+{-| What goes on to the next line after Enter: the text to put after the
+indent (`marker`), and whether the line itself is an empty item (`empty`:
+then Enter clears the marker instead). -}
+type alias Continuation =
+    { marker : String
+    , empty : Bool
+    }
+
+
+{-| The continuation of `left` (the line's text before the cursor), for a
+language with line comment `token` ("" for none). -}
+continuation : String -> String -> String -> Maybe Continuation
+continuation lang token left =
+    let
+        t = String.trimStart left
+    in
+        if lang == "markdown" then
+            listItem t
+
+        else if token /= "" && String.startsWith token t
+            && not (String.startsWith "#!" t) then
+            let
+                c = String.left 1 token
+                run = String.length t - String.length (dropWhileChar c t)
+                lead = String.left run t
+                restRaw = String.dropLeft run t
+                bang =
+                    if String.startsWith "!" restRaw && token == "//" then
+                        "!"
+
+                    else
+                        ""
+                rest = String.dropLeft (String.length bang) restRaw
+                space =
+                    if String.startsWith " " rest || String.trim rest == "" then
+                        " "
+
+                    else
+                        ""
+            in
+                Just
+                    { marker = lead ++ bang ++ space
+                    , empty = String.trim rest == ""
+                    }
+
+        else
+            Nothing
+
+
+dropWhileChar : String -> String -> String
+dropWhileChar c t =
+    if c /= "" && String.startsWith c t then
+        dropWhileChar c (String.dropLeft 1 t)
+
+    else
+        t
+
+
+{-| A Markdown list item: `- x`, `* x`, `+ x`, `1. x`, `2) x`, each with an
+optional `[ ]` / `[x]` box. The next item has the same bullet (the next
+number) and an empty box. -}
+listItem : String -> Maybe Continuation
+listItem t =
+    let
+        box rest =
+            if String.startsWith "[ ] " rest || String.startsWith "[x] " rest
+                || String.startsWith "[X] " rest then
+                ( "[ ] ", String.dropLeft 4 rest )
+
+            else if rest == "[ ]" || rest == "[x]" || rest == "[X]" then
+                ( "[ ] ", "" )
+
+            else
+                ( "", rest )
+        item bullet rest =
+            let
+                ( b, text ) = box rest
+            in
+                Just { marker = bullet ++ b, empty = String.trim text == "" }
+        digits = String.fromList (takeDigits (String.toList t))
+    in
+        if List.any (\b -> String.startsWith b t) [ "- ", "* ", "+ " ] then
+            item (String.left 2 t) (String.dropLeft 2 t)
+
+        else if t == "-" || t == "*" || t == "+" then
+            Just { marker = t ++ " ", empty = True }
+
+        else if digits /= "" && String.length digits <= 9 then
+            let
+                after = String.dropLeft (String.length digits) t
+                n = Maybe.withDefault 0 (String.toInt digits)
+                next sep = String.fromInt (n + 1) ++ sep ++ " "
+            in
+                if String.startsWith ". " after then
+                    item (next ".") (String.dropLeft 2 after)
+
+                else if String.startsWith ") " after then
+                    item (next ")") (String.dropLeft 2 after)
+
+                else if after == "." || after == ")" then
+                    Just { marker = next after, empty = True }
+
+                else
+                    Nothing
+
+        else
+            Nothing
+
+
+takeDigits : List Char -> List Char
+takeDigits cs =
+    case cs of
+
+        c :: rest ->
+            if Char.isDigit c then
+                c :: takeDigits rest
+
+            else
+                []
+
+        [] ->
+            []
+
+
+{-| A line that is only a word that closes (or continues) a block, so it goes
+back to its block's indent: `fi` `done` `esac` `else` `elif …` `}` in shell,
+`end` `else` `elseif …` `until …` in Lua, `end` `else` `elsif …` `when …`
+`rescue` `ensure` in Ruby. -}
+isCloserLine : String -> String -> Bool
+isCloserLine lang line =
+    let
+        t = String.trim line
+        fw = firstWord t
+        alone = List.length (String.words t) == 1
+    in
+        if lang == "bash" then
+            (alone && List.member (trimPunct t) [ "fi", "done", "esac", "else" ])
+                || fw == "elif"
+
+        else if lang == "lua" then
+            (alone && List.member (trimPunct t) [ "end", "else" ])
+                || fw == "elseif"
+                || fw == "until"
+
+        else if lang == "ruby" then
+            (alone
+                && List.member
+                       (trimPunct t)
+                       [ "end", "else", "rescue", "ensure" ])
+                || fw == "elsif"
+                || fw == "when"
+                || fw == "rescue"
+
+        else
+            False
+
+
+{-| `end)`, `end,`, `done;` count as the word. -}
+trimPunct : String -> String
+trimPunct t =
+    if List.member (String.right 1 t) [ ")", ",", ";" ] then
+        trimPunct (String.dropRight 1 t)
+
+    else
+        t
+
+
+{-| A middle word: it closes one part of a block and opens the next. -}
+isMiddleLine : String -> String -> Bool
+isMiddleLine lang line =
+    let
+        t = trimPunct (String.trim line)
+        fw = firstWord t
+    in
+        List.member
+            fw
+            [ "else", "elif", "elseif", "elsif", "when", "rescue", "ensure" ]
+            && isCloserLine lang line
+
+
+{-| Python: a line that starts the next part of a block, typed with its `:`
+(`else:`, `elif x:`, `except E:`, `finally:`). -}
+isPythonDedentLine : String -> Bool
+isPythonDedentLine line =
+    let
+        t = String.trim line
+        fw = firstWord (String.replace ":" " : " t)
+    in
+        String.endsWith ":" t
+            && List.member fw [ "else", "elif", "except", "finally" ]
+
+
+{-| The indent a closing line goes to, from the lines above it (nearest
+first, at most a few hundred). Python goes by indent: the nearest line with
+less indent. Other languages count blocks back: a closing line above adds one
+level, a line that opens a block at level zero is the one. Nothing when no
+line matches (the line keeps its indent). -}
+dedentTarget : String -> String -> List String -> Maybe String
+dedentTarget lang current above =
+    let
+        cur = String.length (leadingWs current)
+        walk depth lines =
+            case lines of
+
+                [] ->
+                    Nothing
+
+                l :: rest ->
+                    if String.trim l == "" then
+                        walk depth rest
+
+                    else if isMiddleLine lang l then
+                        if depth == 0 then
+                            Just (leadingWs l)
+
+                        else
+                            walk depth rest
+
+                    else if isCloserLine lang l then
+                        walk (depth + 1) rest
+
+                    else if opens lang l then
+                        if depth == 0 then
+                            Just (leadingWs l)
+
+                        else
+                            walk (depth - 1) rest
+
+                    else
+                        walk depth rest
+        byIndent lines =
+            case lines of
+
+                [] ->
+                    Nothing
+
+                l :: rest ->
+                    if String.trim l == "" then
+                        byIndent rest
+
+                    else if String.length (leadingWs l) < cur then
+                        Just (leadingWs l)
+
+                    else
+                        byIndent rest
+    in
+        if lang == "python" then
+            byIndent above
+
+        else
+            walk 0 above
+
+
+{-| Backspace in indentation made of spaces (only spaces before the cursor):
+how many to delete, back to the previous multiple of `width` (Vim's
+softtabstop). Nothing when the rule does not apply. -}
+softBack : Int -> String -> Maybe Int
+softBack width before =
+    let
+        n = String.length before
+    in
+        if width <= 1 || n == 0 || String.trim before /= ""
+            || String.contains "\t" before then
+            Nothing
+
+        else
+            let
+                r = modBy width n
+            in
+                Just
+                    (if r == 0 then
+                        width
+
+                    else
+                        r)

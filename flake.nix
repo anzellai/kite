@@ -4,7 +4,7 @@
   # Every tool the project needs is pinned here, so the host's own
   # Homebrew / PATH versions never change a build or a test.
   #
-  #   nix develop            # shell with sky, go, rg, fd, sd, gopls, python3
+  #   nix develop            # shell with sky, go, rg, fd, sd, gopls, python3, pylsp
   #   nix develop -c make    # or any one command inside it
   #
   # Sky and Go come from their official release archives, pinned by SHA-256
@@ -167,7 +167,9 @@
               pkgs.sd
               pkgs.gopls
               pkgs.git
-              pkgs.python3
+              # python3 with pylsp (and pyflakes for its diagnostics), so the LSP tests use the pinned server,
+              # never one from the host PATH.
+              (pkgs.python3.withPackages (ps: [ ps.python-lsp-server ps.pyflakes ]))
             ];
             # The pinned Go only: never download another toolchain.
             GOTOOLCHAIN = "local";
