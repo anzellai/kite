@@ -171,3 +171,19 @@ Limits: on a long line that holds a tab, the screen measures the line from its
 start to the cursor (tabs depend on their column); `mi"` and the other quote
 objects read the whole line; `f`, `t` and the word objects look at most 64 Ki
 and 4 Ki characters each side of the cursor.
+
+
+## Names with a colon
+
+`kite FILE`, `:e`, the MCP `open` tool, `gf`, the `pick` protocol of user
+commands and the pickers all take `path`, `path:LINE` or `path:LINE:COL`. A
+colon can be part of a file name, so the rule is:
+
+1. When a file of the whole name exists (`a:2`), that file opens.
+2. Else, when the name ends in `:LINE` or `:LINE:COL` (numbers), the path
+   before them opens at that place (`b:2` opens `b` at line 2).
+3. Else the whole name is the file (a new buffer when it does not exist):
+   `notes:draft` is one name.
+
+The grep picker never parses a path from its text: `rg --null` ends the path
+with a NUL byte, so `w:1:x.txt:3:1:text` opens `w:1:x.txt` at line 3.

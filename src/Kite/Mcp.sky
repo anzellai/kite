@@ -15,6 +15,7 @@ Lines and columns in answers count from 1, like the status line.
 import Sky.Core.Prelude exposing (..)
 import Sky.Core.Dict as Dict
 import Sky.Core.Error as Error
+import Sky.Core.File as File
 import Sky.Core.Io as Io
 import Sky.Core.Json.Decode as Decode exposing (Decoder)
 import Sky.Core.Json.Encode as Encode
@@ -102,13 +103,38 @@ loopStep session =
                 Task.succeed (Loop { next | emptyReads = 0 })
 
 
+{-| End of input: stop the servers, and remove this instance's recovery
+markers (the files of buffers with no unsaved change). A buffer with unsaved
+changes keeps its copy in the store, so the next Kite offers it. -}
 closeAll : Session -> Task Error ()
 closeAll s =
-    Task.sequence
-        (List.map
-            (\p -> Process.close p.proc |> Task.onError (\_ -> Task.succeed ()))
-            (Dict.values s.host))
-        |> Task.map (\_ -> ())
+    let
+        markers =
+            List.filterMap
+                (\d ->
+                    if d.recoverAt /= "" && not (E.isDirty d) then
+                        Just d.recoverAt
+
+                    else
+                        Nothing)
+                s.model.docs
+        _ <-
+            Task.sequence
+                (List.map
+                    (\p ->
+                        Process.close p.proc
+                            |> Task.onError (\_ -> Task.succeed ()))
+                    (Dict.values s.host))
+        _ <-
+            Task.sequence
+                (List.concatMap
+                    (\f ->
+                        [ File.remove f |> Task.toResult
+                        , File.remove (f ++ ".tmp") |> Task.toResult
+                        ])
+                    markers)
+    in
+        Task.succeed ()
 
 
 -- ── Effects ────────────────────────────────────────────────────────
@@ -1138,7 +1164,14 @@ modeName m =
                 "normal"
 
         Insert ->
-            "insert"
+            if m.overwrite /= Nothing then
+                "replace"
+
+            else
+                "insert"
+
+        Prompt SelectPrompt ->
+            "select-regex"
 
         Prompt CommandPrompt ->
             "command"
@@ -1291,6 +1324,8 @@ stateJson m =
                                 (d.top + E.bodyRows m)
                                 (E.textWidth m d))))
               )
+            , ( "recording", Encode.string m.macroReg )
+            , ( "registerName", Encode.string m.regName )
             , ( "highlightSource"
               , Encode.string
                     (case d.semantic of
@@ -1423,10 +1458,16 @@ screenAt rows cols m s =
                                   Encode.list
                                       (\sp ->
                                           Encode.object
-                                              [ ( "col", Encode.int (sp.col + 1) )
+                                              [ ( "col"
+                                                , Encode.int (sp.col + 1)
+                                                )
                                               , ( "width", Encode.int sp.width )
-                                              , ( "style", Encode.string sp.style )
-                                              , ( "text", Encode.string sp.text )
+                                              , ( "style"
+                                                , Encode.string sp.style
+                                                )
+                                              , ( "text"
+                                                , Encode.string sp.text
+                                                )
                                               ])
                                       row)
                               (Render.styledSpans f)

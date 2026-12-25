@@ -136,6 +136,283 @@ def long_line_highlighting_reads_only_the_window():
         assert any(kind == "string" for _, _, kind in got), got[:5]
 
 
+# ── More keys ──────────────────────────────────────────────────────
+
+
+def fresh(text, name="p.txt", size="24x80"):
+    """A Ctx with one file of `text`, opened."""
+    c = Ctx(files=(), size=size)
+    put(c, name, text)
+    c.k.call("open", path=name)
+    return c
+
+
+@test
+def line_select_V():
+    c = fresh("a\nb\nc\nd\n")
+    with c as k:
+        s = k.keys("Vj")
+        eq((s["mode"], seltext(s)), ("select", "a\nb\n"), "V then j selects two whole lines")
+        k.keys("d")
+        eq(k.text(), "c\nd\n", "V j d")
+        k.keys("ugg")
+        s = k.keys("jjVk")
+        eq(seltext(s), "b\nc\n", "V then k from line 3")
+        s = k.keys("V")
+        eq((s["mode"], seltext(s)), ("normal", "b"), "V again leaves line select")
+
+
+@test
+def redo_zz_and_ZZ():
+    c = fresh("one\ntwo\n")
+    with c as k:
+        k.keys("xd")
+        k.keys("u")
+        eq(k.text(), "one\ntwo\n", "u")
+        k.keys("<C-r>")
+        eq(k.text(), "two\n", "C-r redoes")
+        s = k.keys("Aa<esc>ZZ")
+        eq(s["quit"], True, "ZZ quits")
+        eq(get(c, "p.txt"), "twoa\n", "ZZ writes first")
+    c = fresh("x\n")
+    with c as k:
+        s = k.keys("dZQ")
+        eq((s["quit"], get(c, "p.txt")), (True, "x\n"), "ZQ quits without a write")
+    c = fresh("".join(f"line {i}\n" for i in range(1, 61)), size="12x80")
+    with c as k:
+        s = k.keys("30Gzz")
+        eq(s["top"], 30 - 5, "zz: line 30 in the middle of 10 rows")
+        s = k.keys("zt")
+        eq(s["top"], 30 - 3, "zt keeps scrolloff")
+        s = k.keys("zb")
+        eq(s["top"], 30 - 10 + 1 + 3, "zb")
+
+
+@test
+def goto_file_gf():
+    c = Ctx(files=())
+    with c as k:
+        put(c, "notes.txt", "see sub/two.txt:2 here\nand other.txt there\n")
+        put(c, "sub/two.txt", "first\nsecond\n")
+        put(c, "sub/other.txt", "x\n")
+        k.call("open", path="notes.txt")
+        s = k.keys("4lgf")
+        eq((s["file"], cur(s)[0]), ("sub/two.txt", 2), "gf on path:line")
+        s = k.call("open", path="sub/other.txt")
+        put(c, "sub/rel.txt", "other.txt\n")
+        s = k.call("open", path="sub/rel.txt")
+        s = k.keys("gf")
+        eq(s["file"], "sub/other.txt", "gf looks beside the current file")
+        put(c, "none.txt", "missing.txt\n")
+        k.call("open", path="none.txt")
+        s = k.keys("gf")
+        assert "no file missing.txt" in s["message"], s["message"]
+
+
+@test
+def increment_decrement_and_C_a():
+    c = fresh("x = 41 and -3, 007\n")
+    with c as k:
+        k.keys("+")
+        eq(k.line(1), "x = 42 and -3, 007\n".rstrip("\n"), "+ on the first number after the cursor")
+        k.keys("5+")
+        eq(k.line(1), "x = 47 and -3, 007", "a count adds it")
+        k.keys("<C-x>-")
+        eq(k.line(1), "x = 45 and -3, 007", "C-x and - take one")
+        k.keys("w")
+        k.keys("w+")
+        eq(k.line(1), "x = 45 and -2, 007", "a minus sign is part of the number")
+        k.keys("$+")
+        eq(k.line(1), "x = 45 and -2, 008", "leading zeros stay")
+        s = k.keys("$<C-a>")
+        eq(cur(s), (1, 1), "C-a goes to the line start (the Helix and Neovim mirror habit)")
+        s = k.keys("<C-e>")
+        eq(cur(s)[1], 18, "C-e goes to the line end")
+        s = k.keys("i<C-e>!<esc>")
+        eq(k.line(1), "x = 45 and -2, 008!", "Insert C-e")
+
+
+@test
+def replace_mode_R():
+    c = fresh("abcdef\nab\n")
+    with c as k:
+        s = k.keys("Rxy")
+        eq(s["mode"], "replace", "R is Replace mode")
+        k.keys("<esc>")
+        eq(k.line(1), "xycdef", "R types over")
+        k.keys("0Rxyz<bs><bs><esc>")
+        eq(k.line(1), "xycdef", "Backspace in R puts the text back")
+        k.keys("jlRxyz<esc>")
+        eq(k.line(2), "axyz", "R past the line end adds")
+
+
+@test
+def substitute_commands_and_ampersand():
+    c = fresh("a a\na a\nb b\n")
+    with c as k:
+        k.keys(":s/a/X/<ret>")
+        eq(k.text(), "X a\na a\nb b\n", ":s on the cursor line, first match")
+        k.keys("j&")
+        eq(k.text(), "X a\nX a\nb b\n", "& repeats it on the next line")
+        k.keys(":%s/(\\w) (\\w)/$2-$1/g<ret>")
+        eq(k.text(), "a-X\na-X\nb-b\n", ":%s with groups and g")
+        k.keys("u")
+        s = k.keys(":%s#a#Q#g<ret>")
+        eq(k.text(), "X Q\nX Q\nb b\n", "another delimiter")
+        s = k.keys(":%s/zzz/y/<ret>")
+        assert "pattern not found" in s["message"], s["message"]
+        s = k.keys(":1,2s/X/Y/<ret>")
+        eq(k.text(), "Y Q\nY Q\nb b\n", ":N,Ms")
+        s = k.keys(":s/a/b/c<ret>")
+        assert "not supported" in s["message"], s["message"]
+
+
+@test
+def select_regex_s_and_star_whole_word():
+    c = fresh("aa bbb cc bbbb\nfoo foobar foo\n")
+    with c as k:
+        s = k.keys("xsb+<ret>")
+        eq(seltext(s), "bbb", "s selects the first match in the selection")
+        s = k.keys("n")
+        eq(seltext(s), "bbbb", "n goes on to the next match")
+        s = k.keys("j0*")
+        eq((cur(s), seltext(s)), ((2, 14), "foo"), "* skips foobar: whole words only")
+
+
+@test
+def macros_and_registers():
+    c = fresh("a\nb\nc\nd\n")
+    with c as k:
+        s = k.keys("qq")
+        assert "recording @q" in s["message"], s["message"]
+        k.keys("A!<esc>jq")
+        eq(k.text(), "a!\nb\nc\nd\n", "the recorded keys ran once")
+        k.keys("@q")
+        eq(k.text(), "a!\nb!\nc\nd\n", "@q plays it")
+        k.keys("@@")
+        eq(k.text(), "a!\nb!\nc!\nd\n", "@@ plays the last one")
+        s = k.keys("@z")
+        assert "no macro" in s["message"], s["message"]
+    c = fresh("one\ntwo\nthree\n")
+    with c as k:
+        k.keys('x"ay')
+        k.keys('jx"by')
+        k.keys('jx"_d')
+        s = k.state()
+        k.keys('gg"bP')
+        eq(k.text(), "two\none\ntwo\n", '"bP pastes register b; "_d kept nothing')
+        k.keys('"aP')
+        eq(k.text(), "one\ntwo\none\ntwo\n", '"aP pastes register a')
+        k.keys('ggx"Ay<esc>')
+        k.keys('G"ap')
+        eq(k.text(), "one\ntwo\none\ntwo\none\none\n", '"A appends to a')
+
+
+@test
+def noh_set_edit_bang_cq_and_splits():
+    c = fresh("abc\nabd\n")
+    with c as k:
+        k.keys("/ab<ret>")
+        scr = k.screen()
+        marks = [x for row in scr["styles"] for x in row if x["style"] == "search-match"]
+        assert len(marks) >= 1, scr["styles"][:2]
+        k.keys(":noh<ret>")
+        scr = k.screen()
+        marks = [x for row in scr["styles"] for x in row if x["style"] == "search-match"]
+        eq(marks, [], ":noh hides the matches")
+        s = k.keys(":set ts=8 nonu<ret>")
+        assert s["message"].startswith("set "), s["message"]
+        s = k.keys(":set<ret>")
+        assert "tabstop=8" in s["message"] and "nonumber" in s["message"], s["message"]
+        scr = k.screen()
+        assert scr["lines"][0].startswith("abc"), scr["lines"][0]
+        s = k.keys(":set bogus<ret>")
+        assert "unknown option" in s["message"], s["message"]
+        k.keys("dd")
+        s = k.keys(":e!<ret>")
+        eq((k.text(), s["dirty"]), ("abc\nabd\n", False), ":e! drops the changes")
+        s = k.keys(":vs<ret>")
+        assert "not supported yet" in s["message"], s["message"]
+        s = k.keys(":sp<ret>")
+        assert "not supported yet" in s["message"], s["message"]
+        s = k.keys("<C-z>")
+        assert "not supported yet" in s["message"], s["message"]
+        s = k.keys("x:cq<ret>")
+        eq(s["quit"], True, ":cq quits")
+        eq(get(c, "p.txt"), "abc\nabd\n", ":cq writes nothing")
+
+
+# ── Names with a colon ─────────────────────────────────────────────
+
+
+@test
+def colon_names_open_rule():
+    c = Ctx(files=())
+    with c as k:
+        put(c, "a:2", "exact name\n")
+        put(c, "b", "one\ntwo\nthree\n")
+        s = k.call("open", path="a:2")
+        eq((s["file"], k.line(1)), ("a:2", "exact name"), "a file of the whole name opens")
+        s = k.call("open", path="b:2")
+        eq((s["file"], cur(s)), ("b", (2, 1)), "no file b:2: open b at line 2")
+        s = k.call("open", path="b:3:2")
+        eq((s["file"], cur(s)), ("b", (3, 2)), "path:line:col")
+        s = k.call("open", path="new:thing")
+        eq(s["file"], "new:thing", "a colon before a non-number is part of the name")
+    c = Ctx(files=("a:2",))
+    with c as k:
+        put(c, "x", "")
+    d = test_kite.tempfile.mkdtemp(prefix="kite-colon-")
+    with open(os.path.join(d, "c:5"), "w") as f:
+        f.write("boot\n")
+    k = Kite(test_kite.BINARY, d, files=["c:5"])
+    try:
+        s = k.state()
+        eq((s["file"], k.line(1)), ("c:5", "boot"), "a command-line name with a colon")
+    finally:
+        k.close()
+
+
+@test
+def grep_picker_reads_colons_in_names():
+    c = Ctx(files=())
+    with c as k:
+        put(c, "w:1:x.txt", "zzneedle: here\n")
+        s = k.keys("<space>/zzneedle<ret>")
+        items = [i for i in s["picker"]["items"] if "zzneedle" in i]
+        assert items and items[0].startswith("w:1:x.txt:1:1:"), items
+        s = k.keys("<ret>")
+        eq((s["file"], cur(s)), ("w:1:x.txt", (1, 1)), "the grep match opens the right file")
+
+
+# ── Recovery marker at end of input ────────────────────────────────
+
+
+@test
+def mcp_eof_removes_its_recovery_marker():
+    c = Ctx(files=("t.txt",))
+    with c as k:
+        k.state()
+        for _ in range(50):
+            if k.recovery_files():
+                break
+            time.sleep(0.05)
+            k.state()
+        assert k.recovery_files(), "a marker while the session runs"
+        k.close()
+        eq(k.recovery_files(), [], "end of input removes the marker")
+    c = Ctx(files=("t.txt",))
+    with c as k:
+        k.keys("xd")
+        for _ in range(60):
+            if any(open(os.path.join(k.recover_dir, f)).read().count("\n") > 3 for f in k.recovery_files()):
+                break
+            time.sleep(0.05)
+            k.state()
+        k.close()
+        eq(len(k.recovery_files()), 1, "a buffer with unsaved changes keeps its copy")
+
+
 def main():
     test_kite.BINARY = os.path.abspath(sys.argv[1])
     only = sys.argv[2:] if len(sys.argv) > 2 else None

@@ -8,10 +8,14 @@ time of keys that move on the line (`l`, `w`, `e`), of keys that type on it
 (Insert mode at the start and at the end of the line), the time of `:w` to its
 "written" message, the time of the first screen, and the resident memory.
 
-Before the fix (977defe) a key took 130-180 ms, `:w` about 7 s and RSS was
-912 MB: every key copied, re-measured and re-rendered the whole line. The
-budgets are far under that and about three times what a quiet machine
-measures, so a busy machine still passes.
+Before the fix (977defe) a key took 130-180 ms, `:w` 7-10 s and RSS was
+500-900 MB: every key copied, re-measured and re-rendered the whole line. Now
+a key takes 2-5 ms and `:w` 100-170 ms. The key and write budgets are about
+three times that, so a busy machine still passes. The live heap after the
+run is about 20 MB (the line itself and its pieces); RSS is 240-300 MB
+because the Sky runtime sets GOGC=400 (the heap may grow to five times the
+live size before a collection), so the RSS budget is 400 MB: far under the
+old figure, with room for the collector's timing.
 """
 import os
 import shutil
@@ -28,7 +32,7 @@ KEYS = 600000
 OPEN_BUDGET_MS = 1500
 KEY_BUDGET_MS = 15
 WRITE_BUDGET_MS = 1500
-RSS_BUDGET_MB = 300
+RSS_BUDGET_MB = 400
 
 
 def make(path):

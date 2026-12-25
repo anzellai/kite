@@ -61,6 +61,7 @@ type alias Theme =
     , info : String
     , hint : String
     , popup : String
+    , searchMatch : String
     , syntax : Dict String String
     }
 
@@ -101,6 +102,7 @@ defaultTheme =
     , info = "#89dceb"
     , hint = "#94e2d5"
     , popup = "#313244"
+    , searchMatch = "#f9e2af"
     , syntax = Dict.fromList syntaxDefaults
     }
 
@@ -370,6 +372,7 @@ buildTheme raw =
             , "info"
             , "hint"
             , "popup"
+            , "search-match"
             ]
         syntaxNames = List.map (\( k, _ ) -> "syntax-" ++ k) syntaxDefaults
         unknown =
@@ -404,6 +407,7 @@ buildTheme raw =
         ( info, w20 ) = pick "info" d.info w19
         ( hint, w21 ) = pick "hint" d.hint w20
         ( popup, w22 ) = pick "popup" d.popup w21
+        ( searchMatch, w22b ) = pick "search-match" d.searchMatch w22
         ( syntax, w23 ) =
             List.foldl
                 (\( k, def ) ( acc, ws ) ->
@@ -411,7 +415,7 @@ buildTheme raw =
                         ( v, ws2 ) = pick ("syntax-" ++ k) def ws
                     in
                         ( Dict.insert k v acc, ws2 ))
-                ( Dict.empty, w22 )
+                ( Dict.empty, w22b )
                 syntaxDefaults
     in
         ( { background = background
@@ -435,6 +439,7 @@ buildTheme raw =
           , info = info
           , hint = hint
           , popup = popup
+          , searchMatch = searchMatch
           , syntax = syntax
           }
         , List.reverse w23

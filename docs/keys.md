@@ -64,12 +64,18 @@ count goes on the motion that makes it: `3xd`, `2wd`, `2wc`. `o`, `O`, `i`,
 | `mm` | matching bracket (from the bracket under the cursor, or the first one after it on the line) |
 | `C-o` / `C-i` (Tab) | jump list back / forward (`gg`, `G`, search, `mm`, `:N` and file jumps are recorded) |
 | `gn` / `gp` | next / previous buffer |
+| `C-a` / `C-e` | line start / line end (as in the Helix and Neovim configs this mirrors; Insert mode too) |
+| `zz` / `zt` / `zb` | scroll the cursor line to the middle / top / bottom |
+| `gf` | open the file named under the cursor (`path`, `path:line`, `path:line:col`), beside the current file first, then in the working directory |
+| mouse | the wheel scrolls three lines; a click moves the cursor (or picks a tree row) |
 
 ### Select
 
 | Key | Action |
 |---|---|
 | `v` | toggle extend mode: motions move the head and keep the anchor (status shows `SEL`) |
+| `V` | select whole lines (Vim's `V`): `j` `k` and the other motions add lines; `V` or Esc ends it |
+| `s` + regex + Enter | select the first match of the regex inside the selection (Helix `s`; Kite has one selection, so `n` goes to the next match) |
 | `x` | select the line; again extends down |
 | `X` | select the line; again extends up |
 | `%` | select the whole buffer |
@@ -92,7 +98,15 @@ count goes on the motion that makes it: `3xd`, `2wd`, `2wc`. `o`, `O`, `i`,
 | `J` | join the selected lines (or this line and the next) |
 | `~` | toggle case |
 | `>` / `<` | indent / unindent the selected lines by one level of the file's indent style: a tab line gets a tab, a space line the space unit ([files.md](files.md#indent-style)) |
-| `u` / `U` | undo / redo (an Insert session is one step) |
+| `u` / `U`, `C-r` | undo / redo (an Insert session is one step) |
+| `+` / `-`, `C-x` | add / take the count (1 by default) to the number at or after the cursor on its line (a `-` before the digits is its sign; leading zeros stay). `C-a` is line start, not increment: see Move |
+| `R` | Replace mode: typing goes over the text (Backspace puts it back); status `REP` |
+| `&` | repeat the last `:s` on the cursor line |
+| `q` + reg, `q` | record a macro into a register (`a`-`z`, `0`-`9`), `q` again stops |
+| `@` + reg, `@@` | play a macro (a count plays it that many times), `@@` the last one |
+| `"` + reg | the register of the next yank, delete or paste: `a`-`z` (`A`-`Z` adds to it), `0`-`9`, `_` (keeps nothing), `+` (the system clipboard) |
+| `ZZ` / `ZQ` | write if changed and quit (`:x`) / quit and drop changes (`:q!`) |
+| `C-z` | not supported yet: the Sky terminal runtime cannot give the terminal back and take it again, so Kite says so and stays |
 | `.` | repeat the last change; when the change acted on a selection made just before it (`wd`, `xd`, `miwc`), the selection keys repeat too |
 | `C-c` | toggle the line comment of the selected lines (or the cursor line) |
 | `gcc` | toggle the comment of the cursor line (Vim style) |
@@ -201,7 +215,13 @@ Tab gives the focus back to the editor, `q` or Esc closes the tree. `SPC` and
 | `:wqa`, `:xa` | write every buffer with unsaved changes, then quit |
 | `:ls` | the buffers, numbered, `[+]` for unsaved changes |
 | `:q!`, `:qa!` | quit, dropping changes |
-| `:e path[:line[:col]]`, `:o path` | open a file (a missing file opens as a new buffer) |
+| `:cq` | quit with exit status 1, writing nothing (to stop a `git commit` or a script) |
+| `:s/pat/rep/[gi]`, `:%s/…`, `:N,Ms/…` | replace on the cursor line (or the selected lines), every line, or lines N to M. `pat` is a regex (as `/` and `:sd`); `rep` names groups as `$1` or `\1`, `&` is the whole match; `g` every match on a line (else the first), `i` ignore case; any punctuation can stand for `/`. One undo step. `&` repeats it |
+| `:noh` | hide the search matches until the next search |
+| `:set [option…]` | show or change an option for this session: `tabstop=N` (`ts`), `scrolloff=N` (`so`), `number` (`nu`), `relativenumber` (`rnu`), `nonumber` (`nonu`), `norelativenumber`, `expandtab` (`et`) / `noexpandtab` (the buffer's indent), `format-on-save` / `noformat-on-save`, `key-timeout=N` |
+| `:e!` | read the file from disk again, dropping unsaved changes (as `:reload!`) |
+| `:vs`, `:sp`, `:new`, `:tabnew` | not supported yet: one window (buffers: `SPC b`, `gn`, `gp`); the message says so |
+| `:e path[:line[:col]]`, `:o path` | open a file (a missing file opens as a new buffer; a directory opens the file tree there). The colon rule: [files.md](files.md#names-with-a-colon) |
 | `:messages` | every kite.toml warning, and the full text of errors the status line only names, in a picker (`:config-warnings` too) |
 | `:bn` / `:bp` | next / previous buffer |
 | `:bc` / `:bc!` | close the buffer (`:bd` works too) |

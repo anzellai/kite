@@ -101,14 +101,37 @@ init stash guard _ =
     )
 
 
+{-| What Kite asks of the terminal at start: the kitty keyboard protocol
+(level 1, pushed), SGR mouse reports (wheel and clicks), and bracketed paste
+(a paste arrives as one event, so its indent is not added to). `kittyPop`
+turns them off again at every exit. -}
 kittyPush : String
 kittyPush =
-    "\u{001B}[>1u"
+    "\u{001B}[>1u\u{001B}[?1000h\u{001B}[?1006h\u{001B}[?2004h"
 
 
 kittyPop : String
 kittyPop =
-    "\u{001B}[<u"
+    "\u{001B}[?2004l\u{001B}[?1006l\u{001B}[?1000l\u{001B}[<u"
+
+
+{-| An SGR mouse report as the runtime gives it, `button;col;row:M` (a press;
+`m` is a release, which Kite does not use). -}
+mouseEvent : String -> Maybe { button : Int, row : Int, col : Int }
+mouseEvent value =
+    case String.split ";" (String.replace ":" ";" value) of
+
+        [ b, c, r, "M" ] ->
+            case ( String.toInt b, String.toInt c, String.toInt r ) of
+
+                ( Just button, Just col, Just row ) ->
+                    Just { button = button, row = row, col = col }
+
+                _ ->
+                    Nothing
+
+        _ ->
+            Nothing
 
 
 coreResult : Result Error E.Msg -> Msg
@@ -391,7 +414,10 @@ step msg model =
 
         Booted (Ok boot) ->
             let
-                ( ed, effects ) = E.init boot
+                ( ed0, effects ) = E.init boot
+                -- The terminal sees an unmarked paste as fast keys (see
+                -- `E.burstMs`); MCP calls never do this.
+                ed = { ed0 | burstDetect = True }
                 ( m2, cmds ) = perform effects { model | editor = Just ed }
             in
                 ( m2, Cmd.batch cmds )
@@ -402,6 +428,15 @@ step msg model =
         Key ev ->
             if ev.kind == "paste" then
                 applyCore (E.Pasted ev.value) model
+
+            else if ev.kind == "mouse" then
+                case mouseEvent ev.value of
+
+                    Just me ->
+                        applyCore (E.Mouse me) model
+
+                    Nothing ->
+                        ( model, Cmd.none )
 
             else
                 case Keymap.fromEvent ev of

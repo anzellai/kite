@@ -509,6 +509,26 @@ defaultNormal =
     , ( "space a", "code_action" )
     , ( "space s", "document_symbols" )
     , ( "space =", "format" )
+    , ( "V", "select_line_mode" )
+    , ( "C-r", "redo" )
+    , ( "z z", "center_cursor" )
+    , ( "z t", "cursor_top" )
+    , ( "z b", "cursor_bottom" )
+    , ( "Z Z", "write_quit" )
+    , ( "Z Q", "quit_force" )
+    , ( "g f", "goto_file" )
+    , ( "C-a", "line_start" )
+    , ( "C-e", "line_end" )
+    , ( "+", "increment" )
+    , ( "-", "decrement" )
+    , ( "C-x", "decrement" )
+    , ( "R", "replace_mode" )
+    , ( "&", "repeat_substitute" )
+    , ( "s", "select_regex" )
+    , ( "q", "macro_record" )
+    , ( "@", "macro_play" )
+    , ( "\"", "select_register" )
+    , ( "C-z", "suspend" )
     ]
 
 
@@ -619,6 +639,23 @@ actionNames =
     , ( "document_symbols", "pick a symbol of this file (LSP)" )
     , ( "format", "format the buffer (LSP)" )
     , ( "lsp_info", "list the language servers" )
+    , ( "select_line_mode", "select whole lines (Vim V); j and k add lines" )
+    , ( "center_cursor", "scroll the cursor line to the middle" )
+    , ( "cursor_top", "scroll the cursor line to the top" )
+    , ( "cursor_bottom", "scroll the cursor line to the bottom" )
+    , ( "write_quit", "write if changed, then quit (:x)" )
+    , ( "quit_force", "quit and drop changes (:q!)" )
+    , ( "goto_file", "open the file named under the cursor" )
+    , ( "increment", "add the count to the number at or after the cursor" )
+    , ( "decrement", "take the count from the number at or after the cursor" )
+    , ( "replace_mode", "Replace mode: typing goes over the text" )
+    , ( "repeat_substitute", "repeat the last :s on this line" )
+    , ( "select_regex", "select the first match of a regex in the selection" )
+    , ( "macro_record", "q<reg> records a macro, q stops" )
+    , ( "macro_play", "@<reg> plays a macro, @@ the last one" )
+    , ( "select_register"
+      , "\"<reg> names the register of the next yank, delete or paste"
+      )
     ]
 
 

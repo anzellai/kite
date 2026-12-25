@@ -84,12 +84,58 @@ def stuck_child_cannot_hang():
     check(k.exit_code is not None and time.time() - t0 < 20, "close() of a stopped child returns and reaps it")
 
 
+def mouse_paste_and_modes(binary, d):
+    """SGR mouse (wheel scrolls, a click moves the cursor), a paste with no
+    bracketed-paste marks keeps its own indent, a bracketed paste too, and the
+    modes Kite asks for are turned off at exit."""
+    name = "mouse.txt"
+    with open(os.path.join(d, name), "w") as f:
+        f.write("".join(f"row {i:03d}\n" for i in range(1, 101)))
+    k = PtyKite(binary, [name], d, rows=20, cols=70)
+    check(k.wait_frames(1, contains=b"(100 lines)", timeout=20), "starts on mouse.txt")
+    check(b"\x1b[?1000h" in k.buf and b"\x1b[?1006h" in k.buf and b"\x1b[?2004h" in k.buf,
+          "asks for SGR mouse reports and bracketed paste")
+    k.key(b"\x1b[<65;10;5M", contains=b"row 004")
+    top = [line for line in k.screen_text() if "row " in line][0]
+    check("row 004" in top, f"the wheel scrolls three lines ({top.strip()!r})")
+    k.key(b"\x1b[<64;10;5M")
+    top = [line for line in k.screen_text() if "row " in line][0]
+    check("row 001" in top, f"the wheel up scrolls back ({top.strip()!r})")
+    k.key(b"\x1b[<0;9;6M")
+    k.key(b"\x1b[<0;9;6m")
+    status = k.screen_text()[-2]
+    check("6:5" in status, f"a click moves the cursor to row 6, column 5 ({status.strip()!r})")
+    # A raw paste: one write, no ESC[200~ marks, into an indented line.
+    k.key(b"ggO", contains=b" INS ")
+    k.key(b"    if x:", contains=b"if x:")
+    os.write(k.fd, b"\r        y = 1\r        z = 2\r")
+    k.read_until(lambda b: False, 0.6)
+    k.key(b"\x1b", contains=b" NOR ")
+    k.key(b"\x1b[200~if a:\n    b\x1b[201~")
+    k.read_until(lambda b: False, 0.3)
+    for ch in b":w":
+        k.key(bytes([ch]))
+    k.key(b"\r", contains=b"written")
+    text = open(os.path.join(d, name)).read().split("\n")
+    check(text[:4] == ["    if x:", "        y = 1", "        z = 2", "if a:"] or text[:5] == ["    if x:", "        y = 1", "        z = 2", "", "row 001"],
+          f"a raw paste keeps its own indent, not doubled ({text[:5]!r})")
+    check(any(l == "    b" for l in text[:8]), f"a bracketed paste is typed as it is ({text[:8]!r})")
+    k.key(b"\x1a")
+    check(any("not supported yet" in line for line in k.screen_text()), "Ctrl-Z says suspend is not supported yet")
+    for ch in b":q!":
+        k.key(bytes([ch]))
+    os.write(k.fd, b"\r")
+    k.wait_exit(5.0)
+    check(b"\x1b[?1000l" in k.buf and b"\x1b[?2004l" in k.buf, "the mouse and paste modes are off at exit")
+
+
 def main():
     binary = os.path.abspath(sys.argv[1])
     d = tempfile.mkdtemp(prefix="kite-tui-")
     watchdog(900)
     try:
         stuck_child_cannot_hang()
+        mouse_paste_and_modes(binary, d)
         with open(os.path.join(d, "a.txt"), "w") as f:
             f.write("first line\nsecond line\n")
 

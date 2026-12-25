@@ -30,6 +30,11 @@ perform effect =
                            (FileLoaded
                                { path = t.path, line = t.line, col = t.col }))
 
+        ResolveOpen r ->
+            Just
+                (resolveOpen r.options r.otherwise
+                    |> Task.map (OpenResolved r.label))
+
         WriteFile w ->
             Just
                 (writeChecked w.path w.text w.expect |> Task.toResult
@@ -563,6 +568,25 @@ writeRecover file text =
         _ <- File.chmod 384 tmp
     in
         File.rename tmp file
+
+
+{-| The first option whose path exists, else `otherwise`. -}
+resolveOpen : List E.Place -> Maybe E.Place -> Task Error (Maybe E.Place)
+resolveOpen options otherwise =
+    case options of
+
+        [] ->
+            Task.succeed otherwise
+
+        o :: rest ->
+            let
+                there <- exists o.path
+            in
+                if there then
+                    Task.succeed (Just o)
+
+                else
+                    resolveOpen rest otherwise
 
 
 joinPath : String -> String -> String

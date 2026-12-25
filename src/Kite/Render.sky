@@ -52,6 +52,7 @@ type Style
     | SPopup
     | SPopupSel
     | SToken String
+    | SSearch
 
 type alias Span =
     { style : Style
@@ -252,6 +253,32 @@ frame m =
         treeRows = treePanel m body tw
         diags = E.diagnosticsFor d.path m
         hl = E.highlights m d top (top + body) textW
+        findIn =
+            if m.searchHl && m.search /= "" then
+                Just (E.matcher m.search)
+
+            else
+                Nothing
+        marksOn l =
+            case findIn of
+
+                Just f ->
+                    let
+                        ( c0, _ ) = Buffer.colAtDisplay tabW l left d.buffer
+                        start = max 0 (c0 - 256)
+                        text =
+                            Buffer.sliceLine
+                                l
+                                start
+                                (c0 + 2 * textW + 320)
+                                d.buffer
+                    in
+                        List.map
+                            (\( c, n ) -> ( start + c, start + c + n ))
+                            (f text)
+
+                Nothing ->
+                    []
         bufferRow i =
             let
                 l = top + i
@@ -278,6 +305,7 @@ frame m =
                                l
                                lineDiags
                                (Maybe.withDefault [] (Dict.get l hl))
+                               (marksOn l)
                                d.buffer
         bodyRows =
             List.map2
@@ -461,8 +489,8 @@ pieces), and the row reads at most `2 * width + 64` code points from there.
 The style of a cell is, first to last: the selection, a diagnostic underline
 (`ds`, the diagnostics on the line), a highlight token (`toks`, sorted, not
 overlapping), the plain text. -}
-rowSpans : Int -> Int -> Int -> Pos -> Pos -> Int -> List E.Diagnostic -> List Hl.Token -> Buffer.Buffer -> List Span
-rowSpans tabW width left from to l ds toks buf =
+rowSpans : Int -> Int -> Int -> Pos -> Pos -> Int -> List E.Diagnostic -> List Hl.Token -> List ( Int, Int ) -> Buffer.Buffer -> List Span
+rowSpans tabW width left from to l ds toks marks buf =
     let
         len = Buffer.lineLength l buf
         ( c0, x0 ) = Buffer.colAtDisplay tabW l left buf
@@ -520,7 +548,9 @@ rowSpans tabW width left from to l ds toks buf =
             List.filter
                 inWin
                 ([ from.col, to.col + 1 ] ++ diagBounds
-                    ++ List.concatMap (\t -> [ t.start, t.end ]) toks)
+                    ++ List.concatMap (\t -> [ t.start, t.end ]) toks
+                    ++ List.concatMap (\( a, b ) -> [ a, b ]) marks)
+        marked p = List.any (\( a, b ) -> p >= a && p < b) marks
         cuts = dedupe (List.sort bounds)
         -- The style of each segment [p, q): tokens are walked once.
         segs =
@@ -546,6 +576,9 @@ rowSpans tabW width left from to l ds toks buf =
                                 st =
                                     if inSel p then
                                         SSelection
+
+                                    else if marked p then
+                                        SSearch
 
                                     else
                                         case diagAt p of
@@ -953,7 +986,11 @@ modeLabel m =
     case m.mode of
 
         Insert ->
-            ( " INS ", SModeInsert )
+            if m.overwrite /= Nothing then
+                ( " REP ", SModeInsert )
+
+            else
+                ( " INS ", SModeInsert )
 
         Prompt _ ->
             ( " CMD ", SModeNormal )
@@ -1010,6 +1047,11 @@ statusLine m =
 
                    else
                        " [recover?]")
+                ++ (if m.macroReg == "" then
+                       ""
+
+                   else
+                       " [rec @" ++ m.macroReg ++ "]")
         ending =
             if d.crlf then
                 "  CRLF"
@@ -1125,6 +1167,15 @@ awaitLabel m =
         E.AwaitComment ->
             " gc (c for the line)"
 
+        E.AwaitRegister ->
+            " \" (register)"
+
+        E.AwaitMacroRecord ->
+            " q (register)"
+
+        E.AwaitMacroPlay ->
+            " @ (register)"
+
 
 promptLine : Model -> String
 promptLine m =
@@ -1144,6 +1195,9 @@ promptLine m =
 
         Prompt RenamePrompt ->
             "rename to: " ++ m.prompt
+
+        Prompt SelectPrompt ->
+            "select: " ++ m.prompt
 
         _ ->
             ""
@@ -1194,6 +1248,9 @@ styledSpans f =
 
                                 SSelection ->
                                     "selection"
+
+                                SSearch ->
+                                    "search-match"
 
                                 SUnderError ->
                                     "underline-error"
@@ -1298,6 +1355,7 @@ type alias Codes =
     , cSPopup : String
     , cSPopupSel : String
     , tokens : Dict String String
+    , cSSearch : String
     }
 
 
@@ -1330,6 +1388,7 @@ codesFor t =
     , cSPopup = sgr t.text t.popup False
     , cSPopupSel = sgr t.text t.pickerSelected True
     , tokens = Dict.map (\_ fg -> sgr fg t.background False) t.syntax
+    , cSSearch = sgr t.background t.searchMatch False
     }
 
 
@@ -1420,6 +1479,9 @@ styleCode c st =
 
         SToken k ->
             Maybe.withDefault c.cSText (Dict.get k c.tokens)
+
+        SSearch ->
+            c.cSSearch
 
 
 {-| The frame for a terminal. It ends with the cursor placed and shown:

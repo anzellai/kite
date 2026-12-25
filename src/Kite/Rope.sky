@@ -8,6 +8,7 @@ module Kite.Rope exposing
     , length
     , pieceCount
     , slice
+    , texts
     , toString
     , widthTo
     )
@@ -228,6 +229,12 @@ toString : Rope -> String
 toString r =
     String.concat
         (List.concatMap (\b -> List.map .text b.pieces) (Array.toList r.blocks))
+
+
+{-| The pieces' texts, in order (for one `String.concat` of a whole file). -}
+texts : Rope -> List String
+texts r =
+    List.concatMap (\b -> List.map .text b.pieces) (Array.toList r.blocks)
 
 
 length : Rope -> Int

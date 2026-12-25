@@ -155,12 +155,12 @@ message per line on stdin/stdout, protocol version `2025-06-18`). Tools:
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `open` | `path` (`path:line[:col]` works; spaces and quotes are part of the path) | state |
+| `open` | `path` (`path:line[:col]` works; spaces and quotes are part of the path; a file of the whole name, colon and all, wins: [files.md](docs/files.md#names-with-a-colon); a directory opens the tree) | state |
 | `keys` | `keys`, e.g. `"ggxd"` or `"<esc>:w<ret>"` | state |
 | `type` | `text` (inserted exactly: a newline is a line break with no auto-indent, a tab is a tab) | state |
 | `state` | | mode, file, cursor, selection, dirty, message, pending keys, count, warnings, picker, tree, buffers |
 | `buffer` | optional `start`, `end` (lines from 1) | text, as a write would put it in the file (CRLF breaks in a CRLF buffer) |
-| `screen` | optional `rows`, `cols` (the size stays set) | the rendered rows, cursor row/col/shape |
+| `screen` | optional `rows`, `cols` (the size stays set) | the rendered rows, cursor row/col/shape, and `styles`: the coloured spans of each row ([docs/highlighting.md](docs/highlighting.md#over-mcp)) |
 | `command` | `command`, e.g. `"sd foo bar"` | state |
 | `close` | optional `force` | state (closes the current buffer) |
 | `diagnostics` | optional `path`, `wait` (ms), `min`, `all` | the file's LSP diagnostics; `wait` waits for fresh ones; a `path` that is not open is an error (open it first) |
@@ -174,8 +174,12 @@ The state also has `lineEnding` (`lf` or `crlf`), `indent` (`tab` or
 `N spaces`), `readOnly` (binary), `writable` (the file's permission),
 `diskChanged`, `recovery` and `recoveries` (copies waiting for `:recover`), `language`,
 `lsp` (status, requests in flight, servers),
-the current file's `diagnostics`, `popup` (hover or signature help) and
-`completion`. Every call waits until no request to a language server is in
+the current file's `diagnostics`, `popup` (hover or signature help),
+`completion`, `highlights` and `highlightSource` (the colours of the lines on
+screen, from the language server or built in), `recording` (the register of a
+macro being recorded), `register` (the text of the unnamed register) and
+`registerName` (a register named with `"` for the next yank, delete or
+paste). Every call waits until no request to a language server is in
 flight (at most `$KITE_LSP_WAIT_MS`, default 10000 ms), so `gd`, `K` or a
 completion show their result in the same answer.
 
@@ -225,12 +229,20 @@ That deletes the first line of `notes.txt` and writes the file.
    endings, recovery files, changes on disk (`:w!`, `:reload`), large
    counts, the indent style, read-only buffers, atomic writes with links
    and modes, clusters (combining marks, ZWJ emoji).
-5. `tests/tui/smoke.py`: the real terminal UI in a pty (start, type, save,
+5. `tests/e2e/test_more.py`: directories (`kite .`, `:e DIR`), highlighting
+   (built in, long lines), `V`, `C-r`, `zz`, `ZZ`, `gf`, `+`/`-`, `R`, `:s`,
+   `&`, `s`, macros, registers, `:noh`, `:set`, `:e!`, `:cq`, names with a
+   colon, the recovery marker at end of input.
+6. `tests/tui/smoke.py`: the real terminal UI in a pty (start, type, save,
    cursor shapes, resize, Ctrl-C as a kitty-protocol key and as the raw
    byte with the recovery file, SIGHUP and SIGTERM then `:recover`, no
    terminal, a gopls diagnostic and `gd`, quit). Every pty helper has a hard
    timeout and the run has a watchdog, and a test proves that a child that
    ignores signals and floods the pty cannot hang it.
+   It also sends SGR mouse reports (wheel, click), a paste with no
+   bracketed-paste marks (its indent must not double) and Ctrl-Z.
+7. `tests/bench/open_budget.py` and `tests/bench/long_line_budget.py`: the
+   time to open 200,000 lines, and keys, `:w` and memory on one 10 MB line.
 
 `make bench FILE=big.txt` measures key latency and memory in a pty
 (`python3 -B -I tests/bench/bench.py --make big.txt 200000` makes a 10 MB file).
@@ -251,7 +263,11 @@ That deletes the first line of `notes.txt` and writes the file.
 
 ## Known limits
 
-- One selection (no multiple cursors).
+- One selection (no multiple cursors), one window (no `:vs` / `:sp` splits;
+  the command says so).
+- No Ctrl-Z suspend: the Sky terminal runtime owns raw mode and the
+  alternate screen and has no way to give them back and take them again, so
+  `C-z` shows a message.
 - Clusters are simplified: a base character with its combining marks
   (U+0300-036F, U+1AB0-1AFF, U+1DC0-1DFF, U+20D0-20FF, U+FE20-FE2F), variation
   selectors, skin tone modifiers and ZWJ emoji sequences are one cell; other

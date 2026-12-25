@@ -419,6 +419,9 @@ def sky_diagnostic_definition_hover():
         ok(d["count"] >= 1, f"a type error: {d}")
         x = d["diagnostics"][0]
         eq((x["line"], x["severity"]), (13, "error"), f"on the call: {x}")
+        s = p.k.state()
+        eq(s["highlightSource"], "lsp", "sky lsp gives semantic tokens")
+        ok(any(h["kind"] == "keyword" for h in s["highlights"]), f"a keyword: {s['highlights'][:5]}")
         p.k.keys(":13<ret>fg;")
         s = p.k.keys("K")
         ok(s["popup"] is not None and "String" in s["popup"]["text"], f"hover: {s['popup']} {s['message']}")

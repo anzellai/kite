@@ -49,8 +49,8 @@ first line of its standard error as an error.
 
 | Feature | Tool |
 |---|---|
-| `SPC f`, `SPC F` | `fd --type f --hidden --exclude .git` (else `git ls-files`, else `find`) |
-| `SPC /` | `rg --vimgrep --smart-case` (else `grep -rn`) |
+| `SPC f`, `SPC F` | `fd --type f --hidden --exclude .git --print0` (else `git ls-files -z`, else `find -print0`): names end at a NUL byte, so any name works |
+| `SPC /` | `rg --vimgrep --null --smart-case` (else `grep -rnI --null`): the path ends at a NUL byte, so a name with a colon is read whole |
 | `:sd` | `sd` |
 | file tree | `fd --max-depth 1` (else the directory itself) |
 | `SPC y` / `SPC p` | `$KITE_CLIPBOARD_COPY` / `$KITE_CLIPBOARD_PASTE` if set, else `pbcopy`/`pbpaste`, `wl-copy`/`wl-paste`, `xclip` |

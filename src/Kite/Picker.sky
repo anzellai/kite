@@ -19,6 +19,7 @@ import Sky.Core.String as String
 
 type Action
     = OpenTarget String
+    | OpenAt String Int Int
     | SwitchBuffer Int
     | RunAction String
     | NoAction

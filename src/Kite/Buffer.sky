@@ -272,31 +272,54 @@ toLines (Buffer b) =
 
 toText : Bool -> Buffer -> String
 toText finalNewline buf =
-    let
-        body = String.join "\n" (toLines buf)
-    in
-        if finalNewline then
-            body ++ "\n"
-
-        else
-            body
+    toTextWith False finalNewline buf
 
 
-{-| The text with every line break written as CRLF (`crlf`) or LF. -}
+{-| The text with every line break written as CRLF (`crlf`) or LF. One
+`String.concat` of the lines (and the pieces of long lines) with their
+breaks: the text is built once, never copied again. -}
 toTextWith : Bool -> Bool -> Buffer -> String
-toTextWith crlf finalNewline buf =
-    if crlf then
-        let
-            body = String.join "\r\n" (toLines buf)
-        in
-            if finalNewline then
-                body ++ "\r\n"
+toTextWith crlf finalNewline (Buffer b) =
+    let
+        sep =
+            if crlf then
+                "\r\n"
 
             else
-                body
+                "\n"
+        parts raw rest =
+            case ropeKey raw of
 
-    else
-        toText finalNewline buf
+                Just k ->
+                    case Dict.get k b.ropes of
+
+                        Just r ->
+                            Rope.texts r ++ rest
+
+                        Nothing ->
+                            rest
+
+                Nothing ->
+                    raw :: rest
+        step raw ( acc, last ) =
+            if last then
+                ( parts raw acc, False )
+
+            else
+                ( parts raw (sep :: acc), False )
+        start =
+            if finalNewline then
+                [ sep ]
+
+            else
+                []
+        ( all, _ ) =
+            Array.foldr
+                (\chunk acc -> Array.foldr step acc chunk)
+                ( start, True )
+                b.chunks
+    in
+        String.concat all
 
 
 build : Ropes -> Array (Array String) -> Buffer
