@@ -7,7 +7,9 @@ A large document (a line over 16,384 bytes, or over 100,000 lines) is sent to
 the server on a timer while it changes. Before the fix every fired tick, stale
 or not, armed the next one, so the ticks never stopped: the editor woke up and
 woke up several times a second for ever, and the server never got the edit.
-Now the server reports the typed name, and the editor then goes quiet.
+Now the server reports the typed name, and the editor then goes quiet: no
+CPU, and no byte written for server messages that change nothing on screen
+(an unchanged frame is not painted again).
 """
 import os
 import shutil
@@ -62,6 +64,48 @@ def run(binary, name, text):
         print(f"  {name}: idle 3 s after edits: {frames} frames, {used:.2f} s CPU", flush=True)
         if used > 0.5:
             return f"{name}: not idle ({used:.2f} s CPU in 3 s, {frames} frames)"
+        # pylsp goes on sending messages (logs, progress) that change nothing
+        # on screen: no frame is written for them. A frame that changed (a
+        # late diagnostic or colour) is written whole and then once more as
+        # the plain frame (see `Render.ansiWith`); never a third time.
+        k.buf = b""
+        k.read_until(lambda b: False, 6.0)
+        frames = [f.replace(b"\t", b"") for f in k.buf.split(b"\x1b[?2026l") if FRAME_END in f]
+        repeats = sum(1 for i in range(2, len(frames))
+                      if frames[i] == frames[i - 1] == frames[i - 2])
+        print(f"  {name}: next 6 s: {len(frames)} frames, {repeats} repeated", flush=True)
+        if repeats:
+            return f"{name}: {repeats} unchanged frames written again in 6 s"
+        return None
+    finally:
+        if k:
+            k.close()
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def quiet_after_open(binary):
+    """A small Python file with pylsp and no input: once the first
+    diagnostics are on screen, nothing more is written."""
+    d = tempfile.mkdtemp(prefix="kite-lsp-quiet-")
+    k = None
+    try:
+        with open(os.path.join(d, "q.py"), "w") as f:
+            f.write("import os\n\n\ndef f(x):\n    return x + 1\n")
+        cfg = os.path.join(d, "kite.toml")
+        with open(cfg, "w") as f:
+            f.write('[lsp.python]\ncommand = "pylsp"\n')
+        k = PtyKite(binary, ["--config", cfg, "q.py"], d, rows=20, cols=80)
+        if not k.wait_frames(1, contains=b"q.py", timeout=30):
+            return "q.py: no first frame"
+        # pyflakes reports the unused import: W1.
+        if not k.read_until(lambda b: b"W1" in k.last_frame_of(b), 60.0):
+            return "q.py: the server never reported the unused import"
+        k.read_until(lambda b: False, 2.0)
+        k.buf = b""
+        k.read_until(lambda b: False, 10.0)
+        print(f"  q.py: 10 s after the diagnostics: {len(k.buf)} bytes", flush=True)
+        if k.buf:
+            return f"q.py: {len(k.buf)} bytes written in 10 s with no input"
         return None
     finally:
         if k:
@@ -77,6 +121,9 @@ def main():
     watchdog(240)
     bad = []
     try:
+        r = quiet_after_open(binary)
+        if r:
+            bad.append(r)
         for name, text in [
             ("long.py", "x = [" + ", ".join(str(i) for i in range(3000)) + "]\n"),
             ("many.py", "".join(f"x{i} = {i}\n" for i in range(120000))),
