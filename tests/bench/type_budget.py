@@ -8,7 +8,7 @@ Usage: python3 -B -I tests/bench/type_budget.py <kite-binary>
    Before this guard `type` ran one update per character: 10,000 lines took
    11 s and 40,000 lines over 200 s (each character cost the whole line count).
 2. No call answers later than its limit (KITE_MCP_CALL_MS): a `keys` call of
-   400,000 keys and a `type` call with `keys: true` of 400,000 characters,
+   300,000 keys and a `type` call with `keys: true` of 400,000 characters,
    with the limit set to LIMIT_MS, both stop at it and answer an error that
    says how many ran; a [commands] entry that sleeps 30 s stops at it too.
 """
@@ -74,7 +74,7 @@ def main():
                  env={"KITE_MCP_CALL_MS": str(LIMIT_MS)})
         try:
             for label, call in [
-                ("keys 400,000 keys", lambda: k.request("tools/call", {
+                ("keys 300,000 keys", lambda: k.request("tools/call", {
                     "name": "keys", "arguments": {"keys": "ia<esc>" * 100000}})),
                 ("type keys: true 400,000 characters", lambda: k.request("tools/call", {
                     "name": "type", "arguments": {"text": "ab\n" * 133334, "keys": True}})),
