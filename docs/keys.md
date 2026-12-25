@@ -30,6 +30,12 @@ inside a count (`10j`); alone it is "line start".
 | `3u` `3U` | undo / redo 3 steps |
 | `3.` | repeat the last change 3 times |
 
+A count goes up to 10,000,000; a digit that would make it larger drops the
+count and says `count too large`, so a count is never cut to a smaller
+number. A motion with a count stops at the end of the buffer (`9999999j` is
+the last line), and a repeated key stops as soon as a repeat changes nothing
+(`1000000u` stops at the oldest change), so a large count never hangs.
+
 A digit in Normal mode is always a count (a binding on a digit has no
 effect). Every other key ignores a count. `d`, `c`, `y` act on the selection, so the
 count goes on the motion that makes it: `3xd`, `2wd`, `2wc`. `o`, `O`, `i`,
@@ -85,7 +91,7 @@ count goes on the motion that makes it: `3xd`, `2wd`, `2wc`. `o`, `O`, `i`,
 | `Y` | yank the whole line(s) |
 | `J` | join the selected lines (or this line and the next) |
 | `~` | toggle case |
-| `>` / `<` | indent / unindent the selected lines by `tab-width` spaces |
+| `>` / `<` | indent / unindent the selected lines by one level of the file's indent style: a tab line gets a tab, a space line the space unit ([files.md](files.md#indent-style)) |
 | `u` / `U` | undo / redo (an Insert session is one step) |
 | `.` | repeat the last change; when the change acted on a selection made just before it (`wd`, `xd`, `miwc`), the selection keys repeat too |
 | `C-c` | toggle the line comment of the selected lines (or the cursor line) |
@@ -104,7 +110,8 @@ count goes on the motion that makes it: `3xd`, `2wd`, `2wc`. `o`, `O`, `i`,
 | `o` / `O` | open a line below / above (with the current line's indent) |
 
 In Insert mode: text, Backspace, Delete, Enter (keeps the indent), Tab
-(`tab-width` spaces), arrows, Home, End, `C-w` (delete a word back), `C-u`
+(one level of the file's indent style: a tab in a Go file or a Makefile, else
+spaces), arrows, Home, End, `C-w` (delete a word back), `C-u`
 (delete to the line start), `Esc` or `C-c` (back to Normal, the cursor steps
 back one).
 
@@ -182,8 +189,12 @@ Tab gives the focus back to the editor, `q` or Esc closes the tree. `SPC` and
 
 | Command | Action |
 |---|---|
-| `:w [path]` | write (to `path`, which renames the buffer) |
+| `:w [path]` | write (to `path`, which renames the buffer); refused when the file changed on disk since Kite read it |
+| `:w! [path]`, `:wq! [path]` | write even when the file changed on disk |
 | `:wq [path]`, `:x` | write and quit |
+| `:reload`, `:reload!` | read the file from disk again (`!` drops unsaved changes); `u` undoes it |
+| `:recover`, `:recover-discard` | load the text of the buffer's recovery file, or delete that file |
+| `:line-ending [lf\|crlf]` | the line ending the next write uses (`:set-line-ending` too) |
 | `:q`, `:qa` | quit Kite; refuses while any buffer has unsaved changes |
 | `:q!`, `:qa!` | quit, dropping changes |
 | `:e path[:line[:col]]`, `:o path` | open a file (a missing file opens as a new buffer) |
@@ -226,3 +237,8 @@ iTerm2, recent Alacritty). In a terminal without it the Sky runtime ends the
 program on the Ctrl-C byte before Kite sees the key; Kite then saves every
 unsaved buffer to `<file>.kite-recover` (or `~/.cache/kite/recover/`), prints
 the paths and exits with status 1.
+
+Kite also keeps a recovery file of every unsaved buffer while you edit (1
+second after the last change), so closing the terminal tab (SIGHUP) or a
+`kill` (SIGTERM) loses at most that last second. The next `kite` on the file
+offers `:recover`. See [files.md](files.md#recovery-files).

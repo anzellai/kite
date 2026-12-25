@@ -69,6 +69,12 @@ scratch buffer, or a file in a directory it cannot write, goes to
 `~/.cache/kite/recover/`), prints where, and exits with status 1. Nothing is
 lost.
 
+The Sky runtime also ends the program at once on SIGHUP (the terminal tab
+closes) and SIGTERM, with no chance to run code. For those, Kite keeps a
+recovery file of every unsaved buffer while you edit (1 second after the last
+change) in `~/.cache/kite/recover/`; the next `kite` on the file offers
+`:recover` ([docs/files.md](docs/files.md#recovery-files)).
+
 ## Config
 
 `--config FILE`, else `$KITE_CONFIG`, else `$XDG_CONFIG_HOME/kite/kite.toml`,
@@ -109,6 +115,13 @@ shows the first warning; `:messages` lists every one.
 A file with a NUL byte in its first 8 KB opens as binary: read-only, with a
 warning. `:w` still writes it, byte for byte.
 
+Files: CRLF files keep their line ending (the status line shows `CRLF`), the
+indent style comes from the file (tabs in Go and Makefiles), writes are atomic
+(temporary file and rename, keeping the mode, symlinks and hard links), `:w`
+refuses a file another program changed (`:w!`, `:reload`), and every unsaved
+buffer has a recovery file, so a closed terminal loses at most a second of
+typing (`:recover`). Details: [docs/files.md](docs/files.md).
+
 ## Shell command protocol
 
 `:name args` runs a `[commands]` entry with `sh -c`. The command gets
@@ -130,7 +143,7 @@ message per line on stdin/stdout, protocol version `2025-06-18`). Tools:
 | `keys` | `keys`, e.g. `"ggxd"` or `"<esc>:w<ret>"` | state |
 | `type` | `text` (inserted exactly: a newline is a line break with no auto-indent, a tab is a tab) | state |
 | `state` | | mode, file, cursor, selection, dirty, message, pending keys, count, warnings, picker, tree, buffers |
-| `buffer` | optional `start`, `end` (lines from 1) | text |
+| `buffer` | optional `start`, `end` (lines from 1) | text, as a write would put it in the file (CRLF breaks in a CRLF buffer) |
 | `screen` | optional `rows`, `cols` (the size stays set) | the rendered rows, cursor row/col/shape |
 | `command` | `command`, e.g. `"sd foo bar"` | state |
 | `close` | optional `force` | state (closes the current buffer) |
@@ -138,8 +151,13 @@ message per line on stdin/stdout, protocol version `2025-06-18`). Tools:
 
 An unknown tool name is the JSON-RPC error -32602 (invalid params), naming the
 tool.
+A `:w` refused because the file changed on disk is an error result (the text
+names `:w!` and `:reload`); every call first checks the open files on disk.
 
-The state also has `language`, `lsp` (status, requests in flight, servers),
+The state also has `lineEnding` (`lf` or `crlf`), `indent` (`tab` or
+`N spaces`), `readOnly` (binary), `writable` (the file's permission),
+`diskChanged`, `recovery` (a recovery file waiting for `:recover`), `language`,
+`lsp` (status, requests in flight, servers),
 the current file's `diagnostics`, `popup` (hover or signature help) and
 `completion`. Every call waits until no request to a language server is in
 flight (at most `$KITE_LSP_WAIT_MS`, default 10000 ms), so `gd`, `K` or a
@@ -185,10 +203,16 @@ That deletes the first line of `notes.txt` and writes the file.
    across two files, completion, signature help, format on save, symbols,
    code actions, restart) and `sky lsp` on a small Sky project (a type error,
    `gd`, `K`); a missing server, a broken override.
-4. `tests/tui/smoke.py`: the real terminal UI in a pty (start, type, save,
+4. `tests/e2e/test_files.py`: files on disk through `kite mcp`: CRLF line
+   endings, recovery files, changes on disk (`:w!`, `:reload`), large
+   counts, the indent style, read-only buffers, atomic writes with links
+   and modes, clusters (combining marks, ZWJ emoji).
+5. `tests/tui/smoke.py`: the real terminal UI in a pty (start, type, save,
    cursor shapes, resize, Ctrl-C as a kitty-protocol key and as the raw
-   byte with the recovery file, no terminal, a gopls diagnostic and `gd`,
-   quit).
+   byte with the recovery file, SIGHUP and SIGTERM then `:recover`, no
+   terminal, a gopls diagnostic and `gd`, quit). Every pty helper has a hard
+   timeout and the run has a watchdog, and a test proves that a child that
+   ignores signals and floods the pty cannot hang it.
 
 `make bench FILE=big.txt` measures key latency and memory in a pty
 (`python3 -B -I tests/bench/bench.py --make big.txt 200000` makes a 10 MB file).
@@ -203,14 +227,22 @@ That deletes the first line of `notes.txt` and writes the file.
 | `src/Kite/Render.sky` | the screen as a pure function of the model |
 | `src/Kite/Config.sky`, `Toml.sky`, `Keymap.sky` | config, TOML subset, keys |
 | `src/Kite/Picker.sky`, `Tree.sky` | picker and file tree |
-| `src/Kite/Effects.sky` | performs effects (files, shell, directory lists, project roots) |
+| `src/Kite/Effects.sky` | performs effects (files: atomic writes, stamps, recovery files; shell, directory lists, project roots) |
 | `src/Kite/Lsp/*.sky` | LSP: framing, the server table, messages, edits, spawning |
 | `src/Kite/Mcp.sky`, `src/Main.sky` | the MCP front end and the terminal front end |
 
 ## Known limits
 
 - One selection (no multiple cursors).
-- Wide (CJK) characters count as one cell.
+- Clusters are simplified: a base character with its combining marks
+  (U+0300-036F, U+1AB0-1AFF, U+1DC0-1DFF, U+20D0-20FF, U+FE20-FE2F), variation
+  selectors, skin tone modifiers and ZWJ emoji sequences are one cell; other
+  grapheme rules (Hangul jamo, regional-indicator flags, Indic scripts) are not
+  applied. Wide characters use the usual East Asian Wide ranges, not the full
+  Unicode table.
+- No fsync: the Sky runtime has none, so a write is atomic (rename) but not
+  forced to disk ([docs/files.md](docs/files.md#writes)).
+- A scratch buffer (no file name) has no recovery file.
 - The terminal loop waits 50 ms after Esc before it acts on it (the Sky
   runtime tells Esc from Alt sequences that way).
 - The size is read with `stty size` once a second, so a resize can take up to

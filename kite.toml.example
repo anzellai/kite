@@ -30,7 +30,7 @@ hint = "#94e2d5"
 popup = "#313244"         # hover, signature help and completion
 
 [editor]
-tab-width = 4             # spaces for Tab, > and <
+tab-width = 4             # cells of a tab; the indent of a file with no indented line (a file keeps its own style: docs/files.md)
 line-numbers = "relative" # relative, absolute or off
 scrolloff = 3             # lines kept above and below the cursor
 format-on-save = true     # format with the language server before a write

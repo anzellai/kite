@@ -1,0 +1,132 @@
+# Files
+
+How Kite reads and writes files. The same rules hold in the terminal and in
+`kite mcp`.
+
+## Final newline
+
+A file that ends in a line break is written with one; a file that does not
+end in one is written without it, so a save never adds or drops the last line
+break. An empty file (0 bytes) opens as one empty line and is written as one
+line break (`\n`, or `\r\n` in a CRLF buffer). A new file is written with a
+final line break.
+
+## Line endings
+
+On open, Kite counts the line breaks: CRLF (`\r\n`) or LF (`\n`). The buffer
+uses the ending of most of them (LF when they tie or there is none). The
+lines in the buffer never hold the `\r` of a break, so every edit (`A`, `$a`,
+`D`, `C`, Enter, `o`, `J`, a paste) works on CRLF files as on LF files, and a
+write puts the buffer's ending after every line.
+
+- A file with both endings opens with a warning that names the counts
+  (`mixed line endings (3 CRLF, 1 LF): a write uses CRLF for every line`). The
+  next write uses the majority for every line.
+- The status line shows `CRLF` for a CRLF buffer (nothing for LF). The MCP
+  state has `lineEnding` (`"lf"` or `"crlf"`).
+- `:line-ending lf` or `:line-ending crlf` (also `:set-line-ending`) changes
+  the ending the next write uses. It is one undo step. With no argument it says
+  the current ending.
+- A `\r` that is not before a `\n` is text, and stays (shown as `·`).
+
+What each part of Kite sees:
+
+| Where | Text |
+|---|---|
+| a write | the buffer's ending |
+| the MCP `buffer` tool | the text as a write would put it in the file (CRLF breaks in a CRLF buffer) |
+| a `[commands]` entry's standard input, `:sd`, `KITE_SELECTION` | the text as in the file (CRLF breaks in a CRLF buffer) |
+| a command's `replace` output, a paste, the clipboard, an LSP edit | CRLF breaks become line breaks |
+| the language server | lines without `\r` (positions are unchanged: a server counts `\r\n` as one break) |
+| the system clipboard (`SPC y`) | LF |
+
+A binary file keeps its bytes as they are, `\r` included.
+
+## Indent style
+
+On open, Kite looks at the first 1000 lines. When most indented lines start
+with a tab, the buffer indents with tabs; else with the smallest run of
+leading spaces (2 to 8). A file with no indented line uses a tab for Go
+(`.go`) and Makefiles (`Makefile`, `makefile`, `GNUmakefile`, `.mk`), and
+`tab-width` spaces for the rest. The MCP state has `indent` (`"tab"` or
+`"4 spaces"`).
+
+- `>` keeps each line's own style: a line that starts with a tab gets one more
+  tab, a line that starts with spaces gets the space unit, a line with no
+  indent gets the buffer's unit. `<` takes off one tab or up to one space unit.
+- Tab in Insert mode inserts the buffer's unit (a tab in a Go file or a
+  Makefile).
+- Enter and `o` / `O` copy the current line's indent as it is.
+
+## Writes
+
+A write is atomic: Kite writes the text to a temporary file in the same
+directory (`.<name>.kite-save-<time>`), gives it the file's mode, and renames
+it over the file. A crash or a full disk during a write never leaves half a
+file.
+
+- A symlink stays a symlink: the write goes to the file it points to.
+- A file with more than one hard link is written in place, so every link sees
+  the new text.
+- A file in a directory Kite cannot write (but with write permission itself)
+  is written in place.
+- A file without owner write permission is not replaced: the write fails with
+  "permission denied". Such a file opens with the note `read-only file` and
+  `[RO]` in the status line; you can still edit it and write it to another
+  path.
+- The Sky runtime has no fsync, so the temporary file is not forced to disk
+  before the rename (a crash of the whole machine just after a save can lose
+  the save, as with most editors without fsync).
+
+A binary file (a NUL byte in its first 8 KB) opens read-only, with `[RO]` in
+the status line. Every edit key says `read-only buffer`; `:w` still writes it
+byte for byte.
+
+## Changes on disk
+
+Kite keeps the modification time, size and SHA-256 of a file as it read or
+last wrote it.
+
+- Every 2 seconds (and before each `kite mcp` call) Kite reads the time and
+  size of each open file. When they changed and the bytes did too, the status
+  line shows `[changed on disk]` and a message names `:reload` and `:w!`.
+- `:w` checks the bytes on disk first. When another program changed them
+  since Kite read the file, the write is refused with a message that names
+  `:w!` and `:reload` (in `kite mcp` it is an error result). A new buffer is
+  not written over a file that appeared after it was opened.
+- `:w!` writes anyway. `:reload` reads the file again (refused with unsaved
+  changes); `:reload!` drops the changes. A reload is one undo step, so `u`
+  brings the old text back.
+- A file deleted on disk can be written again with `:w`.
+
+## Recovery files
+
+While a buffer has unsaved changes, Kite keeps a copy in a recovery file, as
+Vim keeps a swap file:
+
+- `$XDG_CACHE_HOME/kite/recover/<hash of the absolute path>.kite-recover`
+  (`~/.cache/kite/recover/` without `XDG_CACHE_HOME`), mode 0600 in a
+  directory with mode 0700.
+- Written after 1 second with no change, and at once before a shell command
+  runs.
+- The file starts with a small header (the absolute path, the time, size and
+  SHA-256 of the file on disk, the line ending), then a line `--`, then the
+  text as a write would put it in the file.
+- Deleted when the buffer is saved, when it is clean again (undone to the
+  saved text), when it is closed with `:bc!`, and on `:q` / `:q!`.
+
+So when the terminal closes (SIGHUP), the process is killed (SIGTERM) or the
+machine stops, at most the last second of typing is lost. On open, a recovery
+file whose text differs from the file is offered: the message names
+`:recover` (load the text into the buffer, which is then unsaved; `u` undoes
+it) and `:recover-discard` (delete the recovery file). The status line shows
+`[recover?]`, and the MCP state has `recovery` (`file`, `stale`,
+`lineCount`). `stale` (and "the file changed on disk since" in the message)
+means the file changed after the recovery file was written. Until you choose,
+Kite does not write a new recovery file for that buffer. A recovery file with
+the same text as the file is deleted quietly.
+
+A scratch buffer (no file name) has no recovery file. A raw Ctrl-C in a
+terminal without the kitty keyboard protocol still writes every unsaved
+buffer to `<file>.kite-recover` beside the file and exits with status 1 (see
+the README).
