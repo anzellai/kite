@@ -238,6 +238,7 @@ type Effect
 
 type Msg
     = KeyPress String
+    | TypedKey String
     | Pasted String
     | OpenPath String
     | Resized Int Int
@@ -252,6 +253,7 @@ type Msg
     | FileEdited String (Result Error ())
     | CompletionTick Int
     | FormatTimeout Int Int
+    | InsertKeyTimeout Int
 
 type alias Model =
     { docs : List Doc
@@ -295,6 +297,8 @@ type alias Model =
     , completion : Maybe Completion
     , complToken : Int
     , choices : List P.CodeAction
+    , insertPending : List String
+    , insertStamp : Int
     }
 
 type alias Boot =
@@ -396,6 +400,8 @@ init boot =
             , completion = Nothing
             , complToken = 0
             , choices = []
+            , insertPending = []
+            , insertStamp = 0
             }
     in
         ( model, List.map (\f -> openEffect (parseTarget f)) boot.files )
@@ -526,6 +532,19 @@ step msg m =
         KeyPress k ->
             handleKey k m
 
+        TypedKey k ->
+            -- A key typed as text (the MCP `type` tool): in Insert mode it
+            -- never starts a `[keys.insert]` sequence.
+            handleKeyBy
+                (\key x ->
+                    if x.mode == Insert && List.isEmpty x.insertPending then
+                        insertKeyOne key x
+
+                    else
+                        dispatchKey key x)
+                k
+                m
+
         Pasted text ->
             onPaste text m
 
@@ -620,6 +639,16 @@ step msg m =
         FormatTimeout docId version ->
             onFormatTimeout docId version m
 
+        InsertKeyTimeout stamp ->
+            if stamp /= m.insertStamp || List.isEmpty m.insertPending then
+                plain m
+
+            else if m.mode /= Insert then
+                plain { m | insertPending = [] }
+
+            else
+                flushInsertPending m
+
 
 scrollIntoView : Model -> Model
 scrollIntoView m =
@@ -673,6 +702,11 @@ docStamp m =
 
 handleKey : String -> Model -> ( Model, List Effect )
 handleKey k model =
+    handleKeyBy dispatchKey k model
+
+
+handleKeyBy : (String -> Model -> ( Model, List Effect )) -> String -> Model -> ( Model, List Effect )
+handleKeyBy dispatch k model =
     let
         starting =
             model.mode == Normal && List.isEmpty model.pending
@@ -698,7 +732,7 @@ handleKey k model =
 
             else
                 m1
-        ( m3, effects ) = dispatchKey k m2
+        ( m3, effects ) = dispatch k m2
         settled =
             m3.mode == Normal && List.isEmpty m3.pending && m3.count == 0
                 && m3.await == NoAwait
@@ -2533,8 +2567,72 @@ findText forward needle buf from =
 
 
 -- ── Insert mode ────────────────────────────────────────────────────
+{-| An Insert-mode key. A key that starts a `[keys.insert]` sequence (`j` of
+`"j k" = "normal_mode"`) waits: the next key ends the sequence and runs its
+action, or `key-timeout` ms pass, or a key that does not go on with the
+sequence comes; then the waiting keys are typed as usual. -}
 insertKey : String -> Model -> ( Model, List Effect )
 insertKey k m =
+    let
+        keys = m.insertPending ++ [ k ]
+        seq = Keymap.seqString keys
+    in
+        if Config.isInsertPrefix seq m.config then
+            let
+                stamp = m.insertStamp + 1
+            in
+                ( { m | insertPending = keys, insertStamp = stamp }
+                , [ Later
+                        { ms = m.config.editor.keyTimeout
+                        , msg = InsertKeyTimeout stamp
+                        }
+                  ]
+                )
+
+        else if List.isEmpty m.insertPending then
+            insertKeyOne k m
+
+        else
+            case Config.lookupInsert seq m.config of
+
+                Just action ->
+                    afterInsertKey
+                        k
+                        (insertAction action { m | insertPending = [] })
+
+                Nothing ->
+                    let
+                        ( m2, e1 ) = flushInsertPending m
+                    in
+                        if m2.mode == Insert then
+                            let
+                                ( m3, e2 ) = insertKey k m2
+                            in
+                                ( m3, e1 ++ e2 )
+
+                        else
+                            ( m2, e1 )
+
+
+{-| Type the keys that waited for a sequence, each as a single key. -}
+flushInsertPending : Model -> ( Model, List Effect )
+flushInsertPending m =
+    List.foldl
+        (\k ( acc, effs ) ->
+            if acc.mode == Insert then
+                let
+                    ( next, e ) = insertKeyOne k acc
+                in
+                    ( next, effs ++ e )
+
+            else
+                ( acc, effs ))
+        ( { m | insertPending = [] }, [] )
+        m.insertPending
+
+
+insertKeyOne : String -> Model -> ( Model, List Effect )
+insertKeyOne k m =
     case m.completion of
 
         Just c ->
@@ -2562,14 +2660,19 @@ insertKeyBase k m =
     case Config.lookupInsert k m.config of
 
         Just action ->
-            if action == "normal_mode" then
-                plain (leaveInsert m)
-
-            else
-                runAction action m
+            insertAction action m
 
         Nothing ->
             plain (insertKeyDefault k m)
+
+
+insertAction : String -> Model -> ( Model, List Effect )
+insertAction action m =
+    if action == "normal_mode" then
+        plain (leaveInsert m)
+
+    else
+        runAction action m
 
 
 insertKeyDefault : String -> Model -> Model

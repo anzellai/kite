@@ -933,7 +933,7 @@ statusLine m =
 
             else
                 "")
-                ++ String.join " " m.pending
+                ++ String.join " " (m.pending ++ m.insertPending)
                 ++ awaitLabel m
         diags = E.diagnosticsFor d.path m
         countOf sev =

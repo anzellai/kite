@@ -4,6 +4,7 @@ module EditorTest exposing (tests)
 
 import Sky.Core.Prelude exposing (..)
 import Sky.Core.List as List
+import Sky.Core.Maybe as Maybe
 import Sky.Core.String as String
 import Sky.Core.Tuple as Tuple
 import Sky.Test as Test exposing (Test)
@@ -777,4 +778,120 @@ tests =
     , Test.suite "counts" countTests
     , Test.suite "comments and Ctrl-C" commentTests
     , Test.suite "paths, quit, messages, binary, wide" miscTests
+    , Test.suite "Insert-mode key sequences" sequenceTests
+    ]
+
+
+jk : String -> E.Model
+jk content =
+    withConfig "[keys.insert]\n\"j k\" = \"normal_mode\"\n" (start content)
+
+
+timeoutOf : List Effect -> Maybe ( Int, Msg )
+timeoutOf effs =
+    List.head
+        (List.filterMap
+            (\e ->
+                case e of
+
+                    Later r ->
+                        Just ( r.ms, r.msg )
+
+                    _ ->
+                        Nothing)
+            effs)
+
+
+sequenceTests : List Test
+sequenceTests =
+    [ Test.test
+          "j k leaves Insert mode and types nothing"
+          (\_ ->
+              let
+                  m = run "ijk" (jk "abc\n")
+              in
+                  Test.equal ( Normal, [ "abc" ] ) ( m.mode, lines m ))
+    , Test.test
+          "a lone j waits, then the timeout types it"
+          (\_ ->
+              let
+                  ( m1, effs ) = press "ij" (jk "abc\n")
+              in
+                  case timeoutOf effs of
+
+                      Just ( ms, msg ) ->
+                          let
+                              ( m2, _ ) = E.update msg m1
+                          in
+                              Test.equal
+                                  ( 300, [ "abc" ], Insert, [ "jabc" ] )
+                                  ( ms, lines m1, m2.mode, lines m2 )
+
+                      Nothing ->
+                          Test.fail "expected a Later effect")
+    , Test.test
+          "j then another key types both"
+          (\_ ->
+              let
+                  m = run "ijx" (jk "abc\n")
+              in
+                  Test.equal ( Insert, [ "jxabc" ] ) ( m.mode, lines m ))
+    , Test.test
+          "j then Esc types j and leaves Insert"
+          (\_ ->
+              let
+                  m = run "ij<esc>" (jk "abc\n")
+              in
+                  Test.equal ( Normal, [ "jabc" ] ) ( m.mode, lines m ))
+    , Test.test
+          "j j k types one j, then leaves"
+          (\_ ->
+              let
+                  m = run "ijjk" (jk "abc\n")
+              in
+                  Test.equal ( Normal, [ "jabc" ] ) ( m.mode, lines m ))
+    , Test.test
+          "a stale timeout does nothing"
+          (\_ ->
+              let
+                  ( m1, effs ) = press "ij" (jk "abc\n")
+                  m2 = run "k" m1
+              in
+                  case timeoutOf effs of
+
+                      Just ( _, msg ) ->
+                          Test.equal
+                              [ "abc" ]
+                              (lines (Tuple.first (E.update msg m2)))
+
+                      Nothing ->
+                          Test.fail "expected a Later effect")
+    , Test.test
+          "without the binding, j k is text"
+          (\_ ->
+              let
+                  m = run "ijk" (start "abc\n")
+              in
+                  Test.equal ( Insert, [ "jkabc" ] ) ( m.mode, lines m ))
+    , Test.test
+          "key-timeout sets the wait"
+          (\_ ->
+              let
+                  m =
+                      withConfig
+                          "[editor]\nkey-timeout = 120\n[keys.insert]\n\"j k\" = \"normal_mode\"\n"
+                          (start "abc\n")
+              in
+                  Test.equal
+                      (Just 120)
+                      (Maybe.map
+                          Tuple.first
+                          (timeoutOf (Tuple.second (press "ij" m)))))
+    , Test.test
+          "j k repeats with ."
+          (\_ ->
+              let
+                  m = run "ixjk.." (jk "abc\n")
+              in
+                  Test.equal ( Normal, [ "xxxabc" ] ) ( m.mode, lines m ))
     ]

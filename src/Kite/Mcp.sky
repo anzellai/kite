@@ -183,6 +183,9 @@ runEffects effects s =
                 E.Later r ->
                     runEffects rest { s | timers = s.timers ++ [ r.msg ] }
 
+                E.Quit _ ->
+                    runEffects rest { s | model = quitNote s.model }
+
                 _ ->
                     case Effects.perform eff of
 
@@ -194,6 +197,22 @@ runEffects effects s =
 
                         Nothing ->
                             runEffects rest s
+
+
+{-| `:q`, `:q!`, `:wq`, `:x` and `:qa` do not end `kite mcp`: the client ends
+it, and the `close` tool closes a buffer. The state still says `quit`, and the
+message says so (after the write message of `:wq`). -}
+quitNote : Model -> Model
+quitNote m =
+    let
+        note =
+            "kite mcp keeps running: use the close tool to close a buffer, and end the session from the client"
+    in
+        if m.message == "" || m.isError then
+            { m | message = note, isError = False }
+
+        else
+            { m | message = m.message ++ ". " ++ note }
 
 
 applyThen : E.Msg -> List E.Effect -> Session -> Task Error Session
@@ -1049,7 +1068,7 @@ typedMsg c =
             E.Pasted "\r"
 
         _ ->
-            E.KeyPress (typedKey c)
+            E.TypedKey (typedKey c)
 
 
 typedKey : Char -> String
@@ -1195,7 +1214,9 @@ stateJson m =
                     ]
               )
             , ( "extend", Encode.bool m.extend )
-            , ( "pending", Encode.string (String.join " " m.pending) )
+            , ( "pending"
+              , Encode.string (String.join " " (m.pending ++ m.insertPending))
+              )
             , ( "count", Encode.int m.count )
             , ( "warnings", Encode.list Encode.string m.config.warnings )
             , ( "message", Encode.string m.message )

@@ -6,6 +6,7 @@ module Kite.Config exposing
     , defaultConfig
     , defaultTheme
     , fromText
+    , isInsertPrefix
     , isPrefix
     , lookupInsert
     , lookupNormal
@@ -34,6 +35,7 @@ type alias EditorOptions =
     , lineNumbers : LineNumbers
     , scrolloff : Int
     , formatOnSave : Bool
+    , keyTimeout : Int
     }
 
 {-| Colours are `#rrggbb` strings. -}
@@ -67,6 +69,7 @@ type alias Config =
     , normal : Dict String String
     , normalPrefixes : Set String
     , insert : Dict String String
+    , insertPrefixes : Set String
     , commands : Dict String String
     , lsp : Dict String Servers.Override
     , comments : Dict String String
@@ -102,7 +105,12 @@ defaultTheme =
 
 defaultEditor : EditorOptions
 defaultEditor =
-    { tabWidth = 4, lineNumbers = Relative, scrolloff = 3, formatOnSave = True }
+    { tabWidth = 4
+    , lineNumbers = Relative
+    , scrolloff = 3
+    , formatOnSave = True
+    , keyTimeout = 300
+    }
 
 
 defaultConfig : Config
@@ -124,7 +132,10 @@ fromText text =
             Dict.union
                 normalUser
                 (Dict.fromList (List.map normKey Keymap.defaultNormal))
-        insert = Dict.union insertUser (Dict.fromList Keymap.defaultInsert)
+        insert =
+            Dict.union
+                insertUser
+                (Dict.fromList (List.map normKey Keymap.defaultInsert))
         known =
             [ "", "theme", "editor", "keys.normal", "keys.insert", "commands" ]
         lspTables =
@@ -158,6 +169,7 @@ fromText text =
         , normal = normal
         , normalPrefixes = prefixesOf normal
         , insert = insert
+        , insertPrefixes = prefixesOf insert
         , commands = Toml.table "commands" parsed
         , lsp = lsp
         , comments = comments
@@ -244,6 +256,14 @@ lookupNormal seq config =
     Dict.get seq config.normal
 
 
+{-| True when `seq` (keys joined by a space) starts a longer `[keys.insert]`
+sequence, such as "j" for `"j k" = "normal_mode"`. -}
+isInsertPrefix : String -> Config -> Bool
+isInsertPrefix seq config =
+    Set.member seq config.insertPrefixes
+
+
+{-| The Insert-mode action of a key or a sequence (keys joined by a space). -}
 lookupInsert : String -> Config -> Maybe String
 lookupInsert key config =
     Dict.get key config.insert
@@ -416,6 +436,7 @@ buildEditor raw =
                 Nothing ->
                     ( def, warns )
         ( tabWidth, w1 ) = intOpt "tab-width" d.tabWidth 1 16 []
+        ( keyTimeout, w0 ) = intOpt "key-timeout" d.keyTimeout 10 5000 []
         ( scrolloff, w2 ) = intOpt "scrolloff" d.scrolloff 0 50 w1
         ( lineNumbers, w3 ) =
             case Dict.get "line-numbers" raw of
@@ -467,6 +488,7 @@ buildEditor raw =
                         , "scrolloff"
                         , "line-numbers"
                         , "format-on-save"
+                        , "key-timeout"
                         ] then
                         Nothing
 
@@ -478,8 +500,9 @@ buildEditor raw =
           , lineNumbers = lineNumbers
           , scrolloff = scrolloff
           , formatOnSave = formatOnSave
+          , keyTimeout = keyTimeout
           }
-        , List.reverse w4 ++ unknown
+        , List.reverse w4 ++ w0 ++ unknown
         )
 
 

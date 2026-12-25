@@ -213,6 +213,41 @@ tests =
                             ( 2, Absolute )
                             ( c.editor.tabWidth, c.editor.lineNumbers ))
           , Test.test
+                "key-timeout: default 300, set, out of range warns"
+                (\_ ->
+                    Test.equal
+                        ( 300
+                        , 150
+                        , ( 300, [ "[editor] key-timeout must be 10 to 5000" ] )
+                        )
+                        ( Config.defaultConfig.editor.keyTimeout
+                        , (Config.fromText "[editor]\nkey-timeout = 150\n").editor.keyTimeout
+                        , let
+                              c =
+                                  Config.fromText "[editor]\nkey-timeout = 0\n"
+                          in
+                              ( c.editor.keyTimeout, c.warnings )
+                        ))
+          , Test.test
+                "an Insert-mode sequence and its prefix"
+                (\_ ->
+                    let
+                        c =
+                            Config.fromText
+                                "[keys.insert]\n\"j k\" = \"normal_mode\"\n"
+                    in
+                        Test.equal
+                            ( Just "normal_mode"
+                            , True
+                            , False
+                            , Just "normal_mode"
+                            )
+                            ( Config.lookupInsert "j k" c
+                            , Config.isInsertPrefix "j" c
+                            , Config.isInsertPrefix "j" Config.defaultConfig
+                            , Config.lookupInsert "C-c" c
+                            ))
+          , Test.test
                 "theme colour"
                 (\_ ->
                     Test.equal
