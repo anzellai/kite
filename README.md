@@ -179,14 +179,16 @@ The state also has `lineEnding` (`lf` or `crlf`), `indent` (`tab` or
 `diskChanged`, `recovery` and `recoveries` (copies waiting for `:recover`), `language`,
 `lsp` (status, requests in flight, servers),
 the current file's `diagnostics`, `popup` (hover or signature help),
-`completion`, `highlights` and `highlightSource` (the colours of the lines on
+`completion` (`index` is -1 until `C-n` / `C-p` chooses an item), `highlights` and `highlightSource` (the colours of the lines on
 screen, from the language server or built in), `recording` (the register of a
 macro being recorded), `register` (the text of the unnamed register) and
 `registerName` (a register named with `"` for the next yank, delete or
 paste). A call waits until no request it made to a language server is in
 flight (at most `$KITE_LSP_WAIT_MS`, default 10000 ms), so `gd`, `K`, a
 completion or a format-on-save show their result in the same answer. It does
-not wait for semantic tokens (they colour a later answer) or for a completion
+not wait for semantic tokens (the tokens it has are moved with each edit at
+once, so they stay on their text, and the server's new answer colours a later
+call) or for a completion
 after Insert mode ended, so an edit or `u` never waits on a slow server, and a
 change goes to a server on a task of its own (a busy server that does not read
 never holds a call).
@@ -290,12 +292,17 @@ That deletes the first line of `notes.txt` and writes the file.
    which blank lines Kite empties, the indent rules (Python after `return`
    and with a comment after `:`, Go `case` and continuation lines, JS `/**`
    and brace-less `if`, shell `case`, YAML `|` and `>`), each language's
-   usual indent, and comment, quote and list continuation (`o` `O`, Tab and
+   usual indent (CSS and HTML 2 spaces), HTML and XML tags, Sky, Elm and
+   Haskell layout (`f x =`, `let` / `in`, `case … of`, `->`, `if` /
+   `else`), and comment, quote and list continuation (`o` `O`, Tab and
    S-Tab on a list item). `tests/e2e/test_highlight.py` and
    `tests/HighlightTest.sky`: the built-in colouring (blocks over lines,
    keywords, Markdown).
 7. `tests/tui/one_rule.py`: the Judge reproductions of the one rule typed
-   0.25 s apart in a pty, then `:wq` and the file on disk. `tests/tui/smoke.py`: the real terminal UI in a pty (start, type, save,
+   0.25 s apart in a pty, then `:wq` and the file on disk.
+   `tests/tui/idle.py`: no output at all in 5 s with no input (with
+   `KITE_SIZE` and with the size read from the terminal), and a resize and a
+   change on disk still reach the screen. `tests/tui/smoke.py`: the real terminal UI in a pty (start, type, save,
    cursor shapes, resize, Ctrl-C as a kitty-protocol key and as the raw
    byte with the recovery file, SIGHUP and SIGTERM then `:recover`, no
    terminal, a gopls diagnostic and `gd`, quit). Every pty helper has a hard
@@ -317,7 +324,8 @@ That deletes the first line of `notes.txt` and writes the file.
    of 5,000,000 characters, a 10 MB line and a 1,000,000-line paragraph: each
    within its time budget, at a constant stack.
 11. `tests/bench/join_budget.py`: `ggVGJ` on 500,000 lines within its budget
-   (linear), and `u`. `tests/bench/type_budget.py`: the MCP `type` tool puts
+   (linear), and `u`. `tests/bench/range_op_budget.py`: `gg=G` (3 s),
+   `gg>G` and `gggUG` (1.5 s each) on 1,000,000 lines of C and of text. `tests/bench/type_budget.py`: the MCP `type` tool puts
    40,000 lines and a 1 MB Python file in within 5 s each, exactly as given,
    and one `u` takes it out; with `KITE_MCP_CALL_MS=2000`, a `keys` call of
    300,000 keys and a `type` call with `keys: true` stop at the limit with an
