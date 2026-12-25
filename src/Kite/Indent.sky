@@ -40,6 +40,7 @@ to move a closing word back to its block (`fi`, `done`, `end`, `else:`).
 
 import Sky.Core.Prelude exposing (..)
 import Sky.Core.Char as Char
+import Sky.Core.Dict as Dict exposing (Dict)
 import Sky.Core.List as List
 import Sky.Core.String as String
 
@@ -198,6 +199,117 @@ tagCount piece =
 
             else
                 1
+
+
+{-| HTML and XML: a closing tag `</ul>` goes to the indent of the line with
+its own open `<ul>`, matched by name and counted back (a `</ul>` above needs
+its own `<ul>` first). An open tag of another name that was never closed (an
+`<li>` or a `<p>` whose end tag HTML lets you leave out) is passed by. -}
+htmlTarget : String -> List String -> Maybe String
+htmlTarget current above =
+    let
+        want =
+            case htmlTags current of
+
+                ( False, name ) :: _ ->
+                    name
+
+                _ ->
+                    ""
+        -- The tags of one line, last first: a close waits for its open.
+        line pending tags =
+            case tags of
+
+                [] ->
+                    ( pending, False )
+
+                ( True, name ) :: rest ->
+                    let
+                        n = Maybe.withDefault 0 (Dict.get name pending)
+                    in
+                        if n > 0 then
+                            line (Dict.insert name (n - 1) pending) rest
+
+                        else if name == want then
+                            ( pending, True )
+
+                        else
+                            line pending rest
+
+                ( False, name ) :: rest ->
+                    line
+                        (Dict.insert
+                            name
+                            (Maybe.withDefault 0 (Dict.get name pending) + 1)
+                            pending)
+                        rest
+        walk k pending lines =
+            case lines of
+
+                [] ->
+                    Nothing
+
+                l :: rest ->
+                    if k <= 0 then
+                        Nothing
+
+                    else
+                        let
+                            ( p2, found ) =
+                                line pending (List.reverse (htmlTags l))
+                        in
+                            if found then
+                                Just (leadingWs l)
+
+                            else
+                                walk (k - 1) p2 rest
+    in
+        if want == "" then
+            Nothing
+
+        else
+            walk walkLimit Dict.empty above
+
+
+{-| The tags of a line in order: `( True, name )` opens, `( False, name )`
+closes. Void elements, self-closing tags, comments, the doctype and an XML
+declaration are left out. Names are lower case. -}
+htmlTags : String -> List ( Bool, String )
+htmlTags t =
+    List.filterMap
+        (\piece ->
+            let
+                closing = String.startsWith "/" piece
+                body =
+                    if closing then
+                        String.dropLeft 1 piece
+
+                    else
+                        piece
+                name =
+                    String.toLower
+                        (String.fromList
+                            (takeWhileList
+                                (\c ->
+                                    Char.isAlphaNum c || c == '-' || c == ':'
+                                        || c == '.')
+                                (String.toList (String.left 64 body))))
+                tag =
+                    Maybe.withDefault "" (List.head (String.split ">" piece))
+            in
+                if name == "" then
+                    Nothing
+
+                else if closing then
+                    Just ( False, name )
+
+                else if String.endsWith "/" (String.trimEnd tag)
+                    || List.member name voidElements then
+                    Nothing
+
+                else
+                    Just ( True, name ))
+        (List.drop 1 (String.split "<" t))
 
 
 takeWhileList : (Char -> Bool) -> List Char -> List Char
@@ -995,6 +1107,9 @@ dedentTarget lang current above =
     in
         if lang == "python" then
             byIndent walkLimit 1000000 above
+
+        else if lang == "html" then
+            htmlTarget current above
 
         else if isFp lang then
             fpTarget current above

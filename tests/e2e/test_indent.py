@@ -166,6 +166,17 @@ def html_and_xml_tags_indent_and_closing_tags_dedent():
         # = re-indents a whole document.
         ("a.html", "<div>\n<p>\nt\n</p>\n</div>\n", "gg=G",
          "<div>\n  <p>\n    t\n  </p>\n</div>\n"),
+        # A closing tag goes to its own open tag, by name, past an <li> or
+        # <p> whose end tag was left out (HTML allows it).
+        ("a.html", "", "i<ul><ret><li>a<ret></ul><ret>z<esc>",
+         "<ul>\n  <li>a\n</ul>\nz\n"),
+        ("a.html", "", "i<div><ret><p>t<ret></div><esc>",
+         "<div>\n  <p>t\n</div>\n"),
+        ("a.html", "<ul>\n<li>a\n<li>b\n</ul>\n", "gg=G",
+         "<ul>\n  <li>a\n    <li>b\n</ul>\n"),
+        # Nested lists still match their own tags.
+        ("a.html", "", "i<ul><ret><li><ul><ret><li>x</li><ret></ul><ret></li><ret></ul><esc>",
+         "<ul>\n  <li><ul>\n    <li>x</li>\n  </ul>\n  </li>\n</ul>\n"),
     ]))
 
 
