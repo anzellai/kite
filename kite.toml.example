@@ -30,7 +30,8 @@ hint = "#94e2d5"
 popup = "#313244"         # hover, signature help and completion
 # Highlighting (docs/highlighting.md). No grammar files: colours come from the
 # language server's semantic tokens, else from a small built-in colouring
-# (comments, strings, numbers, brackets).
+# (comments and strings, also over several lines, numbers, brackets, keywords
+# of common languages, Markdown).
 syntax-keyword = "#cba6f7"
 syntax-string = "#a6e3a1"
 syntax-comment = "#7f849c"

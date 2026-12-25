@@ -19,6 +19,7 @@ module Kite.Buffer exposing
     , minChunk
     , replaceLines
     , set
+    , shortLines
     , slice
     , sliceLine
     , targetChunk
@@ -598,6 +599,50 @@ slice a b buf =
                 go (i - 1) (get i buf :: acc)
     in
         go (hi - 1) []
+
+
+{-| Lines `a` up to (not including) `b`, each Nothing when it is a long line
+(a rope, which is not copied). One search finds the first line; the rest is
+a walk along the chunks. -}
+shortLines : Int -> Int -> Buffer -> List (Maybe String)
+shortLines a b buf =
+    let
+        (Buffer bb) = buf
+        lo = max 0 a
+        hi = min bb.count b
+        ( c0, off0 ) = locate lo buf
+        go c off left acc =
+            if left <= 0 then
+                List.reverse acc
+
+            else
+                case Array.get c bb.chunks of
+
+                    Just chunk ->
+                        if off >= Array.length chunk then
+                            go (c + 1) 0 left acc
+
+                        else
+                            let
+                                r =
+                                    Maybe.withDefault "" (Array.get off chunk)
+                                v =
+                                    if ropeKey r == Nothing then
+                                        Just r
+
+                                    else
+                                        Nothing
+                            in
+                                go c (off + 1) (left - 1) (v :: acc)
+
+                    Nothing ->
+                        List.reverse acc
+    in
+        if hi <= lo then
+            []
+
+        else
+            go c0 off0 (hi - lo) []
 
 
 -- ── Write ──────────────────────────────────────────────────────────

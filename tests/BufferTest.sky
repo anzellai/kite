@@ -88,6 +88,39 @@ rangeTests =
 tests : List Test
 tests =
     [ Test.suite
+          "shortLines"
+          [ Test.test
+                "lines across chunks, a long line as Nothing, clamped to the buffer"
+                (\_ ->
+                    let
+                        long = longOf 40000 "xy"
+                        buf =
+                            Buffer.fromLines
+                                (numbered 2998 ++ [ long ] ++ numbered 3)
+                    in
+                        Test.equal
+                            ( [ Just "line 2996"
+                              , Just "line 2997"
+                              , Nothing
+                              , Just "line 0"
+                              ]
+                            , [ Just "line 1", Just "line 2" ]
+                            , []
+                            )
+                            ( Buffer.shortLines 2996 3000 buf
+                            , Buffer.shortLines 3000 9000 buf
+                            , Buffer.shortLines 5 5 buf
+                            ))
+          , Test.test
+                "the same lines as get on a big buffer"
+                (\_ ->
+                    Test.equal
+                        (List.map
+                            (\i -> Just (Buffer.get i big))
+                            (List.range 0 4999))
+                        (Buffer.shortLines (-3) 9999 big))
+          ]
+    , Test.suite
           "build"
           [ Test.test
                 "empty text is one empty line"
