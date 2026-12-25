@@ -1,5 +1,9 @@
 module Kite.Buffer exposing
     ( Buffer
+    , Change
+    , changesSince
+    , sig
+    , stamp
     , chunkSizes
     , chunks
     , colAtDisplay
@@ -66,7 +70,28 @@ type Buffer
 , count : Int
 , ropes : Dict Int Rope
 , nextRope : Int
+, stamp : Int
+, sig : Int
+, log : List Change
 }
+
+{-| One edit, as the buffer's change log keeps it, so that data tied to line
+and column places (a server's semantic tokens) can follow the text at once.
+Lines `at` up to `at + removed` were replaced by `added` lines. On the first
+line, columns before `keepHead` stayed as they were; on the last old line,
+the text from column `tailFrom` on is now on the last new line from column
+`tailTo` (`tailFrom` is -1 when no tail stayed). `parent` is the `sig` of the
+buffer the edit was made on. -}
+type alias Change =
+    { stamp : Int
+    , parent : Int
+    , at : Int
+    , removed : Int
+    , added : Int
+    , keepHead : Int
+    , tailFrom : Int
+    , tailTo : Int
+    }
 
 
 {-| A line longer than this (in bytes) is held as a rope. -}
@@ -316,6 +341,9 @@ toTextSlow :
        , count : Int
        , ropes : Dict Int Rope
        , nextRope : Int
+       , stamp : Int
+       , sig : Int
+       , log : List Change
        }
     -> String
 toTextSlow sep finalNewline b =
@@ -368,7 +396,153 @@ build rs chunks =
             , count = count
             , ropes = rs.ropes
             , nextRope = rs.nextRope
+            , stamp = 0
+            , sig = count
+            , log = []
             }
+
+
+-- ── Change log ─────────────────────────────────────────────────────
+{-| How many edits the log keeps. -}
+logLimit : Int
+logLimit =
+    64
+
+
+{-| The number of edits made since the buffer was built. -}
+stamp : Buffer -> Int
+stamp (Buffer b) =
+    b.stamp
+
+
+{-| A value that names this state of the buffer among its relatives (made
+from the edits that led to it). -}
+sig : Buffer -> Int
+sig (Buffer b) =
+    b.sig
+
+
+{-| The edits that lead from the state named by `fromStamp` and `fromSig` to
+this buffer, oldest first; Nothing when this buffer does not come from that
+state by edits the log still holds (an undo, a reload, a long run of edits). -}
+changesSince : Int -> Int -> Buffer -> Maybe (List Change)
+changesSince fromStamp fromSig (Buffer b) =
+    if b.stamp == fromStamp then
+        if b.sig == fromSig then
+            Just []
+
+        else
+            Nothing
+
+    else if b.stamp < fromStamp || b.stamp - fromStamp > List.length b.log then
+        Nothing
+
+    else
+        let
+            newer = List.take (b.stamp - fromStamp) b.log
+        in
+            case List.reverse newer of
+
+                first :: _ ->
+                    if first.parent == fromSig && first.stamp == fromStamp + 1 then
+                        Just (List.reverse newer)
+
+                    else
+                        Nothing
+
+                [] ->
+                    Nothing
+
+
+{-| `next` is `old` after an edit: give it the next stamp and a log entry. -}
+logged :
+    Buffer
+    -> { at : Int
+       , removed : Int
+       , added : Int
+       , keepHead : Int
+       , tailFrom : Int
+       , tailTo : Int
+       }
+    -> Buffer
+    -> Buffer
+logged (Buffer old) c (Buffer next) =
+    let
+        st = old.stamp + 1
+        mix acc x = modBy 2147483629 (acc * 1000003 + x + 7)
+        g =
+            List.foldl
+                mix
+                old.sig
+                [ st
+                , c.at
+                , c.removed
+                , c.added
+                , c.keepHead
+                , c.tailFrom
+                , c.tailTo
+                , next.count
+                ]
+        entry =
+            { stamp = st
+            , parent = old.sig
+            , at = c.at
+            , removed = c.removed
+            , added = c.added
+            , keepHead = c.keepHead
+            , tailFrom = c.tailFrom
+            , tailTo = c.tailTo
+            }
+    in
+        Buffer
+            { next
+                | stamp = st
+                , sig = g
+                , log = List.take logLimit (entry :: old.log)
+            }
+
+
+{-| The length of the longest common start of two short texts (code points). -}
+commonPrefix : String -> String -> Int
+commonPrefix a b =
+    let
+        go lo hi =
+            -- The answer is in lo..hi; String.left lo agrees.
+            if lo >= hi then
+                lo
+
+            else
+                let
+                    mid = (lo + hi + 1) // 2
+                in
+                    if String.left mid a == String.left mid b then
+                        go mid hi
+
+                    else
+                        go lo (mid - 1)
+    in
+        go 0 (min (String.length a) (String.length b))
+
+
+{-| The length of the longest common end of two short texts (code points). -}
+commonSuffix : String -> String -> Int
+commonSuffix a b =
+    let
+        go lo hi =
+            if lo >= hi then
+                lo
+
+            else
+                let
+                    mid = (lo + hi + 1) // 2
+                in
+                    if String.right mid a == String.right mid b then
+                        go mid hi
+
+                    else
+                        go lo (mid - 1)
+    in
+        go 0 (min (String.length a) (String.length b))
 
 
 -- ── Read ───────────────────────────────────────────────────────────
@@ -508,11 +682,19 @@ editLine i a b text buf =
                             r2 = Rope.edit a b text r
                         in
                             if Rope.length r2 <= shortChars then
-                                set i (Rope.toString r2) buf
+                                logged
+                                    buf
+                                    (inLine i a b text)
+                                    (setRaw i (Rope.toString r2) buf)
 
                             else
-                                Buffer
-                                    { bb | ropes = Dict.insert k r2 bb.ropes }
+                                logged
+                                    buf
+                                    (inLine i a b text)
+                                    (Buffer
+                                        { bb
+                                            | ropes = Dict.insert k r2 bb.ropes
+                                        })
 
                     Nothing ->
                         buf
@@ -521,10 +703,37 @@ editLine i a b text buf =
                 let
                     line = raw i buf
                 in
-                    set
-                        i
-                        (String.left a line ++ text ++ String.dropLeft b line)
+                    logged
                         buf
+                        (inLine i a b text)
+                        (setRaw
+                            i
+                            (String.left a line ++ text ++ String.dropLeft b line)
+                            buf)
+
+
+{-| The change of `editLine i a b text`: one line, columns before `a` kept,
+the text from `b` on moved to after the new text. -}
+inLine :
+    Int
+    -> Int
+    -> Int
+    -> String
+    -> { at : Int
+       , removed : Int
+       , added : Int
+       , keepHead : Int
+       , tailFrom : Int
+       , tailTo : Int
+       }
+inLine i a b text =
+    { at = i
+    , removed = 1
+    , added = 1
+    , keepHead = a
+    , tailFrom = b
+    , tailTo = a + String.length text
+    }
 
 
 {-| The cell where column `col` of a text starts, with tabs of `tabWidth`
@@ -694,6 +903,18 @@ set i text buf =
             buf
 
         else
+            logged buf (lineChange buf i 1 [ text ]) (setRaw i text buf)
+
+
+setRaw : Int -> String -> Buffer -> Buffer
+setRaw i text buf =
+    let
+        (Buffer b) = buf
+    in
+        if i < 0 || i >= b.count then
+            buf
+
+        else
             let
                 ( c, off ) = locate i buf
                 old = raw i buf
@@ -781,12 +1002,98 @@ replaceLines a0 b0 new buf =
         before = Array.slice 0 ca b.chunks
         after = Array.slice (cb + 1) (Array.length b.chunks) b.chunks
         merged = mergeSmall before pieces after
+        next =
+            if Array.isEmpty merged then
+                build rs (Array.fromList [ Array.fromList [ "" ] ])
+
+            else
+                build rs merged
     in
-        if Array.isEmpty merged then
-            build rs (Array.fromList [ Array.fromList [ "" ] ])
+        logged buf (lineChange buf a (bEnd - a) new) next
+
+
+{-| The change of replacing `removed` lines from `a` with `new`: the common
+start of the first old and new lines and the common end of the last ones stay.
+A rope line keeps nothing (comparing it would read the whole line). -}
+lineChange :
+    Buffer
+    -> Int
+    -> Int
+    -> List String
+    -> { at : Int
+       , removed : Int
+       , added : Int
+       , keepHead : Int
+       , tailFrom : Int
+       , tailTo : Int
+       }
+lineChange buf a removed new =
+    let
+        added = List.length new
+        none =
+            { at = a
+            , removed = removed
+            , added = added
+            , keepHead = 0
+            , tailFrom = -1
+            , tailTo = 0
+            }
+        short i =
+            let
+                t = raw i buf
+            in
+                case ropeKey t of
+
+                    Just _ ->
+                        Nothing
+
+                    Nothing ->
+                        Just t
+        lastNew = List.head (List.drop (added - 1) new)
+    in
+        if removed == 0 || added == 0 then
+            none
 
         else
-            build rs merged
+            case ( short a
+                 , short (a + removed - 1)
+                 , ( List.head new, lastNew )
+                 ) of
+
+                ( Just oldFirst, Just oldLast, ( Just newFirst, Just newLast ) ) ->
+                    if String.length oldFirst > shortChars
+                        || String.length newFirst > shortChars
+                        || String.length oldLast > shortChars
+                        || String.length newLast > shortChars then
+                        none
+
+                    else
+                        let
+                            head = commonPrefix oldFirst newFirst
+                            single = removed == 1 && added == 1
+                            tailMax =
+                                if single then
+                                    min
+                                        (String.length oldLast - head)
+                                        (String.length newLast - head)
+
+                                else
+                                    min
+                                        (String.length oldLast)
+                                        (String.length newLast)
+                            tail =
+                                min tailMax (commonSuffix oldLast newLast)
+                        in
+                            { at = a
+                            , removed = removed
+                            , added = added
+                            , keepHead = head
+                            , tailFrom = String.length oldLast - tail
+                            , tailTo = String.length newLast - tail
+                            }
+
+                _ ->
+                    none
 
 
 {-| Cut an over-full chunk into pieces of `targetChunk` lines. An empty chunk

@@ -5,10 +5,12 @@ window, keywords and Markdown. -}
 
 import Sky.Core.Prelude exposing (..)
 import Sky.Core.Array as Array
+import Sky.Core.Dict as Dict
 import Sky.Core.List as List
 import Sky.Core.Maybe as Maybe
 import Sky.Core.String as String
 import Sky.Test as Test exposing (Test)
+import Kite.Buffer as Buffer
 import Kite.Comment as Comment
 import Kite.Highlight as Hl
 
@@ -48,9 +50,169 @@ filler n =
     List.repeat n "x = y"
 
 
+{-| The text `src`, tokens on it given as (line, start, end, kind), then
+`edit` on the buffer; the tokens moved over the edit, as (line, start, end,
+kind) and the text each covers in the edited buffer. -}
+shifted : List String -> List ( Int, Int, Int, String ) -> (Buffer.Buffer -> Buffer.Buffer) -> List ( Int, String, String )
+shifted src toks edit =
+    let
+        b0 = Buffer.fromLines src
+        b1 = edit b0
+        lines =
+            List.foldl
+                (\( l, a, e, k ) acc ->
+                    Dict.insert
+                        l
+                        (Maybe.withDefault [] (Dict.get l acc)
+                            ++ [ { line = l, start = a, end = e, kind = k } ])
+                        acc)
+                Dict.empty
+                toks
+        moved =
+            case Buffer.changesSince (Buffer.stamp b0) (Buffer.sig b0) b1 of
+
+                Just cs ->
+                    List.foldl Hl.shiftTokens lines cs
+
+                Nothing ->
+                    Dict.empty
+    in
+        List.concatMap
+            (\( l, ts ) ->
+                List.map
+                    (\t ->
+                        ( t.line
+                        , t.kind
+                        , String.slice t.start t.end (Buffer.get t.line b1)
+                        ))
+                    ts)
+            (Dict.toList moved)
+
+
+src3 : List String
+src3 =
+    [ "package main", "func f() int", "var x = 1" ]
+
+
+toks3 : List ( Int, Int, Int, String )
+toks3 =
+    [ ( 0, 0, 7, "keyword" )
+    , ( 0, 8, 12, "namespace" )
+    , ( 1, 0, 4, "keyword" )
+    , ( 1, 5, 6, "function" )
+    , ( 1, 9, 12, "type" )
+    , ( 2, 0, 3, "keyword" )
+    , ( 2, 4, 5, "variable" )
+    ]
+
+
+shiftTests : List Test
+shiftTests =
+    [ Test.test
+          "a line inserted above moves every token down"
+          (\_ ->
+              Test.equal
+                  [ ( 1, "keyword", "package" )
+                  , ( 1, "namespace", "main" )
+                  , ( 2, "keyword", "func" )
+                  , ( 2, "function", "f" )
+                  , ( 2, "type", "int" )
+                  , ( 3, "keyword", "var" )
+                  , ( 3, "variable", "x" )
+                  ]
+                  (shifted src3 toks3 (Buffer.replaceLines 0 0 [ "// top" ])))
+    , Test.test
+          "a line deleted moves the tokens below up and drops its own"
+          (\_ ->
+              Test.equal
+                  [ ( 0, "keyword", "package" )
+                  , ( 0, "namespace", "main" )
+                  , ( 1, "keyword", "var" )
+                  , ( 1, "variable", "x" )
+                  ]
+                  (shifted src3 toks3 (Buffer.replaceLines 1 2 [])))
+    , Test.test
+          "text typed before a word moves the tokens after it in the line"
+          (\_ ->
+              Test.equal
+                  [ ( 1, "keyword", "func" )
+                  , ( 1, "function", "f" )
+                  , ( 1, "type", "int" )
+                  ]
+                  (List.filter
+                      (\( l, _, _ ) -> l == 1)
+                      (shifted src3 toks3 (Buffer.editLine 1 5 5 "long_"))))
+    , Test.test
+          "a word typed into grows with the text"
+          (\_ ->
+              Test.equal
+                  [ ( 1, "keyword", "fuXnc" )
+                  , ( 1, "function", "f" )
+                  , ( 1, "type", "int" )
+                  ]
+                  (List.filter
+                      (\( l, _, _ ) -> l == 1)
+                      (shifted src3 toks3 (Buffer.editLine 1 2 2 "X"))))
+    , Test.test
+          "Enter in the middle of a line splits its tokens over the two lines"
+          (\_ ->
+              Test.equal
+                  [ ( 1, "keyword", "func" )
+                  , ( 1, "function", "f" )
+                  , ( 2, "type", "int" )
+                  , ( 3, "keyword", "var" )
+                  , ( 3, "variable", "x" )
+                  ]
+                  (List.filter
+                      (\( l, _, _ ) -> l >= 1)
+                      (shifted
+                          src3
+                          toks3
+                          (Buffer.replaceLines 1 2 [ "func f()", "\tint" ]))))
+    , Test.test
+          "J joins two lines: the second line's tokens move to the end of the first"
+          (\_ ->
+              Test.equal
+                  [ ( 0, "keyword", "package" )
+                  , ( 0, "namespace", "main" )
+                  , ( 0, "keyword", "func" )
+                  , ( 0, "function", "f" )
+                  , ( 0, "type", "int" )
+                  , ( 1, "keyword", "var" )
+                  , ( 1, "variable", "x" )
+                  ]
+                  (shifted
+                      src3
+                      toks3
+                      (Buffer.replaceLines 0 2 [ "package main func f() int" ])))
+    , Test.test
+          "an edit the log cannot trace (an older state) gives no tokens"
+          (\_ ->
+              let
+                  b0 = Buffer.fromLines src3
+                  b1 = Buffer.editLine 0 0 0 "x" b0
+              in
+                  Test.equal
+                      Nothing
+                      (Buffer.changesSince (Buffer.stamp b1) (Buffer.sig b1) b0))
+    , Test.test
+          "two edits from one state are told apart"
+          (\_ ->
+              let
+                  b0 = Buffer.fromLines src3
+                  b1 = Buffer.editLine 0 0 0 "x" b0
+                  b2 = Buffer.replaceLines 2 3 [] b0
+              in
+                  Test.equal
+                      Nothing
+                      (Buffer.changesSince (Buffer.stamp b1) (Buffer.sig b1) b2))
+    ]
+
+
 tests : List Test
 tests =
-    [ Test.suite
+    [ Test.suite "semantic tokens follow the text" shiftTests
+    , Test.suite
           "blocks over lines"
           [ Test.test
                 "a block comment opened above the window"

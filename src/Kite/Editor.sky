@@ -281,6 +281,21 @@ type alias Semantic =
     , top : Int
     , bottom : Int
     , lines : Dict Int (List Hl.Token)
+    , atVersion : Int
+    , stamp : Int
+    , sig : Int
+    }
+
+{-| A semantic-tokens request: the document version and the buffer state
+(`Buffer.stamp` / `Buffer.sig`) it was sent for, so the answer can be moved
+over the edits made while it was on its way. -}
+type alias SemReq =
+    { docId : Int
+    , version : Int
+    , top : Int
+    , bottom : Int
+    , stamp : Int
+    , sig : Int
     }
 
 type alias DocSync =
@@ -318,7 +333,7 @@ type LspReq
     | ReqFormat { docId : Int, version : Int, save : Maybe Bool }
     | ReqExecute
     | ReqShutdown
-    | ReqSemantic { docId : Int, version : Int, top : Int, bottom : Int }
+    | ReqSemantic SemReq
 
 type alias Pending =
     { key : String
@@ -1143,6 +1158,8 @@ requestSemantic m =
                                 , version = d.version
                                 , top = top
                                 , bottom = bottom
+                                , stamp = Buffer.stamp d.buffer
+                                , sig = Buffer.sig d.buffer
                                 })
                             "textDocument/semanticTokens/range"
                             (P.semanticRangeParams (docUri m d) top bottom)
@@ -1156,6 +1173,8 @@ requestSemantic m =
                             , version = d.version
                             , top = 0
                             , bottom = Buffer.lineCount d.buffer
+                            , stamp = Buffer.stamp d.buffer
+                            , sig = Buffer.sig d.buffer
                             })
                         "textDocument/semanticTokens/full"
                         (P.docParams (docUri m d))
@@ -1165,7 +1184,7 @@ requestSemantic m =
                 plain m
 
 
-onSemantic : String -> { docId : Int, version : Int, top : Int, bottom : Int } -> Encode.Value -> Model -> Model
+onSemantic : String -> SemReq -> Encode.Value -> Model -> Model
 onSemantic key r v m =
     case ( Dict.get key m.lsp, List.filter (\x -> x.id == r.docId) m.docs ) of
 
@@ -1205,27 +1224,119 @@ onSemantic key r v m =
             m
 
 
-storeSemantic : { docId : Int, version : Int, top : Int, bottom : Int } -> Dict Int (List Hl.Token) -> Model -> Model
+storeSemantic : SemReq -> Dict Int (List Hl.Token) -> Model -> Model
 storeSemantic r lines m =
     { m
         | docs =
             List.map
                 (\d ->
                     if d.id == r.docId then
-                        { d
-                            | semantic =
-                                Just
-                                    { version = r.version
-                                    , top = r.top
-                                    , bottom = r.bottom
-                                    , lines = lines
+                        let
+                            fresh =
+                                alignSemantic
+                                    { d
+                                        | semantic =
+                                            Just
+                                                { version = r.version
+                                                , top = r.top
+                                                , bottom = r.bottom
+                                                , lines = lines
+                                                , atVersion = r.version
+                                                , stamp = r.stamp
+                                                , sig = r.sig
+                                                }
                                     }
-                        }
+                        in
+                            case ( fresh.semantic, d.semantic ) of
+
+                                ( Just sem, Just _ ) ->
+                                    -- An answer for text the edits since
+                                    -- cannot be traced back to is dropped:
+                                    -- the tokens there are already moved
+                                    -- with the text.
+                                    if Dict.isEmpty sem.lines
+                                        && not (Dict.isEmpty lines) then
+                                        d
+
+                                    else
+                                        fresh
+
+                                _ ->
+                                    fresh
 
                     else
                         d)
                 m.docs
     }
+
+
+{-| Move every document's semantic tokens over the edits made since they were
+aligned (`Buffer.changesSince`), so a colour never lands on the wrong text
+while the server's new answer is on its way. Tokens that cannot follow (an
+undo, a reload, a long run of edits) are dropped and the built-in colouring
+shows until the server answers. -}
+alignSemantics : Model -> Model
+alignSemantics m =
+    if List.any (\d -> needsAlign d) m.docs then
+        { m | docs = List.map alignSemantic m.docs }
+
+    else
+        m
+
+
+needsAlign : Doc -> Bool
+needsAlign d =
+    case d.semantic of
+
+        Just sem ->
+            sem.atVersion /= d.version
+
+        Nothing ->
+            False
+
+
+alignSemantic : Doc -> Doc
+alignSemantic d =
+    case d.semantic of
+
+        Just sem ->
+            if sem.atVersion == d.version then
+                d
+
+            else
+                let
+                    now =
+                        { sem
+                            | atVersion = d.version
+                            , stamp = Buffer.stamp d.buffer
+                            , sig = Buffer.sig d.buffer
+                        }
+                in
+                    case Buffer.changesSince sem.stamp sem.sig d.buffer of
+
+                        Just [] ->
+                            -- Same buffer state but another version: a buffer
+                            -- built afresh (a reload). Nothing to follow.
+                            { d | semantic = Just { now | lines = Dict.empty } }
+
+                        Just changes ->
+                            { d
+                                | semantic =
+                                    Just
+                                        { now
+                                            | lines =
+                                                List.foldl
+                                                    Hl.shiftTokens
+                                                    sem.lines
+                                                    changes
+                                        }
+                            }
+
+                        Nothing ->
+                            { d | semantic = Just { now | lines = Dict.empty } }
+
+        Nothing ->
+            d
 
 
 -- ── Mouse, search words, select in selection ───────────────────────
@@ -2184,7 +2295,8 @@ update msg model0 =
 
                 _ ->
                     model0
-        ( m, effects ) = step msg model
+        ( mStep, effects ) = step msg model
+        m = alignSemantics mStep
         ( m2, syncEffects ) = syncDocsWith False m
         ( m3, recoverEffects ) =
             recoverSync model m2 (effects ++ syncEffects)

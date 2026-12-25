@@ -312,6 +312,43 @@ def go_semantic_highlighting():
         p.k.keys("u")
 
 
+def token_texts(p, s):
+    """Each highlight token of a state as (kind, the text it covers)."""
+    lines = p.k.text().split("\n")
+    out = []
+    for h in s["highlights"]:
+        line = lines[h["line"] - 1] if h["line"] - 1 < len(lines) else ""
+        out.append((h["kind"], line[h["col"] - 1:h["endCol"] - 1]))
+    return out
+
+
+@test
+def go_semantic_tokens_move_with_an_edit_at_once():
+    # The stored tokens are moved by each edit at once (lines added or
+    # removed, columns in the line), so a colour never lands on the wrong
+    # text, even before the server's next answer.
+    with Project("go", ["main.go"]) as p:
+        ready(p)
+        s = p.k.state()
+        eq(s["highlightSource"], "lsp", "gopls gives semantic tokens")
+        before = set(token_texts(p, s))
+        ok(("keyword", "package") in before, f"package is a keyword: {sorted(before)[:6]}")
+        for keys, what in [("ggO// top<esc>", "a line above"),
+                           (":5<ret>Ilong_<esc>", "text before a word"),
+                           ("ggdd", "a line deleted"),
+                           (":6<ret>A x<esc>", "text at a line end")]:
+            s = p.k.keys(keys)
+            got = token_texts(p, s)
+            # A new answer may colour the typed text ("long_", "x") too.
+            bad = [t for t in got if t not in before and t[0] != "comment"
+                   and "long_" not in t[1] and t[1].strip() != "x"]
+            ok(not bad, f"{what}: every token is on the text it coloured before: {bad}")
+            before |= set(got)
+        s = p.k.keys("gg")
+        hl = {(h["line"], h["col"], h["kind"]) for h in s["highlights"]}
+        ok((1, 1, "keyword") in hl, f"package is still a keyword on line 1: {sorted(hl)[:6]}")
+
+
 @test
 def go_format_on_save_and_format():
     d = os.path.realpath(tempfile.mkdtemp(prefix="kite-lsp-"))

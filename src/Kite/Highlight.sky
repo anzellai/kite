@@ -1,4 +1,12 @@
-module Kite.Highlight exposing (Token, decodeSemantic, fallback, kindOf, lspKinds, window)
+module Kite.Highlight exposing
+    ( Token
+    , decodeSemantic
+    , fallback
+    , kindOf
+    , lspKinds
+    , shiftTokens
+    , window
+    )
 
 {-| Highlighting with no grammar files.
 
@@ -20,6 +28,7 @@ import Sky.Core.List as List
 import Sky.Core.Regex as Regex exposing (Regex)
 import Sky.Core.String as String
 import Sky.Core.Tuple as Tuple
+import Kite.Buffer as Buffer
 import Kite.Comment as Comment
 
 type alias Token =
@@ -28,6 +37,112 @@ type alias Token =
     , end : Int
     , kind : String
     }
+
+
+-- ── Moving tokens with the text ────────────────────────────────────
+{-| Move the tokens of each line (by line) over one edit of the buffer, so
+they stay on the text they colour. Lines above the edit stay; lines below it
+move by the number of lines added or removed. On the edited lines, a token
+before the kept start stays, a token in the kept end moves with it (to the
+last new line, at its new column), a token that the edit falls inside (an
+insert or delete in one word) grows or shrinks with it, and any other token
+there is dropped (the server's next answer colours it). -}
+shiftTokens : Buffer.Change -> Dict Int (List Token) -> Dict Int (List Token)
+shiftTokens c lines =
+    let
+        lastOld = c.at + c.removed - 1
+        newLast = c.at + c.added - 1
+        delta = c.added - c.removed
+        shiftCols = c.tailTo - c.tailFrom
+        single = c.removed == 1 && c.added == 1
+        headTok t =
+            if t.end <= c.keepHead then
+                Just t
+
+            else if single && c.tailFrom >= c.keepHead && t.start < c.keepHead
+                && t.end >= c.tailFrom then
+                if t.end + shiftCols > t.start then
+                    Just { t | end = t.end + shiftCols }
+
+                else
+                    Nothing
+
+            else
+                Nothing
+        tailTok t =
+            if c.tailFrom >= 0 && t.start >= c.tailFrom
+                && not (single && t.start < c.keepHead) then
+                Just
+                    { t
+                        | line = newLast
+                        , start = t.start + shiftCols
+                        , end = t.end + shiftCols
+                    }
+
+            else
+                Nothing
+        edited l toks =
+            let
+                heads =
+                    if c.added > 0 && l == c.at then
+                        List.filterMap headTok toks
+
+                    else
+                        []
+                tails =
+                    if c.added > 0 && l == lastOld then
+                        List.filterMap tailTok toks
+
+                    else
+                        []
+            in
+                ( heads, tails )
+        put l toks acc =
+            if List.isEmpty toks then
+                acc
+
+            else
+                Dict.insert
+                    l
+                    (Maybe.withDefault [] (Dict.get l acc) ++ toks)
+                    acc
+    in
+        if single then
+            -- Typing in one line: only that line changes.
+            case Dict.get c.at lines of
+
+                Just toks ->
+                    let
+                        ( heads, tails ) = edited c.at toks
+                    in
+                        if List.isEmpty heads && List.isEmpty tails then
+                            Dict.remove c.at lines
+
+                        else
+                            Dict.insert c.at (heads ++ tails) lines
+
+                Nothing ->
+                    lines
+
+        else
+            Dict.foldl
+                (\l toks acc ->
+                    if l < c.at then
+                        Dict.insert l toks acc
+
+                    else if l > lastOld then
+                        put
+                            (l + delta)
+                            (List.map (\t -> { t | line = l + delta }) toks)
+                            acc
+
+                    else
+                        let
+                            ( heads, tails ) = edited l toks
+                        in
+                            put newLast tails (put c.at heads acc))
+                Dict.empty
+                lines
 
 
 -- ── LSP semantic tokens ────────────────────────────────────────────
