@@ -26,6 +26,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: unit tests
         run: >
@@ -44,3 +46,25 @@ jobs:
             echo "== $t"
             nix develop -c python3 -B -I "tests/e2e/$t.py" kite-out/kite
           done
+
+  # Secrets in the new commits (the whole history on main), the workflows
+  # linted, and the app's Go checked for known vulnerabilities and licences.
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE" ]; then ./scripts/ci/security.sh gitleaks-diff "$BASE"
+          else ./scripts/ci/security.sh gitleaks-history; fi
+      - name: actionlint
+        run: ./scripts/ci/security.sh actionlint
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: sky audit (govulncheck + OSV) and licences
+        run: nix develop -c ./scripts/ci/security.sh audit
