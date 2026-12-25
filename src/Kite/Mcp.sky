@@ -25,6 +25,7 @@ import Sky.Core.Process as Process exposing (Process)
 import Sky.Core.System as System
 import Sky.Core.Task as Task exposing (Step(..))
 import Sky.Core.Time as Time
+import Std.Sync as Sync exposing (Queue)
 import Kite.Boot as Boot
 import Kite.Buffer as Buffer
 import Kite.Editor as E exposing (Mode(..), Model, PromptKind(..))
@@ -52,6 +53,8 @@ type alias Session =
     , emptyReads : Int
     , host : Dict String Proc
     , timers : List E.Msg
+    , later : List { due : Int, msg : E.Msg }
+    , input : Queue (Maybe String)
     }
 
 
@@ -59,13 +62,98 @@ serve : List String -> Task Error ()
 serve argv =
     let
         boot <- Boot.load False argv
+        input <- Sync.newQueue 64
+        _ <- Task.spawn (Task.loop (readInput input) ())
         ( model0, effects ) = E.init boot
         s0 =
-            { model = model0, emptyReads = 0, host = Dict.empty, timers = [] }
+            { model = model0
+            , emptyReads = 0
+            , host = Dict.empty
+            , timers = []
+            , later = []
+            , input = input
+            }
         s1 <- runEffects effects s0
         s2 <- settle s1
     in
         Task.loop loopStep s2
+
+
+{-| Read stdin on its own goroutine, one line at a time, into the queue. So
+the main loop can wait for the next request and for a timer at the same time
+(see `waitInput`). A read error puts `Nothing`: the main loop ends. -}
+readInput : Queue (Maybe String) -> () -> Task Error (Step () ())
+readInput q _ =
+    let
+        got <- Io.readLine () |> Task.toResult
+    in
+        case got of
+
+            Ok line ->
+                Sync.push (Just line) q |> Task.map (\_ -> Loop ())
+
+            Err _ ->
+                Sync.push Nothing q |> Task.map (\_ -> Done ())
+
+
+{-| A timer kept by the clock (see `deferred`) that is this much overdue
+fires before the next request, so a client that never pauses cannot hold a
+recovery copy back for ever. -}
+overdueMs : Int
+overdueMs =
+    2000
+
+
+{-| The next request line, or Nothing at end of input. While it waits, the
+timers kept by the clock fire when they are due, as in the terminal, where
+the editor is idle between keys. -}
+waitInput : Session -> Task Error ( Maybe String, Session )
+waitInput s =
+    if List.isEmpty s.later then
+        Sync.pop s.input |> Task.map (\l -> ( Maybe.andThen identity l, s ))
+
+    else
+        let
+            now <- Time.now ()
+            s1 <- fireLater (now - overdueMs) s
+            due =
+                List.foldl (\t acc -> min t.due acc) (now + 60000) s1.later
+            -- The wait being over is an error (`Timeout`); a closed queue
+            -- (never, here) is `Ok Nothing`, read as end of input.
+            got <-
+                Sync.popWithin (max 0 (due - now)) s1.input |> Task.toResult
+        in
+            case got of
+
+                Ok item ->
+                    Task.succeed ( Maybe.andThen identity item, s1 )
+
+                Err _ ->
+                    let
+                        now2 <- Time.now ()
+                        s2 <- fireLater now2 s1
+                    in
+                        waitInput s2
+
+
+{-| Fire the timers kept by the clock that are due at `now` (or before), then
+settle what they asked for. -}
+fireLater : Int -> Session -> Task Error Session
+fireLater now s =
+    let
+        due = List.filter (\t -> t.due <= now) s.later
+    in
+        if List.isEmpty due then
+            Task.succeed s
+
+        else
+            let
+                s1 <-
+                    applyMsgs
+                        (List.map .msg due)
+                        { s | later = List.filter (\t -> t.due > now) s.later }
+            in
+                settle s1
 
 
 {-| Workaround: `Io.readLine` returns `Ok ""` at end of input, the same as an
@@ -73,12 +161,13 @@ empty line, so end of input is a long run of empty reads. Clients never send
 empty lines in a row, so 1000 of them means stdin is closed.
 Repro: scratchpad kite-r1/repro/readline-eof. -}
 loopStep : Session -> Task Error (Step Session ())
-loopStep session =
+loopStep session0 =
     let
-        line <- Io.readLine ()
+        ( got, session ) <- waitInput session0
+        line = Maybe.withDefault "" got
     in
         if String.trim line == "" then
-            if session.emptyReads >= 1000 then
+            if session.emptyReads >= 1000 || got == Nothing then
                 let
                     _ <- closeAll session
                 in
@@ -107,8 +196,11 @@ loopStep session =
 markers (the files of buffers with no unsaved change). A buffer with unsaved
 changes keeps its copy in the store, so the next Kite offers it. -}
 closeAll : Session -> Task Error ()
-closeAll s =
+closeAll s0 =
     let
+        -- The copies that still wait for their timer are written now: a
+        -- buffer with unsaved changes must leave its copy.
+        s <- fireLater (List.foldl (\t acc -> max t.due acc) 0 s0.later) s0
         markers =
             List.filterMap
                 (\d ->
@@ -207,7 +299,23 @@ runEffects effects s =
                             runEffects rest s
 
                 E.Later r ->
-                    runEffects rest { s | timers = s.timers ++ [ r.msg ] }
+                    if deferred r.msg s.model then
+                        let
+                            now <- Time.now ()
+                        in
+                            runEffects
+                                rest
+                                { s
+                                    | later =
+                                        s.later
+                                            ++ [ { due = now + r.ms
+                                                 , msg = r.msg
+                                                 }
+                                               ]
+                                }
+
+                    else
+                        runEffects rest { s | timers = s.timers ++ [ r.msg ] }
 
                 E.Quit _ ->
                     runEffects rest { s | model = quitNote s.model }
@@ -223,6 +331,51 @@ runEffects effects s =
 
                         Nothing ->
                             runEffects rest s
+
+
+{-| A timer that keeps its delay by the clock instead of firing before the
+call answers: the recovery copy (`RecoverTick`) when a buffer is large (a
+long line, or more than 100,000 lines), as writing it costs the whole text.
+It fires when due while the session waits for the next request (as in the
+terminal, after 1 s with no change), or before a request once it is 2 s
+overdue, or at end of input. For smaller buffers the copy is written before
+the call answers, so an answer shows it on disk. -}
+deferred : E.Msg -> Model -> Bool
+deferred msg m =
+    case msg of
+
+        E.RecoverTick _ ->
+            List.any (\d -> Buffer.isLarge d.buffer) m.docs
+
+        _ ->
+            False
+
+
+{-| The most characters of the selection the state shows. -}
+selCap : Int
+selCap =
+    2000
+
+
+{-| The text of a range, read only as far as its first `cap` characters need:
+at most `cap` lines past its start, and at most `cap` columns on a single
+line. So a selection of a whole large file costs as much as a small one. -}
+boundedRange : Int -> S.Pos -> S.Pos -> Buffer.Buffer -> String
+boundedRange cap p q buf =
+    let
+        a = S.minPos p q
+        b = S.maxPos p q
+        end =
+            if b.line > a.line + cap then
+                { line = a.line + cap, col = 0 }
+
+            else if b.line == a.line && b.col > a.col + cap then
+                { b | col = a.col + cap }
+
+            else
+                b
+    in
+        String.left cap (S.getRange a end buf)
 
 
 {-| `:q`, `:q!`, `:wq`, `:x` and `:qa` do not end `kite mcp`: the client ends
@@ -1193,7 +1346,7 @@ stateJson : Model -> Encode.Value
 stateJson m =
     let
         d = E.currentDoc m
-        selText = S.getRange d.sel.anchor d.sel.head d.buffer
+        selText = boundedRange selCap d.sel.anchor d.sel.head d.buffer
         pickerJson =
             case m.picker of
 
@@ -1279,7 +1432,7 @@ stateJson m =
               , Encode.object
                     [ ( "anchor", posJson d.sel.anchor )
                     , ( "head", posJson d.sel.head )
-                    , ( "text", Encode.string (String.left 2000 selText) )
+                    , ( "text", Encode.string selText )
                     ]
               )
             , ( "extend", Encode.bool m.extend )

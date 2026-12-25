@@ -121,7 +121,9 @@ your file (a copy there could be committed to git).
   buffer is clean" and holds no text. State `copy` is followed by the
   buffer's text as a write would put it in the file.
 - The copy is written 1 second after the last change, and at once before a
-  shell command runs. Saving the buffer, or undoing to the saved text, makes
+  shell command runs. (In `kite mcp`, the copy of a small buffer is written
+  before the call answers. See the MCP section of the README for a large
+  buffer.) Saving the buffer, or undoing to the saved text, makes
   it an `open` file again. Closing the buffer and a clean quit delete the
   instance's own file. Kite only ever deletes its own files, and the copies
   of instances that no longer run when you recover or discard them.

@@ -5,6 +5,7 @@
 # 4. files on disk end-to-end  5. LSP end-to-end tests with real servers
 # 6. pty smoke test of the terminal UI  7. open-time budget on a 200,000-line file
 # 8. key, write and memory budget on one 10 MB line
+# 9. kite mcp call budget on a 1,000,000-line file
 # Every step has its own hard timeouts (each kite mcp call, each pty wait, a
 # watchdog on the pty run), so the run cannot hang.
 set -eu
@@ -28,4 +29,6 @@ echo "== open-time budget: 200,000 lines (pty)"
 python3 -B -I tests/bench/open_budget.py kite-out/kite
 echo "== long-line budget: one 10 MB line (pty)"
 python3 -B -I tests/bench/long_line_budget.py kite-out/kite
+echo "== kite mcp call budget: 1,000,000 lines"
+python3 -B -I tests/bench/mcp_budget.py kite-out/kite
 echo "== all tests passed"

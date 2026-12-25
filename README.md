@@ -191,6 +191,15 @@ the `type` tool). `screen` takes at most 1000 rows and 1000 columns. Lines and
 columns in answers count from 1. Each call performs every effect it starts (file IO,
 shell commands) before it answers.
 
+The cost of a call follows the lines on screen and the size of the change,
+not the size of the file. The `text` of the state's `selection` is its first
+2000 characters (the `buffer` tool gives all of it). The recovery copy of a
+large buffer (a line over 16 KiB, or more than 100,000 lines) is not written
+before a call answers. As in the terminal, it is written 1 second after the
+last change, while `kite mcp` waits for the next request. It is also written
+before a request when it is 2 seconds late, and at end of input. For a
+smaller buffer, the copy is on disk when the call answers.
+
 `:q`, `:q!`, `:qa`, `:wq` and `:x` do not end `kite mcp` (`:wq` and `:x`
 still write): the state says `quit`, and the message says to close a buffer
 with the `close` tool and to end the session from the client. An Insert-mode
@@ -243,6 +252,9 @@ That deletes the first line of `notes.txt` and writes the file.
    bracketed-paste marks (its indent must not double) and Ctrl-Z.
 7. `tests/bench/open_budget.py` and `tests/bench/long_line_budget.py`: the
    time to open 200,000 lines, and keys, `:w` and memory on one 10 MB line.
+8. `tests/bench/mcp_budget.py`: each `kite mcp` call (`xd`, an insert, `j`,
+   `state`, `screen`, `G`, `u`, `%`) on a file of 1,000,000 lines, within
+   100 ms, and the recovery copy written while the session waits.
 
 `make bench FILE=big.txt` measures key latency and memory in a pty
 (`python3 -B -I tests/bench/bench.py --make big.txt 200000` makes a 10 MB file).
