@@ -88,6 +88,7 @@ import Kite.Lsp.Edit as LspEdit exposing (LspPos, TextEdit)
 import Kite.Lsp.Protocol as P
 import Kite.Lsp.Servers as Servers
 import Kite.Motion as Motion exposing (FindKind(..))
+import Kite.Pairs as Pairs
 import Kite.Picker as Picker exposing (Picker)
 import Kite.Selection as S exposing (Pos, Sel, pos)
 import Kite.Tree as Tree exposing (Tree)
@@ -5940,6 +5941,11 @@ insertKeyDefault k m =
                 leaveInsert m
 
             "ret" ->
+                -- Enter keeps the indent. After an opener at the end of the
+                -- text before the cursor (`{`, `[`, `(`, and `:` in Python)
+                -- the new line is one level deeper; when the matching closer
+                -- follows the cursor (`{|}`), it goes on its own line at the
+                -- outer indent and the cursor is on the indented line between.
                 let
                     line = lineText ()
                     indent = leadingWs line
@@ -5951,17 +5957,32 @@ insertKeyDefault k m =
 
                         else
                             first
+                    lastChar = String.right 1 (String.trimEnd first)
+                    opens =
+                        List.member lastChar [ "{", "[", "(" ]
+                            || (lastChar == ":" && docLang d == "python")
+                    deeper =
+                        if opens then
+                            indent ++ indentUnit m d
+
+                        else
+                            indent
+                    closes =
+                        opens && Pairs.closerOf lastChar /= ""
+                            && String.startsWith (Pairs.closerOf lastChar) rest
+                    newLines =
+                        if closes then
+                            [ firstKept, deeper, indent ++ rest ]
+
+                        else
+                            [ firstKept, deeper ++ rest ]
                     b2 =
-                        Buffer.replaceLines
-                            h.line
-                            (h.line + 1)
-                            [ firstKept, indent ++ rest ]
-                            buf
+                        Buffer.replaceLines h.line (h.line + 1) newLines buf
                 in
                     setDoc
                         (modify
                             b2
-                            (S.single (pos (h.line + 1) (String.length indent)))
+                            (S.single (pos (h.line + 1) (String.length deeper)))
                             d)
                         m
 
@@ -6152,10 +6173,10 @@ insertKeyDefault k m =
 
                             Nothing ->
                                 if m.config.editor.autoPairs && not m.noPairs then
-                                    typePaired t m
+                                    typePaired t (dedentForCloser t m)
 
                                 else
-                                    typeText t
+                                    typeIn t (dedentForCloser t m)
 
                     Nothing ->
                         m
@@ -6188,37 +6209,32 @@ pairClose t =
             ""
 
 
-{-| Type `t` with auto-pairs: an opening bracket or a quote also puts in its
-closer when the next character is blank, the line end or a closer (a quote
-not after a letter or digit, so `don't` stays one quote); a closer typed
-over the same closer steps over it. -}
+{-| Type `t` with auto-pairs (docs/keys.md, "Auto-pairs").
+
+  - A closer (`)`, `]`, `}`) typed over the same closer steps over it.
+  - An opening bracket also puts in its closer when the next character is
+    blank, the line end, a closer, `,` or `;`.
+  - A quote looks at the line before the cursor (`Pairs.scanQuotes`): when
+    it closes an open string of that quote it steps over the quote after the
+    cursor (or is typed alone), and it never pairs; inside a string of another
+    quote, or after a backslash, it is a plain character. A quote that opens a
+    string pairs when the next character is free and it does not follow a
+    word (a string prefix such as Python `f"`, `b'`, `r'` is allowed); the
+    third quote of `"""` or a code fence is typed alone.
+-}
 typePaired : String -> Model -> Model
 typePaired t m =
     let
         d = currentDoc m
         buf = d.buffer
         h = d.sel.head
-        around = Buffer.sliceLine h.line (max 0 (h.col - 1)) (h.col + 1) buf
-        before =
-            if h.col > 0 then
-                String.left 1 around
-
-            else
-                ""
-        after =
-            if h.col > 0 then
-                String.slice 1 2 around
-
-            else
-                String.left 1 around
-        isWordText x =
-            case String.uncons x of
-
-                Just ( c, _ ) ->
-                    Char.isAlpha c || Char.isDigit c || c == '_'
-
-                Nothing ->
-                    False
+        lang = docLang d
+        -- At most 4096 code points before the cursor are read: a very long
+        -- line is never read in full for a typed character.
+        from = max 0 (h.col - 4096)
+        beforeText = Buffer.sliceLine h.line from h.col buf
+        after = Buffer.sliceLine h.line h.col (h.col + 1) buf
+        st = Pairs.scanQuotes lang beforeText
         closer = pairClose t
         isQuote = t == "\"" || t == "'" || t == "`"
         nextFree =
@@ -6231,20 +6247,111 @@ typePaired t m =
                 setDoc
                     (modify b2 (S.single (pos h.line (h.col + cursorAfter))) d)
                     m
-    in
-        if (List.member t [ ")", "]", "}" ] || isQuote) && after == t then
+        stepOver =
             setDoc
                 { d
                     | sel = S.single (pos h.line (h.col + 1))
                     , wantCol = h.col + 1
                 }
                 m
+        typeAlone = insert t (String.length t)
+    in
+        if isQuote then
+            if st.inString == t then
+                if st.escaped then
+                    typeAlone
 
-        else if closer /= "" && nextFree && not (isQuote && isWordText before) then
+                else if after == t then
+                    stepOver
+
+                else
+                    typeAlone
+
+            else if st.inString /= "" then
+                typeAlone
+
+            else if String.endsWith (t ++ t) beforeText
+                && not (String.endsWith (t ++ t ++ t) beforeText) then
+                -- The third quote of `"""` / a code fence.
+                typeAlone
+
+            else if t == "'" && not (Pairs.pairsSingleQuote lang) then
+                typeAlone
+
+            else if st.wordLen > 0
+                && not (Pairs.isStringPrefix lang st.word && st.wordLen <= 2) then
+                typeAlone
+
+            else if nextFree then
+                insert (t ++ closer) 1
+
+            else
+                typeAlone
+
+        else if List.member t [ ")", "]", "}" ] && after == t then
+            stepOver
+
+        else if closer /= "" && nextFree then
             insert (t ++ closer) 1
 
         else
-            insert t (String.length t)
+            typeAlone
+
+
+{-| Type `t` at the cursor, with no pairing. -}
+typeIn : String -> Model -> Model
+typeIn t m =
+    let
+        d = currentDoc m
+        ( b2, p ) = S.insertAt d.sel.head t d.buffer
+    in
+        setDoc (modify b2 (S.single p) d) m
+
+
+{-| The language of a buffer: the one an LSP or `:set` gave it, else the one
+of its file name. -}
+docLang : Doc -> String
+docLang d =
+    if d.lang /= "" then
+        d.lang
+
+    else
+        Comment.languageOf d.path
+
+
+{-| A closer typed at the start of a line (only blanks before the cursor)
+moves the line back one indent level first, so `}` lines up with the line
+that opened the block. -}
+dedentForCloser : String -> Model -> Model
+dedentForCloser t m =
+    let
+        d = currentDoc m
+        buf = d.buffer
+        h = d.sel.head
+        ws = Buffer.sliceLine h.line 0 h.col buf
+        after = Buffer.sliceLine h.line h.col (h.col + 1) buf
+        unit = indentUnit m d
+        cut =
+            if String.endsWith unit ws then
+                String.length unit
+
+            else if String.endsWith "\t" ws then
+                1
+
+            else
+                min (String.length ws) (String.length unit)
+    in
+        if List.member t [ ")", "]", "}" ] && h.col > 0 && String.trim ws == ""
+            && after /= t then
+            setDoc
+                (modify
+                    (Buffer.editLine h.line (h.col - cut) h.col "" buf)
+                    (S.single (pos h.line (h.col - cut)))
+                    d)
+                m
+
+        else
+            m
 
 
 takeWhileList : (a -> Bool) -> List a -> List a

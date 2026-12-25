@@ -1,0 +1,155 @@
+module RulesTest exposing (tests)
+
+{-| Typing rules (auto-pairs, Enter indent), the explicit-selection rule of
+`d` / `c` / `y`, and block-select operators. Each case is a reproduction the
+Judge found, typed key by key. -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.List as List
+import Sky.Core.String as String
+import Sky.Core.Tuple as Tuple
+import Sky.Test as Test exposing (Test)
+import Kite.Buffer as Buffer
+import Kite.Config as Config
+import Kite.Editor as E exposing (Effect(..), Mode(..), Msg(..))
+import Kite.Keymap as Keymap
+
+
+startAs : String -> String -> E.Model
+startAs path content =
+    let
+        ( m0, _ ) =
+            E.init
+                { config = Config.defaultConfig
+                , configPath = ""
+                , files = []
+                , cwd = "."
+                , rows = 10
+                , cols = 40
+                , recoverDir = ""
+                , instance = E.noInstance
+                }
+        ( m1, _ ) =
+            E.update
+                (FileRead { path = path, line = 0, col = 0 } (Ok (Just content)))
+                m0
+    in
+        m1
+
+
+run : String -> E.Model -> E.Model
+run keys m =
+    List.foldl
+        (\k acc -> Tuple.first (E.update (KeyPress k) acc))
+        m
+        (Keymap.parseInput keys)
+
+
+text : E.Model -> String
+text m =
+    String.join "\n" (Buffer.toLines (E.currentDoc m).buffer)
+
+
+{-| Type `keys` in Insert mode into an empty file named `path`; the result is
+the whole text. -}
+typed : String -> String -> String
+typed path keys =
+    text (run ("i" ++ keys ++ "<esc>") (startAs path ""))
+
+
+pairCase : ( String, String, String ) -> Test
+pairCase ( path, keys, expected ) =
+    Test.test
+        (path ++ ": " ++ keys)
+        (\_ -> Test.equal expected (typed path keys))
+
+
+{-| Each snippet is typed as a person types it; auto-pairs must leave exactly
+the snippet. -}
+pairCases : List ( String, String, String )
+pairCases =
+    [ ( "a.py", "print(f\"{name}\")", "print(f\"{name}\")" )
+    , ( "a.py", "print(f'x={x}')", "print(f'x={x}')" )
+    , ( "a.py", "x = f'a' + 'b'", "x = f'a' + 'b'" )
+    , ( "a.py", "x = b'ab'", "x = b'ab'" )
+    , ( "a.py", "x = r\"a\\d\"", "x = r\"a\\d\"" )
+    , ( "a.py", "x = u\"ab\"", "x = u\"ab\"" )
+    , ( "a.py", "x = rb'ab'", "x = rb'ab'" )
+    , ( "a.py", "f(b'x')", "f(b'x')" )
+    , ( "a.py", "a[r'x']", "a[r'x']" )
+    , ( "a.py", "{u'k': 1}", "{u'k': 1}" )
+    , ( "a.py", "d['k'] = 1", "d['k'] = 1" )
+    , ( "a.py", "x = \"it's\"", "x = \"it's\"" )
+    , ( "a.py", "x = 'say \"hi\"'", "x = 'say \"hi\"'" )
+    , ( "a.py", "x = 'a)' ", "x = 'a)' " )
+    , ( "a.py", "\"\"\"<ret>doc<ret>\"\"\"", "\"\"\"\ndoc\n\"\"\"" )
+    , ( "a.py", "\"\"\"doc\"\"\"", "\"\"\"doc\"\"\"" )
+    , ( "a.py", "f(\")\")", "f(\")\")" )
+    , ( "a.go", "c := 'a'", "c := 'a'" )
+    , ( "a.go", "s := \"(x\"", "s := \"(x\"" )
+    , ( "a.go", "s := \"a\\\"b\"", "s := \"a\\\"b\"" )
+    , ( "a.go", "s := `raw \"x\"`", "s := `raw \"x\"`" )
+    , ( "a.go", "fmt.Sprintf(\"%d\", n)", "fmt.Sprintf(\"%d\", n)" )
+    , ( "a.go", "s := \"[a]\"", "s := \"[a]\"" )
+    , ( "a.go", "// don't 'quote' x", "// don't 'quote' x" )
+    , ( "a.js", "x = `${a}`", "x = `${a}`" )
+    , ( "a.js", "f(`a ${b(\"c\")}`)", "f(`a ${b(\"c\")}`)" )
+    , ( "a.sh", "echo \"${HOME}\"", "echo \"${HOME}\"" )
+    , ( "a.sh", "echo \"$(ls)\" 'x'", "echo \"$(ls)\" 'x'" )
+    , ( "a.rs", "fn f<lt>'a>(x: &'a str) {}", "fn f<'a>(x: &'a str) {}" )
+    , ( "a.rs", "let c = 'x';", "let c = 'x';" )
+    , ( "a.md", "it's Bob's 'x'", "it's Bob's 'x'" )
+    , ( "a.md", "use `kite` now", "use `kite` now" )
+    , ( "a.md", "see (\"a\")", "see (\"a\")" )
+    , ( "a.md", "[a](http://x)", "[a](http://x)" )
+    , ( "a.md", "```go<ret>x<ret>```", "```go\nx\n```" )
+    , ( "a.txt", "f(g(h()))", "f(g(h()))" )
+    , ( "a.txt", "f()\"x\"", "f()\"x\"" )
+    , ( "a.txt", "print(f\"{name}\")", "print(f\"{name}\")" )
+    ]
+
+
+{-| Enter after an opener indents the new line; between a pair it opens an
+indented middle line and puts the closer on its own line at the outer
+indent; a closer typed at the start of a line moves back one level. -}
+enterCases : List ( String, String, String )
+enterCases =
+    [ ( "a.go", "func f() {<ret>x := 1", "func f() {\n\tx := 1\n}" )
+    , ( "a.go", "f(<ret>a,", "f(\n\ta,\n)" )
+    , ( "a.go", "x := []int{<ret>1,", "x := []int{\n\t1,\n}" )
+    , ( "a.py", "def f():<ret>return 1", "def f():\n    return 1" )
+    , ( "a.py", "if x:<ret>y", "if x:\n    y" )
+    , ( "a.js", "if (a) {<ret>b()", "if (a) {\n    b()\n}" )
+    , ( "a.txt", "a {<ret>b", "a {\n    b\n}" )
+    , ( "a.txt", "a<ret>b", "a\nb" )
+    ]
+
+
+pairTests : List Test
+pairTests =
+    [ Test.suite
+          "auto-pairs: real snippets typed key by key"
+          (List.map pairCase pairCases)
+    , Test.suite "Enter and closers indent" (List.map pairCase enterCases)
+    , Test.test
+          "Enter between braces leaves the cursor on the indented middle line"
+          (\_ ->
+              let
+                  m = run "ifunc f() {<ret>" (startAs "a.go" "")
+                  h = (E.currentDoc m).sel.head
+              in
+                  Test.equal
+                      ( 1, 1, "func f() {\n\t\n}" )
+                      ( h.line, h.col, text m ))
+    , Test.test
+          "a closer typed at line start dedents (o then })"
+          (\_ ->
+              Test.equal
+                  "func f() {\n\tx\n}"
+                  (text (run "jo}<esc>" (startAs "a.go" "func f() {\n\tx"))))
+    ]
+
+
+tests : List Test
+tests =
+    [ Test.suite "typing rules" pairTests ]

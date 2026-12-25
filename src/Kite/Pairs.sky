@@ -1,0 +1,129 @@
+module Kite.Pairs exposing (QuoteState, closerOf, isStringPrefix, pairsSingleQuote, scanQuotes)
+
+{-| The quote rule of auto-pairs: where the strings of one line are.
+
+`scanQuotes lang text` reads `text` (the line before the cursor) from the
+left and says whether its end is inside a string, and of which quote:
+
+  - `"` and a backtick always open or close a string.
+  - `'` opens a string only when it does not follow a letter, a digit or `_`
+    (so `don't` and `x'` stay apostrophes), or when the word before it is a
+    string prefix of the language (Python `f'`, `b'`, `r'`, `u'`, `rb'`, `fr'`).
+    Rust never opens a string with `'` (lifetimes: `<'a>`, `&'a str`).
+  - Inside a `"` or `'` string a backslash escapes the next character.
+  - Inside a string, another kind of quote is a plain character.
+
+The scan is a left fold (constant stack); the caller passes at most a bounded
+piece of a very long line.
+
+-}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Char as Char
+import Sky.Core.List as List
+import Sky.Core.String as String
+
+type alias QuoteState =
+    { inString : String
+    , escaped : Bool
+    , word : String
+    , wordLen : Int
+    }
+
+
+start : QuoteState
+start =
+    { inString = "", escaped = False, word = "", wordLen = 0 }
+
+
+isWordChar : Char -> Bool
+isWordChar c =
+    Char.isAlpha c || Char.isDigit c || c == '_'
+
+
+{-| Rust has lifetimes and char literals with `'`, so a `'` never pairs and
+never starts a string there. -}
+pairsSingleQuote : String -> Bool
+pairsSingleQuote lang =
+    lang /= "rust"
+
+
+{-| A word that may stand right before a string's opening quote. -}
+isStringPrefix : String -> String -> Bool
+isStringPrefix lang w =
+    lang == "python"
+        && List.member
+               (String.toLower w)
+               [ "f", "b", "r", "u", "rb", "br", "fr", "rf" ]
+
+
+step : String -> Char -> QuoteState -> QuoteState
+step lang c st =
+    let
+        ch = String.fromChar c
+        nextWord =
+            if isWordChar c then
+                { st
+                    | word =
+                        if st.wordLen < 3 then
+                            st.word ++ ch
+
+                        else
+                            st.word
+                    , wordLen = st.wordLen + 1
+                }
+
+            else
+                { st | word = "", wordLen = 0 }
+    in
+        if st.inString /= "" then
+            if st.escaped then
+                { st | escaped = False }
+
+            else if c == '\\' && st.inString /= "`" then
+                { st | escaped = True }
+
+            else if ch == st.inString then
+                { st | inString = "", word = "", wordLen = 0 }
+
+            else
+                st
+
+        else if c == '"' || c == '`' then
+            { st | inString = ch, word = "", wordLen = 0 }
+
+        else if c == '\'' then
+            if not (pairsSingleQuote lang) then
+                { st | word = "", wordLen = 0 }
+
+            else if st.wordLen == 0 || (st.wordLen <= 2 && isStringPrefix lang st.word) then
+                { st | inString = ch, word = "", wordLen = 0 }
+
+            else
+                -- An apostrophe (`don't`).
+                { st | word = "", wordLen = 0 }
+
+        else
+            nextWord
+
+
+scanQuotes : String -> String -> QuoteState
+scanQuotes lang text =
+    String.foldl (step lang) start text
+
+
+closerOf : String -> String
+closerOf t =
+    case t of
+
+        "(" ->
+            ")"
+
+        "[" ->
+            "]"
+
+        "{" ->
+            "}"
+
+        _ ->
+            ""
