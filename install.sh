@@ -4,8 +4,6 @@
 # macOS and Linux on amd64 / arm64 (Windows: run it inside WSL).
 # Installs to ~/.local/bin/kite, or $KITE_INSTALL_DIR/kite. $KITE_RELEASE_DIR
 # (a directory with the release files) takes the place of the download.
-# While the repository is private, this needs the GitHub CLI signed in
-# (`gh auth login`); the script never reads or prints a token.
 set -eu
 
 repo="anzellai/kite"
@@ -32,14 +30,10 @@ trap 'rm -f "$tmp"/* 2>/dev/null; rmdir "$tmp" 2>/dev/null || true' EXIT INT TER
 if [ -n "${KITE_RELEASE_DIR:-}" ]; then
   # A directory with the release files (a mirror, or the tests).
   cp -f "$KITE_RELEASE_DIR/$asset" "$KITE_RELEASE_DIR/SHA256SUMS" "$tmp/" || fail "no $asset in $KITE_RELEASE_DIR"
-elif command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-  gh release download -R "$repo" --pattern "$asset" --pattern SHA256SUMS --dir "$tmp" \
-    || fail "gh release download failed"
 else
-  command -v curl >/dev/null 2>&1 || fail "needs curl (or gh)"
+  command -v curl >/dev/null 2>&1 || fail "needs curl"
   for f in "$asset" SHA256SUMS; do
-    curl -fsSL -o "$tmp/$f" "$base/$f" || fail "could not download $base/$f.
-The repository is private for now: install the GitHub CLI, run \`gh auth login\`, then run this again."
+    curl -fsSL -o "$tmp/$f" "$base/$f" || fail "could not download $base/$f"
   done
 fi
 
@@ -51,6 +45,15 @@ else
   got="$(shasum -a 256 "$tmp/$asset" | awk '{ print $1 }')"
 fi
 [ "$got" = "$want" ] || fail "checksum mismatch for $asset (SHA256SUMS: $want, download: $got)"
+
+# Build provenance, when the GitHub CLI is there (never required).
+if [ -z "${KITE_RELEASE_DIR:-}" ] && command -v gh >/dev/null 2>&1; then
+  if gh attestation verify "$tmp/$asset" -R "$repo" >/dev/null 2>&1; then
+    echo "build provenance verified (gh attestation verify)"
+  else
+    echo "note: gh attestation verify did not pass (signed out of gh?); the SHA-256 matched"
+  fi
+fi
 
 tar -xzf "$tmp/$asset" -C "$tmp" kite || fail "could not unpack $asset"
 mkdir -p "$dest"

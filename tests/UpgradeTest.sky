@@ -102,5 +102,20 @@ tests =
                         ( Upgrade.isCurrent "0.2.0" "v0.2.0\n"
                         , Upgrade.isCurrent "0.1.0-dev" "v0.2.0"
                         ))
+          , Test.test
+                "the tag from the GitHub API answer"
+                (\_ ->
+                    Test.equal
+                        ( Ok "v0.2.0", True )
+                        ( Upgrade.tagFromApi
+                              "{\"tag_name\": \"v0.2.0\", \"name\": \"Kite v0.2.0\"}"
+                        , case Upgrade.tagFromApi "{\"message\": \"Not Found\"}" of
+
+                              Err _ ->
+                                  True
+
+                              Ok _ ->
+                                  False
+                        ))
           ]
     ]

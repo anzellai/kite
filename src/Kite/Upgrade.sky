@@ -1,4 +1,12 @@
-module Kite.Upgrade exposing (assetName, checksumFor, isCurrent, normalVersion, run, verify)
+module Kite.Upgrade exposing
+    ( assetName
+    , checksumFor
+    , isCurrent
+    , normalVersion
+    , run
+    , tagFromApi
+    , verify
+    )
 
 {-| `kite upgrade` (also `kite update`): fetch the latest release, check its
 SHA-256 against the release's `SHA256SUMS`, and put the binary in place of
@@ -9,10 +17,9 @@ Where the release comes from, in order:
 
 1.  `$KITE_RELEASE_DIR`: a directory with the release files (`VERSION`,
     `SHA256SUMS`, `kite-<os>-<arch>.tar.gz`), for a mirror or a test.
-2.  `gh release download -R anzellai/kite` when `gh` is installed and signed
-    in (the repository is private for now). Kite never reads the token.
-3.  `curl` from `https://github.com/anzellai/kite/releases/latest/download/`
-    (works once the repository is public).
+2.  Else GitHub, with `curl` and no token: the tag from
+    `https://api.github.com/repos/anzellai/kite/releases/latest`, the files
+    from `https://github.com/anzellai/kite/releases/latest/download/`.
 
 -}
 
@@ -21,6 +28,7 @@ import Sky.Core.Crypto as Crypto
 import Sky.Core.Error as Error
 import Sky.Core.File as File
 import Sky.Core.Io as Io
+import Sky.Core.Json.Decode as Decode
 import Sky.Core.List as List
 import Sky.Core.Process as Process
 import Sky.Core.String as String
@@ -148,8 +156,12 @@ isCurrent current latest =
 
 type Source
     = LocalDir String
-    | Gh
     | Public
+
+
+latestApi : String
+latestApi =
+    "https://api.github.com/repos/anzellai/kite/releases/latest"
 
 
 fail : String -> Task Error a
@@ -178,22 +190,88 @@ pickSource _ =
             Task.succeed (LocalDir dir)
 
         else
+            Task.succeed Public
+
+
+{-| The tag of the latest release from the GitHub API answer. -}
+tagFromApi : String -> Result String String
+tagFromApi body =
+    case Decode.decodeString (Decode.field "tag_name" Decode.string) body of
+
+        Ok tag ->
+            Ok tag
+
+        Err _ ->
+            Err "the GitHub API answer has no tag_name (no release yet?)"
+
+
+{-| Download `url` to `path` with curl. -}
+download : String -> String -> Task Error ()
+download url path =
+    let
+        c <-
+            runOut "curl" [ "-fsSL", "-o", path, url ]
+                |> Task.onError (\_ -> fail "kite upgrade needs curl")
+    in
+        if c.code == 0 then
+            Task.succeed ()
+
+        else
+            fail ("could not download " ++ url ++ ": " ++ String.trim c.stderr)
+
+
+{-| The latest release's version: the `VERSION` file of a release directory,
+or the tag the GitHub API gives. -}
+latestVersion : Source -> String -> Task Error String
+latestVersion source tmp =
+    case source of
+
+        LocalDir from ->
+            File.readFile (from ++ "/VERSION")
+
+        Public ->
             let
-                -- `gh auth status` only says whether gh is signed in; its
-                -- output is not shown.
-                st <- runOut "gh" [ "auth", "status" ] |> Task.toResult
+                _ <- download latestApi (tmp ++ "/latest.json")
+                body <- File.readFile (tmp ++ "/latest.json")
             in
-                case st of
+                case tagFromApi body of
+
+                    Ok tag ->
+                        Task.succeed tag
+
+                    Err reason ->
+                        fail reason
+
+
+{-| Check the asset's build provenance with `gh attestation verify` when gh
+is installed; say what happened, never fail on it (the SHA-256 already
+matched). -}
+provenance : Source -> String -> Task Error ()
+provenance source path =
+    case source of
+
+        LocalDir _ ->
+            Task.succeed ()
+
+        Public ->
+            let
+                r <-
+                    runOut "gh" [ "attestation", "verify", path, "-R", repo ]
+                        |> Task.toResult
+            in
+                case r of
 
                     Ok c ->
                         if c.code == 0 then
-                            Task.succeed Gh
+                            Io.writeStdout
+                                "build provenance verified (gh attestation verify)\n"
 
                         else
-                            Task.succeed Public
+                            Io.writeStdout
+                                "note: gh attestation verify did not pass (signed out of gh?); the SHA-256 matched\n"
 
                     Err _ ->
-                        Task.succeed Public
+                        Task.succeed ()
 
 
 {-| Put the release file `name` into `dir`. -}
@@ -204,52 +282,8 @@ fetch source dir name =
         LocalDir from ->
             File.copy (from ++ "/" ++ name) (dir ++ "/" ++ name)
 
-        Gh ->
-            let
-                c <-
-                    runOut
-                        "gh"
-                        [ "release"
-                        , "download"
-                        , "-R"
-                        , repo
-                        , "--pattern"
-                        , name
-                        , "--dir"
-                        , dir
-                        , "--clobber"
-                        ]
-            in
-                if c.code == 0 then
-                    Task.succeed ()
-
-                else
-                    fail
-                        ("gh release download " ++ name ++ " failed: "
-                            ++ String.trim c.stderr)
-
         Public ->
-            let
-                c <-
-                    runOut
-                        "curl"
-                        [ "-fsSL"
-                        , "-o"
-                        , dir ++ "/" ++ name
-                        , publicBase ++ name
-                        ]
-                        |> Task.onError
-                               (\_ ->
-                                   fail
-                                       "curl is not installed (or install gh and run gh auth login)")
-            in
-                if c.code == 0 then
-                    Task.succeed ()
-
-                else
-                    fail
-                        ("could not download " ++ publicBase ++ name
-                            ++ ". The repository is private for now: install gh and run `gh auth login`, then `kite upgrade` again.")
+            download (publicBase ++ name) (dir ++ "/" ++ name)
 
 
 {-| `kite upgrade [--check]`. -}
@@ -260,8 +294,7 @@ run args =
         current = Version.version
         source <- pickSource ()
         tmp <- File.tempDir "kite-upgrade"
-        _ <- fetch source tmp "VERSION"
-        latestText <- File.readFile (tmp ++ "/VERSION")
+        latestText <- latestVersion source tmp
         latest = normalVersion latestText
     in
         if isCurrent current latest then
@@ -301,6 +334,7 @@ install source tmp current latest =
 
                         Ok () ->
                             let
+                                _ <- provenance source (tmp ++ "/" ++ asset)
                                 tar <-
                                     runOut
                                         "tar"
