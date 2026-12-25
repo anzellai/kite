@@ -221,15 +221,21 @@ def go_completion_struct_field():
         s = p.k.keys("<ret>")
         eq(p.k.line(14), "\tDescribe", "Enter accepts")
         s = p.k.keys("<esc>")
-        # Esc on the list only closes the list.
+        # Esc on the list closes it and leaves Insert, as in Helix and Vim.
         p.k.keys("o")
         s = p.k.call("type", text="fmt.Pri")
         ok(s["completion"] is not None, "list open")
         s = p.k.keys("<C-n>")
         eq(s["completion"]["index"], 1, "C-n moves")
         s = p.k.keys("<esc>")
-        eq((s["mode"], s["completion"]), ("insert", None), "Esc closes the list only")
-        p.k.keys("<esc>")
+        eq((s["mode"], s["completion"]), ("normal", None), "one Esc closes the list and leaves Insert")
+        # <esc>:w<ret> with the list open writes, and types nothing.
+        p.k.keys("o")
+        s = p.k.call("type", text="fmt.Pri")
+        ok(s["completion"] is not None, "list open again")
+        s = p.k.keys("<esc>:w<ret>")
+        eq((s["mode"], s["dirty"]), ("normal", False), "Esc then :w writes")
+        ok(":w" not in p.k.text(), "no :w typed into the buffer")
 
 
 @test

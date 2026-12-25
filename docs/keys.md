@@ -168,7 +168,8 @@ These need a language server (see [lsp.md](lsp.md)); without one they say so.
 
 In Insert mode, completion opens by itself after you type part of a name
 (after a short pause) or a trigger such as `.`. `C-n` / Down and `C-p` / Up
-move, Tab or Enter accepts, Esc closes the list (and stays in Insert mode),
+move, Tab or Enter accepts, Esc closes the list and leaves Insert mode (one
+press, as in Helix and Vim),
 and typing more narrows the list. After `(` or `,` a box shows the signature
 of the call; `)` or Esc closes it.
 

@@ -3111,7 +3111,9 @@ insertKeyOneBy k m =
                 plain (acceptCompletion c m)
 
             else if k == "esc" then
-                plain { m | completion = Nothing }
+                -- One Esc closes the list and leaves Insert mode, as in Helix
+                -- and Vim, so `<esc>:w<ret>` never types `:w`.
+                insertKeyBase k { m | completion = Nothing }
 
             else
                 afterInsertKey k (insertKeyBase k m)
