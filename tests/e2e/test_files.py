@@ -172,7 +172,7 @@ def recovery_store_is_private_and_one_file_per_instance():
         files = k.recovery_files()
         eq(len(files), 1, "an open file has this instance's file in the store (as a Vim swap file)")
         name = files[0]
-        assert re.fullmatch(r"[0-9a-f]{32}-%d\.kite-recover" % k.proc.pid, name), name
+        assert re.fullmatch(r"[0-9a-f]{32}-r[0-9]+\.kite-recover", name), name
         h, body = rec_all(k)[name]
         eq((h["version"], h["path"], h["pid"], h["state"]),
            ("kite-recover 2", os.path.realpath(c.path("r.txt")), str(k.proc.pid), "open"), "the header")

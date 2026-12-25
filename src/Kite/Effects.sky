@@ -60,6 +60,9 @@ perform effect =
                     |> Task.toResult
                     |> Task.map (FileReloaded r.docId))
 
+        LookupInstance ->
+            Just (lookupInstance () |> Task.map (\r -> InstanceFound r))
+
         HashText h ->
             -- Lazy: the hash runs when the front end runs the task, after the
             -- update that asked for it has drawn its screen.
@@ -176,9 +179,22 @@ storeFiles store =
                             && String.endsWith ".kite-recover" n
                             && joinPath store.dir n /= store.own)
                     names
+            -- The host decides which pids can be checked; the editor may not
+            -- know it yet just after start.
+            host <-
+                if List.isEmpty mine || store.host /= "" then
+                    Task.succeed store.host
+
+                else
+                    lookupInstance () |> Task.map .host
             found <-
                 Task.sequence
-                    (List.map (\n -> storeFile store (joinPath store.dir n)) mine)
+                    (List.map
+                        (\n ->
+                            storeFile
+                                { store | host = host }
+                                (joinPath store.dir n))
+                        mine)
         in
             Task.succeed (List.filterMap identity found)
 
@@ -211,6 +227,43 @@ storeFile store file =
 
             _ ->
                 Task.succeed Nothing
+
+
+{-| This process's pid and host name, from `sh` (`$PPID` of the shell is
+Kite). Pid 0 and host "" when there is no `sh`. -}
+lookupInstance : () -> Task Error { pid : Int, host : String }
+lookupInstance _ =
+    let
+        out <-
+            Process.command "sh"
+                |> Process.withArgs
+                       [ "-c", "echo $PPID; hostname 2>/dev/null || uname -n" ]
+                |> Process.runCommand
+                |> Task.toResult
+        lines =
+            case out of
+
+                Ok r ->
+                    if r.code == 0 then
+                        String.lines (String.trim r.stdout)
+
+                    else
+                        []
+
+                Err _ ->
+                    []
+    in
+        Task.succeed
+            { pid =
+                Maybe.withDefault
+                    0
+                    (Maybe.andThen
+                        (\l -> String.toInt (String.trim l))
+                        (List.head lines))
+            , host =
+                String.trim
+                    (Maybe.withDefault "" (List.head (List.drop 1 lines)))
+            }
 
 
 {-| True when a process with this pid runs (and this user may signal it). -}

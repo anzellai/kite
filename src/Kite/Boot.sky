@@ -202,53 +202,22 @@ recoverDir _ =
             ""
 
 
-{-| This process: its pid and host name come from `sh` (`$PPID` of the shell
-is Kite), the start time from the clock. Without `sh` the pid is 0 and a random
-id names the store files, so they never clash with another instance's. -}
+{-| This process, as far as it is known at start: a random id names its files
+in the recovery store, and the pid and host come later (`E.LookupInstance`),
+so no process is started before the first screen. -}
 instance : () -> Task Error E.Instance
 instance _ =
     let
         started <- Time.now () |> Task.onError (\_ -> Task.succeed 0)
-        out <-
-            Process.command "sh"
-                |> Process.withArgs
-                       [ "-c", "echo $PPID; hostname 2>/dev/null || uname -n" ]
-                |> Process.runCommand
-                |> Task.toResult
-        lines =
-            case out of
-
-                Ok r ->
-                    if r.code == 0 then
-                        String.lines (String.trim r.stdout)
-
-                    else
-                        []
-
-                Err _ ->
-                    []
-        pid =
-            Maybe.withDefault
-                0
-                (Maybe.andThen
-                    (\l -> String.toInt (String.trim l))
-                    (List.head lines))
-        host =
-            String.trim (Maybe.withDefault "" (List.head (List.drop 1 lines)))
         random <-
             Random.int 100000000 999999999
-                |> Task.onError (\_ -> Task.succeed started)
+                |> Task.onError (\_ -> Task.succeed (modBy 1000000000 started))
     in
         Task.succeed
-            { pid = pid
-            , host = host
+            { pid = 0
+            , host = ""
             , started = started
-            , id =
-                if pid > 0 then
-                    String.fromInt pid
-
-                else
-                    "r" ++ String.fromInt random
+            , id = "r" ++ String.fromInt random
             }
 
 

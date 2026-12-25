@@ -111,9 +111,10 @@ Kite keeps one recovery store, as Vim keeps swap files:
 your file (a copy there could be committed to git).
 
 - Each Kite instance has its own file for each file it has open:
-  `<key>-<pid>.kite-recover`, mode 0600, where the key is the first 32 hex
-  digits of the SHA-256 of the absolute path. Two instances on one file never
-  write or delete each other's files.
+  `<key>-<id>.kite-recover`, mode 0600, where the key is the first 32 hex
+  digits of the SHA-256 of the absolute path and the id is a random id of the
+  instance (its pid is in the header). Two instances on one file never write
+  or delete each other's files.
 - The header: the absolute path, the instance (pid, host, start time), the
   time, size and SHA-256 of the file on disk, the line ending and the state,
   then a line `--`. State `open` means "this instance has the file open, the
@@ -150,5 +151,5 @@ On open, Kite reads the other files for the path in the store:
 A scratch buffer (no file name) has no recovery file while you edit. A raw
 Ctrl-C in a terminal without the kitty keyboard protocol writes every unsaved
 buffer to the instance's copy in the store (a scratch buffer to
-`scratch-<pid>-<n>.kite-recover` there), prints the paths and exits with
+`scratch-<id>-<n>.kite-recover` there), prints the paths and exits with
 status 1; the next Kite on the file offers the copy (see the README).

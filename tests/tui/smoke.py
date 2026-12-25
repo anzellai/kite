@@ -155,7 +155,7 @@ def main():
         recs = [os.path.join(store, n) for n in (os.listdir(store) if os.path.isdir(store) else [])]
         rec = [r for r in recs if open(r, "rb").read().endswith(b"\n--\n# x = 1\ny = 2\n")]
         check(code == 1, f"raw Ctrl-C with unsaved changes exits 1 (got {code})")
-        check(len(rec) == 1 and f"-{k.pid}.kite-recover" in rec[0], f"the unsaved buffer is in this instance's file in the store ({recs})")
+        check(len(rec) == 1 and f"\npid={k.pid}\n".encode() in open(rec[0], "rb").read(), f"the unsaved buffer is in this instance's file in the store ({recs})")
         check(rec and oct(os.stat(rec[0]).st_mode & 0o777) == "0o600" and oct(os.stat(store).st_mode & 0o777) == "0o700", "private: 0600 in a 0700 directory")
         check(not [n for n in os.listdir(d) if n.endswith(".kite-recover")], "nothing beside the file (it could be committed)")
         check(open(os.path.join(d, "c.py")).read() == "x = 1\ny = 2\n", "the file itself is untouched")
@@ -168,7 +168,7 @@ def main():
         check(k.wait_frames(1, contains=b"a.txt", timeout=20), "starts on a.txt again")
         os.write(k.fd, b"\x03")
         code = k.wait_exit(10.0)
-        left = [n for n in os.listdir(store) if f"-{k.pid}." in n]
+        left = [n for n in os.listdir(store) if f"\npid={k.pid}\n".encode() in open(os.path.join(store, n), "rb").read()]
         check(code == 0 and not os.path.exists(os.path.join(d, "a.txt.kite-recover")) and not left, f"raw Ctrl-C with nothing unsaved exits 0 and leaves nothing (got {code}, {left})")
         os.close(k.fd)
         # The copy of c.py is offered by the next kite, which loads it.

@@ -356,6 +356,7 @@ type Effect
     | StatFiles (List { docId : Int, path : String, stamp : Stamp })
     | ReloadFile { docId : Int, path : String }
     | HashText { docId : Int, mtime : Int, size : Int, text : String }
+    | LookupInstance
 
 {-| What a write expects to find on disk: anything (`:w!`, another path), the
 file as Kite last read or wrote it, or no file (a new buffer). -}
@@ -401,6 +402,7 @@ type Msg
     | DiskStats (List { docId : Int, path : String, stamp : Maybe Stamp })
     | FileReloaded Int (Result Error Loaded)
     | DiskHashed { docId : Int, mtime : Int, size : Int, digest : String }
+    | InstanceFound { pid : Int, host : String }
 
 type alias Model =
     { docs : List Doc
@@ -449,6 +451,8 @@ type alias Model =
     , recoverDir : String
     , recoverToken : Int
     , instance : Instance
+    , instanceKnown : Bool
+    , instanceAsked : Bool
     , quitAll : Bool
     , bootFiles : List String
     , bootPending : List String
@@ -467,6 +471,36 @@ type alias Boot =
     , recoverDir : String
     , instance : Instance
     }
+
+
+{-| This instance's pid and host, looked up just after start (off the path
+to the first screen): the files of the store are written from then on, with
+the pid in their header. A lookup that failed (no `sh`) gives pid 0, and the
+files are written all the same. -}
+onInstanceFound : { pid : Int, host : String } -> Model -> ( Model, List Effect )
+onInstanceFound found m =
+    let
+        i = m.instance
+        m2 =
+            { m
+                | instance = { i | pid = found.pid, host = found.host }
+                , instanceKnown = True
+            }
+        markers =
+            List.filterMap
+                (\d ->
+                    if d.recoverAt /= "" && not (isDirty d) then
+                        Just
+                            (WriteRecover
+                                { file = d.recoverAt
+                                , text = recoverText m2 d False
+                                })
+
+                    else
+                        Nothing)
+                m2.docs
+    in
+        ( m2, markers )
 
 
 {-| An instance with no known pid (tests, and a host without `sh`). -}
@@ -516,6 +550,8 @@ newDoc id path buffer finalNewline isNew =
 
 init : Boot -> ( Model, List Effect )
 init boot =
+    -- With files to open, the pid lookup starts once the first one is read
+    -- (`onFileLoaded`), so it does not slow the first screen.
     let
         targets = List.map (\f -> (parseTarget f).path) boot.files
         scratch = newDoc 1 "" (Buffer.fromLines [ "" ]) True True
@@ -580,6 +616,8 @@ init boot =
             , recoverDir = boot.recoverDir
             , recoverToken = 0
             , instance = boot.instance
+            , instanceKnown = boot.instance.pid > 0
+            , instanceAsked = boot.instance.pid > 0 || List.isEmpty boot.files
             , quitAll = False
             , bootFiles = targets
             , bootPending = targets
@@ -588,7 +626,14 @@ init boot =
             , diskRefusal = ""
             }
     in
-        ( model, List.map (\f -> openEffect model (parseTarget f)) boot.files )
+        ( model
+        , (if model.instanceKnown || not (List.isEmpty boot.files) then
+              []
+
+          else
+              [ LookupInstance ])
+              ++ List.map (\f -> openEffect model (parseTarget f)) boot.files
+        )
 
 
 -- ── Small helpers ──────────────────────────────────────────────────
@@ -781,11 +826,16 @@ step msg m =
             onFileSaved info result m
 
         RecoverTick token ->
-            if token == m.recoverToken then
+            if token /= m.recoverToken then
+                plain m
+
+            else if m.instanceKnown then
                 writeRecovery m
 
             else
-                plain m
+                -- A copy names its pid, which is not known yet (just after
+                -- start): wait for it.
+                ( m, [ Later { ms = 100, msg = RecoverTick token } ] )
 
         RecoverWritten file result ->
             case result of
@@ -833,6 +883,9 @@ step msg m =
 
         DiskHashed h ->
             plain (onDiskHashed h m)
+
+        InstanceFound found ->
+            onInstanceFound found m
 
         FileReloaded docId result ->
             onReloaded docId result m
@@ -4379,6 +4432,19 @@ mixedNote dec =
 onFileLoaded : { path : String, line : Int, col : Int } -> Result Error Loaded -> Model -> ( Model, List Effect )
 onFileLoaded t result m0 =
     let
+        ( m1, effects ) = onFileLoadedBody t result m0
+    in
+        -- The pid lookup waits for the first read (see `init`).
+        if m1.instanceKnown || m1.instanceAsked then
+            ( m1, effects )
+
+        else
+            ( { m1 | instanceAsked = True }, effects ++ [ LookupInstance ] )
+
+
+onFileLoadedBody : { path : String, line : Int, col : Int } -> Result Error Loaded -> Model -> ( Model, List Effect )
+onFileLoadedBody t result m0 =
+    let
         -- A file of the command line is no longer waited for.
         pending = List.filter (\p -> p /= t.path) m0.bootPending
         m =
@@ -4619,8 +4685,9 @@ fileLoaded t loaded bootFiles m =
             else
                 say note m3
         ( m5, attach ) = lspAttach id m4
+        -- Before the pid is known the marker waits (`onInstanceFound`).
         marker =
-            if own == "" then
+            if own == "" || not m.instanceKnown then
                 []
 
             else
@@ -4882,7 +4949,7 @@ recoverSync old m effects =
                                 False)
                     effects
         in
-            if shell && List.any (needsRecover m1) m1.docs then
+            if shell && m1.instanceKnown && List.any (needsRecover m1) m1.docs then
                 let
                     ( m2, writes ) = writeRecovery m1
                 in
