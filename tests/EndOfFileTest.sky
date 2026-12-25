@@ -36,6 +36,7 @@ startWith path content =
                 , rows = 10
                 , cols = 40
                 , recoverDir = ""
+                , instance = E.noInstance
                 }
         ( m1, _ ) =
             E.update

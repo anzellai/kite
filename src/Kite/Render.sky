@@ -935,13 +935,11 @@ statusLine m =
 
                    else
                        "")
-                ++ (case d.recovery of
+                ++ (if List.isEmpty d.offers then
+                       ""
 
-                       Just _ ->
-                           " [recover?]"
-
-                       Nothing ->
-                           "")
+                   else
+                       " [recover?]")
         ending =
             if d.crlf then
                 "  CRLF"
@@ -951,10 +949,7 @@ statusLine m =
         count = List.length m.docs
         bufInfo =
             if count > 1 then
-                "  "
-                    ++ String.fromInt
-                           (List.length (List.filter (\x -> x.id <= d.id) m.docs))
-                    ++ "/"
+                "  " ++ String.fromInt (bufferNumber d.id m.docs) ++ "/"
                     ++ String.fromInt count
 
             else
@@ -1328,3 +1323,24 @@ ansi theme f =
             ++ "H"
             ++ shape
             ++ "\u{001B}[?25h"
+
+
+{-| The place (from 1) of a buffer in the buffer list, which keeps the
+command-line order. -}
+bufferNumber : Int -> List E.Doc -> Int
+bufferNumber id docs =
+    let
+        go ds i =
+            case ds of
+
+                [] ->
+                    i
+
+                x :: rest ->
+                    if x.id == id then
+                        i
+
+                    else
+                        go rest (i + 1)
+    in
+        go docs 1

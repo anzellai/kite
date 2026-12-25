@@ -8,9 +8,11 @@ import Sky.Core.Error as Error
 import Sky.Core.File as File
 import Sky.Core.List as List
 import Sky.Core.Process as Process
+import Sky.Core.Random as Random
 import Sky.Core.String as String
 import Sky.Core.System as System
 import Sky.Core.Task as Task
+import Sky.Core.Time as Time
 import Sky.Core.Tuple as Tuple
 import Kite.Config as Config
 import Kite.Editor as E
@@ -200,6 +202,56 @@ recoverDir _ =
             ""
 
 
+{-| This process: its pid and host name come from `sh` (`$PPID` of the shell
+is Kite), the start time from the clock. Without `sh` the pid is 0 and a random
+id names the store files, so they never clash with another instance's. -}
+instance : () -> Task Error E.Instance
+instance _ =
+    let
+        started <- Time.now () |> Task.onError (\_ -> Task.succeed 0)
+        out <-
+            Process.command "sh"
+                |> Process.withArgs
+                       [ "-c", "echo $PPID; hostname 2>/dev/null || uname -n" ]
+                |> Process.runCommand
+                |> Task.toResult
+        lines =
+            case out of
+
+                Ok r ->
+                    if r.code == 0 then
+                        String.lines (String.trim r.stdout)
+
+                    else
+                        []
+
+                Err _ ->
+                    []
+        pid =
+            Maybe.withDefault
+                0
+                (Maybe.andThen
+                    (\l -> String.toInt (String.trim l))
+                    (List.head lines))
+        host =
+            String.trim (Maybe.withDefault "" (List.head (List.drop 1 lines)))
+        random <-
+            Random.int 100000000 999999999
+                |> Task.onError (\_ -> Task.succeed started)
+    in
+        Task.succeed
+            { pid = pid
+            , host = host
+            , started = started
+            , id =
+                if pid > 0 then
+                    String.fromInt pid
+
+                else
+                    "r" ++ String.fromInt random
+            }
+
+
 load : Bool -> List String -> Task Error E.Boot
 load askTerminal argv =
     let
@@ -212,6 +264,7 @@ load askTerminal argv =
             else
                 File.readFile path
         cwd <- System.cwd () |> Task.onError (\_ -> Task.succeed ".")
+        self <- instance ()
         size <-
             if askTerminal then
                 termSize ()
@@ -230,4 +283,5 @@ load askTerminal argv =
             , rows = Tuple.first size
             , cols = Tuple.second size
             , recoverDir = recoverDir ()
+            , instance = self
             }

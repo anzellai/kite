@@ -1,4 +1,4 @@
-module Kite.Effects exposing (perform)
+module Kite.Effects exposing (perform, writeRecover)
 
 {-| Perform an editor effect. This is the only module that does IO for the
 core, and both front ends (terminal and MCP) use it. `Quit` is left to the
@@ -25,7 +25,7 @@ perform effect =
 
         ReadFile t ->
             Just
-                (readLoaded t.path t.recoverFile |> Task.toResult
+                (readLoaded t.path t.store |> Task.toResult
                     |> Task.map
                            (FileLoaded
                                { path = t.path, line = t.line, col = t.col }))
@@ -56,7 +56,8 @@ perform effect =
 
         ReloadFile r ->
             Just
-                (readLoaded r.path "" |> Task.toResult
+                (readLoaded r.path { dir = "", key = "", own = "", host = "" }
+                    |> Task.toResult
                     |> Task.map (FileReloaded r.docId))
 
         HashText h ->
@@ -112,29 +113,16 @@ perform effect =
             Nothing
 
 
-{-| A file with its stamp and its recovery file (when `recoverFile` names
-one that exists). A file that does not exist reads as `text = Nothing`. The
-stamp's digest is computed here only when there is a recovery file (the
-editor compares it at once); otherwise it is "" and the editor asks for it
-with `HashText` after the first screen. -}
-readLoaded : String -> String -> Task Error E.Loaded
-readLoaded path recoverFile =
+{-| A file with its stamp and the files other instances keep for it in the
+recovery store (see `storeFiles`). A file that does not exist reads as
+`text = Nothing`. The stamp's digest is computed here only when the store has
+files for it (the editor compares copies with it at once); otherwise it is ""
+and the editor gets it later (see `E.Stamp`). -}
+readLoaded : String -> E.StoreQuery -> Task Error E.Loaded
+readLoaded path store =
     let
         there <- exists path
-        recover <-
-            if recoverFile == "" then
-                Task.succeed Nothing
-
-            else
-                let
-                    has <- exists recoverFile
-                in
-                    if has then
-                        File.readFile recoverFile |> Task.map Just
-                            |> Task.onError (\_ -> Task.succeed Nothing)
-
-                    else
-                        Task.succeed Nothing
+        recover <- storeFiles store
     in
         if there then
             let
@@ -148,7 +136,7 @@ readLoaded path recoverFile =
                             { mtime = info.modified
                             , size = info.size
                             , digest =
-                                if recover == Nothing then
+                                if List.isEmpty recover then
                                     ""
 
                                 else
@@ -165,6 +153,75 @@ readLoaded path recoverFile =
                 , writable = True
                 , recover = recover
                 }
+
+
+{-| The files of other instances for a path: `<key>-<id>.kite-recover` (and
+a version 1 `<key>.kite-recover`), never this instance's own file. Each one
+says whether its instance still runs: same host and `kill -0 <pid>`
+succeeds. A file that cannot be read is skipped. -}
+storeFiles : E.StoreQuery -> Task Error (List E.StoreFile)
+storeFiles store =
+    if store.dir == "" then
+        Task.succeed []
+
+    else
+        let
+            names <-
+                File.readDir store.dir |> Task.onError (\_ -> Task.succeed [])
+            mine =
+                List.filter
+                    (\n ->
+                        (String.startsWith (store.key ++ "-") n
+                            || n == store.key ++ ".kite-recover")
+                            && String.endsWith ".kite-recover" n
+                            && joinPath store.dir n /= store.own)
+                    names
+            found <-
+                Task.sequence
+                    (List.map (\n -> storeFile store (joinPath store.dir n)) mine)
+        in
+            Task.succeed (List.filterMap identity found)
+
+
+storeFile : E.StoreQuery -> String -> Task Error (Maybe E.StoreFile)
+storeFile store file =
+    let
+        raw <- File.readFile file |> Task.toResult
+        info <- File.stat file |> Task.toResult
+    in
+        case ( raw, info ) of
+
+            ( Ok r, Ok i ) ->
+                let
+                    ( pid, host ) = E.storeOwner r
+                    alive <-
+                        if pid > 0 && host == store.host && host /= "" then
+                            pidAlive pid
+
+                        else
+                            Task.succeed False
+                in
+                    Task.succeed
+                        (Just
+                            { file = file
+                            , raw = r
+                            , mtime = i.modified
+                            , alive = alive
+                            })
+
+            _ ->
+                Task.succeed Nothing
+
+
+{-| True when a process with this pid runs (and this user may signal it). -}
+pidAlive : Int -> Task Error Bool
+pidAlive pid =
+    Process.command "sh"
+        |> Process.withArgs
+               [ "-c", "kill -0 " ++ String.fromInt pid ++ " 2>/dev/null" ]
+        |> Process.runCommand
+        |> Task.map (\r -> r.code == 0)
+        |> Task.onError (\_ -> Task.succeed False)
 
 
 {-| The owner write bit (0o200) of a file mode. -}

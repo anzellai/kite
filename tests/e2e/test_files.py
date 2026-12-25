@@ -126,76 +126,193 @@ def crlf_mixed_and_line_ending_command():
 # ── Recovery files ─────────────────────────────────────────────────
 
 
+def rec_header(raw):
+    """The header fields of a recovery file (the lines before `--`)."""
+    head = raw.split(b"\n--\n", 1)[0].decode()
+    lines = head.split("\n")
+    out = {"version": lines[0]}
+    for l in lines[1:]:
+        if "=" in l:
+            key, val = l.split("=", 1)
+            out[key] = val
+    return out
+
+
+def rec_body(raw):
+    return raw.split(b"\n--\n", 1)[1]
+
+
+def rec_all(k):
+    """{name: (header, body)} of every file in the recovery store."""
+    out = {}
+    for n in k.recovery_files():
+        raw = open(os.path.join(k.recover_dir, n), "rb").read()
+        out[n] = (rec_header(raw), rec_body(raw))
+    return out
+
+
+def copies(k):
+    """The recovery files that hold text (not only "this instance has the
+    file open")."""
+    return {n: v for n, v in rec_all(k).items() if v[0].get("state") == "copy"}
+
+
+def kill(k):
+    k.proc.kill()
+    k.proc.wait(timeout=10)
+
+
 @test
-def recovery_file_written_and_offered():
+def recovery_store_is_private_and_one_file_per_instance():
+    import re
     c = Ctx(files=())
     put(c, "r.txt", "one\ntwo\n")
     with c as k:
         k.call("open", path="r.txt")
-        eq(k.recovery_files(), [], "no recovery file for a clean buffer")
-        k.keys("Ahi<esc>")
         files = k.recovery_files()
-        eq(len(files), 1, "an edit writes a recovery file")
-        raw = open(os.path.join(k.recover_dir, files[0]), "rb").read()
-        assert raw.startswith(b"kite-recover 1\npath=" + os.path.realpath(c.path("r.txt")).encode()), raw[:120]
-        assert raw.endswith(b"\n--\nonehi\ntwo\n"), raw
-        eq(oct(os.stat(os.path.join(k.recover_dir, files[0])).st_mode & 0o777), "0o600", "private to the user")
+        eq(len(files), 1, "an open file has this instance's file in the store (as a Vim swap file)")
+        name = files[0]
+        assert re.fullmatch(r"[0-9a-f]{32}-%d\.kite-recover" % k.proc.pid, name), name
+        h, body = rec_all(k)[name]
+        eq((h["version"], h["path"], h["pid"], h["state"]),
+           ("kite-recover 2", os.path.realpath(c.path("r.txt")), str(k.proc.pid), "open"), "the header")
+        assert h["host"] and h["started"].isdigit() and h["ending"] == "lf", h
+        eq(oct(os.stat(os.path.join(k.recover_dir, name)).st_mode & 0o777), "0o600", "private to the user")
         eq(oct(os.stat(k.recover_dir).st_mode & 0o777), "0o700", "in a private directory")
+        k.keys("Ahi<esc>")
+        h, body = rec_all(k)[name]
+        eq((h["state"], body), ("copy", b"onehi\ntwo\n"), "an edit puts the text in the same file")
+        assert re.fullmatch(r"[0-9a-f]{64}", h["digest"]) and h["size"] == "8" and h["mtime"].isdigit(), h
+        eq([n for n in os.listdir(c.dir) if "recover" in n], [], "nothing beside the file")
         s = k.keys("u")
         eq(s["dirty"], False, "undone to the saved text")
-        eq(k.recovery_files(), [], "a buffer clean again loses its recovery file")
+        eq(rec_all(k)[name][0]["state"], "open", "a clean buffer keeps no copy")
         k.keys("Abye<esc>")
-        eq(len(k.recovery_files()), 1, "written again")
-        cache = k.cache
-        # The session ends without a save (a crash, a closed terminal).
-        k.proc.kill()
-        k.proc.wait(timeout=10)
-        k2 = reopen(c, ["r.txt"], {"XDG_CACHE_HOME": cache})
+        eq(list(copies(k)), [name], "written again")
+        k.keys(":w<ret>")
+        eq((list(copies(k)), k.recovery_files()), ([], [name]), "a save drops the copy")
+        k.keys(":bc<ret>")
+        eq(k.recovery_files(), [], "closing the buffer removes the instance's file")
+
+
+@test
+def recovery_after_a_crash_is_offered_and_loaded():
+    c = Ctx(files=())
+    put(c, "r.txt", "one\ntwo\n")
+    with c as k:
+        k.call("open", path="r.txt")
+        k.keys("Abye<esc>")
+        kill(k)
+        k2 = reopen(c, ["r.txt"], {"XDG_CACHE_HOME": k.cache})
         try:
             s = k2.state()
-            eq(s["dirty"], False, "the file opens as it is on disk")
-            eq(k2.text(), "one\ntwo\n", "the disk text")
+            eq((s["dirty"], k2.text()), (False, "one\ntwo\n"), "the file opens as it is on disk")
             assert s["recovery"] is not None, s
-            eq(s["recovery"]["stale"], False, "the file did not change since")
+            eq((s["recovery"]["stale"], s["recovery"]["pid"], len(s["recoveries"])), (False, k.proc.pid, 1), "one offer")
             assert ":recover" in s["message"] and ":recover-discard" in s["message"], s["message"]
             assert "[recover?]" in k2.screen()["text"], "the status line shows it"
             s = k2.keys(":recover<ret>")
             eq((k2.text(), s["dirty"], s["recovery"]), ("onebye\ntwo\n", True, None), ":recover loads it")
+            eq(len(copies(k2)), 2, "the old copy stays until the save, beside this instance's own copy")
             k2.keys(":w<ret>")
             eq(get(c, "r.txt"), b"onebye\ntwo\n", "and :w writes it")
-            eq(k2.recovery_files(), [], "the save deletes the recovery file")
+            eq(copies(k2), {}, "the save deletes the recovered copy and the own copy")
         finally:
             k2.close()
 
 
 @test
-def recovery_discard_and_stale_and_quit():
+def recovery_discard_and_stale():
     c = Ctx(files=())
     put(c, "r.txt", "one\n")
     with c as k:
         k.call("open", path="r.txt")
         k.keys("Ax<esc>")
-        cache = k.cache
-        k.proc.kill()
-        k.proc.wait(timeout=10)
+        kill(k)
         put(c, "r.txt", "changed\n")
-        k2 = reopen(c, ["r.txt"], {"XDG_CACHE_HOME": cache})
+        k2 = reopen(c, ["r.txt"], {"XDG_CACHE_HOME": k.cache})
         try:
             s = k2.state()
-            eq(s["recovery"]["stale"], True, "the file changed after the recovery file")
+            eq(s["recovery"]["stale"], True, "the file changed after the copy")
             assert "changed on disk since" in s["message"], s["message"]
             s = k2.keys(":recover-discard<ret>")
             eq((s["recovery"], s["dirty"]), (None, False), "discard keeps the buffer")
-            eq(k2.recovery_files(), [], "and deletes the file")
+            eq(copies(k2), {}, "and deletes the copy")
             s = k2.keys(":recover<ret>")
-            eq(s["message"], "no recovery file for this buffer", "nothing left")
-            # A recovery file with the same text as the file is removed quietly.
+            eq(s["message"], "no recovery copy for this buffer", "nothing left")
             k2.keys("Ay<esc>")
-            eq(len(k2.recovery_files()), 1, "written")
+            eq(len(copies(k2)), 1, "written")
             k2.keys(":bc!<ret>")
-            eq(k2.recovery_files(), [], ":bc! drops the changes and the recovery file")
+            eq(k2.recovery_files(), [], ":bc! drops the changes and the instance's file")
         finally:
             k2.close()
+
+
+@test
+def two_instances_never_touch_each_other():
+    c = Ctx(files=())
+    put(c, "a.txt", "base\n")
+    with c as a:
+        a.call("open", path="a.txt")
+        b = reopen(c, ["a.txt"], {"XDG_CACHE_HOME": a.cache})
+        try:
+            s = b.state()
+            assert f"also open in Kite pid {a.proc.pid}" in s["message"], s["message"]
+            eq(s["recovery"], None, "a live instance's file is no offer")
+            a.keys("ggiAAA<esc>")
+            b.keys("GoBBB unsaved work<esc>")
+            got = copies(a)
+            eq(len(got), 2, "one copy per instance")
+            eq(sorted(v[1] for v in got.values()), [b"AAAbase\n", b"base\nBBB unsaved work\n"], "each holds its own text")
+            a.keys(":w<ret>")
+            eq([v[1] for v in copies(b).values()], [b"base\nBBB unsaved work\n"], "A's save leaves B's copy alone")
+            s = b.keys(":recover-discard<ret>")
+            eq(s["message"], "no recovery copy for this buffer", "a live instance's copy cannot be discarded")
+            eq(len(copies(b)), 1, "and is still there")
+            kill(b)
+            c2 = reopen(c, ["a.txt"], {"XDG_CACHE_HOME": a.cache})
+            try:
+                s = c2.state()
+                eq(len(s["recoveries"]), 1, "the dead instance's copy is offered")
+                assert f"also open in Kite pid {a.proc.pid}" in s["message"], s["message"]
+                c2.keys(":recover<ret>")
+                eq(c2.text(), "base\nBBB unsaved work\n", "and loads")
+            finally:
+                c2.close()
+        finally:
+            b.close()
+
+
+@test
+def an_ignored_offer_still_protects_new_typing():
+    c = Ctx(files=())
+    put(c, "y.txt", "y1\n")
+    with c as a:
+        a.call("open", path="y.txt")
+        a.keys("GoOLD<esc>")
+        kill(a)
+        b = reopen(c, ["y.txt"], {"XDG_CACHE_HOME": a.cache})
+        b.state()
+        time.sleep(1.1)  # the copies have different times: newest first
+        b.keys("GoNEW IMPORTANT WORK<esc>")
+        eq(len(copies(b)), 2, "the offer is pending and the new typing has its own copy")
+        kill(b)
+        c3 = reopen(c, ["y.txt"], {"XDG_CACHE_HOME": a.cache})
+        try:
+            s = c3.state()
+            eq([r["pid"] for r in s["recoveries"]], [b.proc.pid, a.proc.pid], "every copy is offered, newest first")
+            c3.keys(":recover<ret>")
+            assert "recover" in c3.screen()["text"] and str(b.proc.pid) in c3.screen()["text"], "a picker of the copies"
+            c3.keys("<esc>")
+            c3.keys(":recover 1<ret>")
+            eq(c3.text(), "y1\nNEW IMPORTANT WORK\n", ":recover 1 loads the newest")
+            c3.keys(":w<ret>")
+            s = c3.state()
+            eq([r["pid"] for r in s["recoveries"]], [a.proc.pid], "the older copy is still offered after the save")
+            c3.keys(":recover-discard<ret>")
+            eq(copies(c3), {}, "discarded")
+        finally:
+            c3.close()
 
 
 # ── Changes on disk ────────────────────────────────────────────────
@@ -207,12 +324,13 @@ def write_refuses_a_file_changed_on_disk():
     put(c, "real.txt", "abc\n")
     with c as k:
         k.call("open", path="real.txt")
+        # Unsaved changes: the buffer keeps them (a clean one would reload).
+        k.keys("A?<esc>")
         put(c, "real.txt", "CHANGED ON DISK\n")
         s = k.state()
         eq(s["diskChanged"], True, "a stat on the next call sees the change")
         assert "changed on disk" in s["message"], s["message"]
         assert "[changed on disk]" in k.screen()["text"], "the status line says so"
-        k.keys("A?<esc>")
         msg = tool_error(k, "keys", keys=":w<ret>")
         assert ":w!" in msg and ":reload" in msg, msg
         eq(get(c, "real.txt"), b"CHANGED ON DISK\n", "the change on disk is kept")

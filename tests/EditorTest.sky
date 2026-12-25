@@ -29,6 +29,7 @@ start content =
                 , rows = 10
                 , cols = 40
                 , recoverDir = ""
+                , instance = E.noInstance
                 }
         ( m1, _ ) =
             E.update
@@ -555,6 +556,7 @@ miscTests =
                           , rows = 10
                           , cols = 40
                           , recoverDir = ""
+                          , instance = E.noInstance
                           }
               in
                   Test.equal
@@ -573,6 +575,7 @@ miscTests =
                           , rows = 10
                           , cols = 40
                           , recoverDir = ""
+                          , instance = E.noInstance
                           }
                   m = run ":messages<ret>" m0
               in
@@ -1008,7 +1011,7 @@ loadedNoDigest content =
                         , digest = ""
                         }
                 , writable = True
-                , recover = Nothing
+                , recover = []
                 }))
         (start "")
 
@@ -1083,41 +1086,52 @@ digestTests =
               let
                   ( m, _ ) = loadedNoDigest "a\nb\n"
                   id = (E.currentDoc m).id
-                  same =
-                      Tuple.first
-                          (E.update
-                              (DiskStats
-                                  [ { docId = id
-                                    , path = "d.txt"
-                                    , stamp =
-                                        Just
-                                            { mtime = 200
-                                            , size = 4
-                                            , digest = Crypto.sha256 "a\nb\n"
-                                            }
-                                    }
-                                  ])
-                              m)
-                  other =
-                      Tuple.first
-                          (E.update
-                              (DiskStats
-                                  [ { docId = id
-                                    , path = "d.txt"
-                                    , stamp =
-                                        Just
-                                            { mtime = 200
-                                            , size = 4
-                                            , digest = Crypto.sha256 "a\nc\n"
-                                            }
-                                    }
-                                  ])
-                              m)
+                  ( same, sameEffs ) =
+                      E.update
+                          (DiskStats
+                              [ { docId = id
+                                , path = "d.txt"
+                                , stamp =
+                                    Just
+                                        { mtime = 200
+                                        , size = 4
+                                        , digest = Crypto.sha256 "a\nb\n"
+                                        }
+                                }
+                              ])
+                          m
+                  ( other, otherEffs ) =
+                      E.update
+                          (DiskStats
+                              [ { docId = id
+                                , path = "d.txt"
+                                , stamp =
+                                    Just
+                                        { mtime = 200
+                                        , size = 4
+                                        , digest = Crypto.sha256 "a\nc\n"
+                                        }
+                                }
+                              ])
+                          m
+                  reloads effs =
+                      List.any
+                          (\e ->
+                              case e of
+
+                                  ReloadFile _ ->
+                                      True
+
+                                  _ ->
+                                      False)
+                          effs
               in
+                  -- Same bytes: nothing to do. Other bytes in a clean
+                  -- buffer: it reads the file again by itself.
                   Test.equal
-                      ( False, True )
-                      ( (E.currentDoc same).diskChanged
-                      , (E.currentDoc other).diskChanged
+                      ( ( False, False ), ( False, True ) )
+                      ( ( (E.currentDoc same).diskChanged, reloads sameEffs )
+                      , ( (E.currentDoc other).diskChanged, reloads otherEffs )
                       ))
     , Test.test
           "a read with mixed line endings asks for the hash of the bytes it read"
@@ -1184,7 +1198,7 @@ digestTests =
                                   , stamp =
                                       Just { mtime = 1, size = 8, digest = "d" }
                                   , writable = True
-                                  , recover = Nothing
+                                  , recover = []
                                   }))
                           (start "")
               in

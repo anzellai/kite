@@ -4,6 +4,7 @@ module Kite.Editor exposing
     , Diagnostic
     , Doc
     , Effect(..)
+    , Instance
     , Expect(..)
     , Jump
     , Loaded
@@ -16,7 +17,10 @@ module Kite.Editor exposing
     , PromptKind(..)
     , Replay(..)
     , Purpose(..)
+    , Recovery
     , Stamp
+    , StoreFile
+    , StoreQuery
     , Target
     , WriteResult(..)
     , bodyRows
@@ -32,7 +36,10 @@ module Kite.Editor exposing
     , readOnly
     , recoverFileFor
     , recoverFiles
-    , recoverHeader
+    , recoverText
+    , emergencyText
+    , storeOwner
+    , noInstance
     , diagnosticsFresh
     , relPath
     , treeWidth
@@ -124,13 +131,43 @@ type alias Stamp =
     }
 
 {-| A file as `ReadFile` reads it: the bytes (Nothing for a file that does not
-exist), its stamp, whether its owner may write it, and the text of its
-recovery file when there is one. -}
+exist), its stamp, whether its owner may write it, and the files other Kite
+instances keep for it in the recovery store. -}
 type alias Loaded =
     { text : Maybe String
     , stamp : Maybe Stamp
     , writable : Bool
-    , recover : Maybe String
+    , recover : List StoreFile
+    }
+
+{-| A file of another instance in the recovery store: its path, its raw text,
+its modification time (ms) and whether the instance that wrote it still runs
+(its pid is alive on this host). -}
+type alias StoreFile =
+    { file : String
+    , raw : String
+    , mtime : Int
+    , alive : Bool
+    }
+
+{-| This running Kite: its process id, host name, start time (ms) and the id
+that names its files in the recovery store (the pid, or a random id when the
+pid is not known). -}
+type alias Instance =
+    { pid : Int
+    , host : String
+    , started : Int
+    , id : String
+    }
+
+{-| Where `ReadFile` looks for other instances' files: the store directory
+("" when recovery is off), the key of the path (files `<key>-*.kite-recover`),
+this instance's own file (never read) and its host. -}
+type alias StoreQuery =
+    { dir : String
+    , key : String
+    , own : String
+    , host : String
     }
 
 {-| A write either happened (with the new stamp when the front end could read
@@ -139,13 +176,15 @@ type WriteResult
     = Wrote (Maybe Stamp)
     | DiskChanged
 
-{-| A recovery file found on open: its path, the text it holds (as it would be
-written), and whether the file on disk changed after the recovery file was
-written. -}
+{-| A recovery copy found on open, from an instance that no longer runs: its
+file, the text it holds (as it would be written), whether the file on disk
+changed after the copy was written, the pid that wrote it and when (ms). -}
 type alias Recovery =
     { file : String
     , text : String
     , stale : Bool
+    , pid : Int
+    , mtime : Int
     }
 
 type alias Doc =
@@ -173,7 +212,8 @@ type alias Doc =
     , diskCopy : Maybe DiskCopy
     , diskChanged : Bool
     , writable : Bool
-    , recovery : Maybe Recovery
+    , offers : List Recovery
+    , recovered : List String
     , recoverVersion : Int
     , recoverAt : String
     }
@@ -277,6 +317,7 @@ type alias Target =
     , to : Pos
     , whole : Bool
     , endsWithNewline : Bool
+    , input : String
     }
 
 type Purpose
@@ -288,7 +329,7 @@ type Purpose
     | ClipPaste
 
 type Effect
-    = ReadFile { path : String, line : Int, col : Int, recoverFile : String }
+    = ReadFile { path : String, line : Int, col : Int, store : StoreQuery }
     | WriteFile { docId : Int
 , path : String
 , text : String
@@ -407,6 +448,11 @@ type alias Model =
     , insertStamp : Int
     , recoverDir : String
     , recoverToken : Int
+    , instance : Instance
+    , quitAll : Bool
+    , bootFiles : List String
+    , bootPending : List String
+    , log : List String
     , writeForce : Bool
     , diskRefusal : String
     }
@@ -419,7 +465,14 @@ type alias Boot =
     , rows : Int
     , cols : Int
     , recoverDir : String
+    , instance : Instance
     }
+
+
+{-| An instance with no known pid (tests, and a host without `sh`). -}
+noInstance : Instance
+noInstance =
+    { pid = 0, host = "", started = 0, id = "0" }
 
 
 undoLimit : Int
@@ -454,7 +507,8 @@ newDoc id path buffer finalNewline isNew =
     , diskCopy = Nothing
     , diskChanged = False
     , writable = True
-    , recovery = Nothing
+    , offers = []
+    , recovered = []
     , recoverVersion = -1
     , recoverAt = ""
     }
@@ -463,6 +517,7 @@ newDoc id path buffer finalNewline isNew =
 init : Boot -> ( Model, List Effect )
 init boot =
     let
+        targets = List.map (\f -> (parseTarget f).path) boot.files
         scratch = newDoc 1 "" (Buffer.fromLines [ "" ]) True True
         warn =
             case boot.config.warnings of
@@ -524,6 +579,11 @@ init boot =
             , insertStamp = 0
             , recoverDir = boot.recoverDir
             , recoverToken = 0
+            , instance = boot.instance
+            , quitAll = False
+            , bootFiles = targets
+            , bootPending = targets
+            , log = []
             , writeForce = False
             , diskRefusal = ""
             }
@@ -769,7 +829,7 @@ step msg m =
             )
 
         DiskStats stats ->
-            plain (List.foldl onDiskStat m stats)
+            List.foldl onDiskStat ( m, [] ) stats
 
         DiskHashed h ->
             plain (onDiskHashed h m)
@@ -3556,7 +3616,7 @@ builtinCommand name args restText m =
             reloadCommand True m
 
         "recover" ->
-            recoverCommand m
+            recoverCommand args m
 
         "recover-discard" ->
             recoverDiscard m
@@ -3569,6 +3629,27 @@ builtinCommand name args restText m =
 
         "qa" ->
             quit False m
+
+        "wa" ->
+            writeAll False m
+
+        "wall" ->
+            writeAll False m
+
+        "wqa" ->
+            writeAll True m
+
+        "wqall" ->
+            writeAll True m
+
+        "xa" ->
+            writeAll True m
+
+        "xall" ->
+            writeAll True m
+
+        "ls" ->
+            plain (say (bufferList m) m)
 
         "qall" ->
             quit False m
@@ -3663,6 +3744,77 @@ builtinCommand name args restText m =
 
                 Nothing ->
                     plain (fail ("unknown command: " ++ name) m)
+
+
+{-| `:wa` writes every buffer with unsaved changes (a scratch buffer with no
+name is reported, not written); `:wqa` / `:xa` (`quitAfter`) then quit, once
+the last write is done, or quit at once when nothing is unsaved. -}
+writeAll : Bool -> Model -> ( Model, List Effect )
+writeAll quitAfter m =
+    let
+        dirty = List.filter isDirty m.docs
+        named = List.filter (\d -> d.path /= "") dirty
+        unnamed = List.filter (\d -> d.path == "") dirty
+        step d ( acc, effs ) =
+            let
+                ( next, e ) = save "" quitAfter { acc | current = d.id }
+            in
+                ( next, effs ++ e )
+        ( m2, effects ) =
+            List.foldl step ( { m | quitAll = quitAfter }, [] ) named
+        back = { m2 | current = m.current }
+    in
+        if not (List.isEmpty unnamed) then
+            plain
+                (fail
+                    ("a scratch buffer has no file name: :w <path> in it first"
+                        ++ (if List.isEmpty named then
+                               ""
+
+                           else
+                               " (nothing was written)"))
+                    m)
+
+        else if List.isEmpty named then
+            if quitAfter then
+                quit False m
+
+            else
+                plain (say "no unsaved buffers" m)
+
+        else
+            ( say
+                  ("writing " ++ String.fromInt (List.length named)
+                      ++ (if List.length named == 1 then
+                             " buffer…"
+
+                         else
+                             " buffers…"))
+                  back
+            , effects
+            )
+
+
+{-| `:ls`: the buffers, numbered, `[+]` for unsaved changes, the current one
+marked. -}
+bufferList : Model -> String
+bufferList m =
+    String.join
+        ", "
+        (List.indexedMap
+            (\i d ->
+                String.fromInt (i + 1) ++ " " ++ docName d
+                    ++ (if isDirty d then
+                           " [+]"
+
+                       else
+                           "")
+                    ++ (if d.id == m.current then
+                           " (current)"
+
+                       else
+                           ""))
+            m.docs)
 
 
 goToLine : Int -> Int -> Model -> Model
@@ -3794,12 +3946,26 @@ onFileSaved info result m =
                                         d)
                                 m.docs
                         , diskRefusal = note
+                        , quitAll = False
                     }
             in
                 plain (fail note m2)
 
         Ok (Wrote stamp) ->
             let
+                before = List.filter (\d -> d.id == info.docId) m.docs
+                -- The recovered copies go once their text is saved; a write
+                -- under a new name moves this instance's store file to it.
+                storeEffects =
+                    List.concatMap
+                        (\d ->
+                            List.map RemoveRecover d.recovered
+                                ++ (if d.path /= info.path && d.recoverAt /= "" then
+                                       [ RemoveRecover d.recoverAt ]
+
+                                   else
+                                       []))
+                        before
                 m2 =
                     { m
                         | docs =
@@ -3814,6 +3980,19 @@ onFileSaved info result m =
                                             , diskCopy = Nothing
                                             , diskChanged = False
                                             , writable = True
+                                            , recovered = []
+                                            , recoverAt =
+                                                if d.path /= info.path then
+                                                    recoverFileFor m info.path
+
+                                                else
+                                                    d.recoverAt
+                                            , recoverVersion =
+                                                if d.path /= info.path then
+                                                    0
+
+                                                else
+                                                    d.recoverVersion
                                         }
 
                                     else
@@ -3830,8 +4009,8 @@ onFileSaved info result m =
                             0
                 m3 =
                     say
-                        ("written " ++ info.path ++ " (" ++ String.fromInt lines
-                            ++ " lines)")
+                        ("written " ++ info.path ++ " (" ++ linesText lines
+                            ++ ")")
                         m2
                 -- A buffer saved under a name with a language (a scratch
                 -- buffer written as x.go) gets its server now.
@@ -3846,11 +4025,16 @@ onFileSaved info result m =
                         [] ->
                             ( m3, [] )
                 ( m4, saved0 ) = lspDidSave info.docId m3b
-                saved = attach ++ saved0
+                saved = storeEffects ++ attach ++ saved0
             in
-                if info.quitAfter then
+                if info.quitAfter && m4.quitAll && List.any isDirty m4.docs then
+                    -- `:wqa`: the other writes are still on their way; the
+                    -- last one quits.
+                    ( m4, saved )
+
+                else if info.quitAfter then
                     let
-                        ( m5, qe ) = quit False m4
+                        ( m5, qe ) = quit False { m4 | quitAll = False }
                     in
                         ( m5, saved ++ qe )
 
@@ -3916,27 +4100,49 @@ openEffect m t =
         { path = t.path
         , line = t.line
         , col = t.col
-        , recoverFile = recoverFileFor m t.path
+        , store =
+            { dir =
+                if t.path == "" then
+                    ""
+
+                else
+                    m.recoverDir
+            , key = recoverKey m t.path
+            , own = recoverFileFor m t.path
+            , host = m.instance.host
+            }
         }
 
 
-{-| The recovery file of a path: `<recover dir>/<SHA-256 of the absolute
-path>.kite-recover`, or "" when recovery is off (no recover dir). -}
+{-| This instance's file for a path in the recovery store:
+`<recover dir>/<key>-<instance id>.kite-recover`, or "" when recovery is off
+(no recover dir). Each instance has its own file, so two instances on one
+file never write or delete each other's. -}
 recoverFileFor : Model -> String -> String
 recoverFileFor m path =
     if m.recoverDir == "" || path == "" then
         ""
 
     else
-        m.recoverDir ++ "/" ++ String.left 32 (Crypto.sha256 (absPath m path))
+        m.recoverDir ++ "/" ++ recoverKey m path ++ "-" ++ m.instance.id
             ++ ".kite-recover"
 
 
-{-| The first lines of a recovery file: a version line, the absolute path,
-the stamp of the file on disk when the buffer was read or last written, and the
-line ending, then a line `--`; the text follows as it would be written. -}
-recoverHeader : Model -> Doc -> String
-recoverHeader m d =
+{-| The store key of a path: the first 32 hex digits of the SHA-256 of its
+absolute path. -}
+recoverKey : Model -> String -> String
+recoverKey m path =
+    String.left 32 (Crypto.sha256 (absPath m path))
+
+
+{-| A file of this instance in the recovery store. The header: a version
+line, the absolute path, this instance (pid, host, start time), the stamp of
+the file on disk when the buffer was read or last written, the line ending and
+the state, then a line `--`. State `copy` is followed by the buffer's text as
+it would be written; state `open` (the buffer is clean) holds no text and only
+says that this instance has the file open, as a Vim swap file does. -}
+recoverText : Model -> Doc -> Bool -> String
+recoverText m d withText =
     let
         stampLines =
             case d.disk of
@@ -3949,24 +4155,55 @@ recoverHeader m d =
 
                 Nothing ->
                     []
+        header =
+            String.join
+                "\n"
+                ([ "kite-recover 2"
+                , "path="
+                      ++ (if d.path == "" then
+                             ""
+
+                         else
+                             absPath m d.path)
+                , "pid=" ++ String.fromInt m.instance.pid
+                , "host=" ++ m.instance.host
+                , "started=" ++ String.fromInt m.instance.started
+                ]
+                    ++ stampLines
+                    ++ [ "ending="
+                             ++ (if d.crlf then
+                                    "crlf"
+
+                                else
+                                    "lf")
+                       , "state="
+                             ++ (if withText then
+                                    "copy"
+
+                                else
+                                    "open")
+                       , "--"
+                       , ""
+                       ])
     in
-        String.join
-            "\n"
-            ([ "kite-recover 1", "path=" ++ absPath m d.path ] ++ stampLines
-                ++ [ "ending="
-                         ++ (if d.crlf then
-                                "crlf"
+        if withText then
+            header ++ Buffer.toTextWith d.crlf d.finalNewline d.buffer
 
-                            else
-                                "lf")
-                   , "--"
-                   , ""
-                   ])
+        else
+            header
 
 
-{-| Read a recovery file: its path, its digest line and its text, or Nothing
-when it is not one. -}
-parseRecover : String -> Maybe { path : String, digest : String, text : String }
+{-| The text of a copy for the emergency exit: the digest of the file on disk
+is filled in first. -}
+emergencyText : Model -> Doc -> String
+emergencyText m d =
+    recoverText m (ensureDigest d) True
+
+
+{-| Read a file of the recovery store: its path, digest, pid, state (`copy`
+or `open`) and text, or Nothing when it is not one. A version 1 file (one
+file per path, before instances) reads as a copy of an unknown pid. -}
+parseRecover : String -> Maybe { path : String, digest : String, pid : Int, state : String, text : String }
 parseRecover raw =
     case String.indexes "\n--\n" raw of
 
@@ -3987,11 +4224,23 @@ parseRecover raw =
                                 else
                                     Nothing)
                             head)
+                get key = Maybe.withDefault "" (field key)
             in
-                if List.head head == Just "kite-recover 1" then
+                if List.head head == Just "kite-recover 2" then
                     Just
-                        { path = Maybe.withDefault "" (field "path")
-                        , digest = Maybe.withDefault "" (field "digest")
+                        { path = get "path"
+                        , digest = get "digest"
+                        , pid = Maybe.withDefault 0 (String.toInt (get "pid"))
+                        , state = get "state"
+                        , text = body
+                        }
+
+                else if List.head head == Just "kite-recover 1" then
+                    Just
+                        { path = get "path"
+                        , digest = get "digest"
+                        , pid = 0
+                        , state = "copy"
                         , text = body
                         }
 
@@ -4000,6 +4249,35 @@ parseRecover raw =
 
         [] ->
             Nothing
+
+
+{-| The pid and host in a store file's header (0 and "" when absent): the
+front end checks with them whether the instance still runs. -}
+storeOwner : String -> ( Int, String )
+storeOwner raw =
+    let
+        head =
+            case String.indexes "\n--\n" raw of
+
+                i :: _ ->
+                    String.lines (String.left i raw)
+
+                [] ->
+                    []
+        field key =
+            Maybe.withDefault
+                ""
+                (List.head
+                    (List.filterMap
+                        (\l ->
+                            if String.startsWith (key ++ "=") l then
+                                Just (String.dropLeft (String.length key + 1) l)
+
+                            else
+                                Nothing)
+                        head))
+    in
+        ( Maybe.withDefault 0 (String.toInt (field "pid")), field "host" )
 
 
 openCommand : String -> Model -> ( Model, List Effect )
@@ -4044,11 +4322,7 @@ onFileRead t result m =
         t
         (Result.map
             (\text ->
-                { text = text
-                , stamp = Nothing
-                , writable = True
-                , recover = Nothing
-                })
+                { text = text, stamp = Nothing, writable = True, recover = [] })
             result)
         m
 
@@ -4103,177 +4377,276 @@ mixedNote dec =
 
 
 onFileLoaded : { path : String, line : Int, col : Int } -> Result Error Loaded -> Model -> ( Model, List Effect )
-onFileLoaded t result m =
-    case List.filter (\d -> d.path == t.path) m.docs of
+onFileLoaded t result m0 =
+    let
+        -- A file of the command line is no longer waited for.
+        pending = List.filter (\p -> p /= t.path) m0.bootPending
+        m =
+            { m0
+                | bootPending = pending
+                , bootFiles =
+                    if List.isEmpty pending then
+                        []
 
-        existing :: _ ->
-            plain { m | current = existing.id }
+                    else
+                        m0.bootFiles
+            }
+    in
+        case List.filter (\d -> d.path == t.path) m.docs of
 
-        [] ->
-            case result of
+            existing :: _ ->
+                plain { m | current = existing.id }
 
-                Ok loaded ->
+            [] ->
+                case result of
+
+                    Ok loaded ->
+                        fileLoaded t loaded m0.bootFiles m
+
+                    Err e ->
+                        plain
+                            (fail
+                                ("cannot open " ++ t.path ++ ": "
+                                    ++ Error.toString e)
+                                m)
+
+
+{-| "1 line", "2 lines". -}
+linesText : Int -> String
+linesText n =
+    if n == 1 then
+        "1 line"
+
+    else
+        String.fromInt n ++ " lines"
+
+
+{-| The place of a path among the command-line files (`bootFiles`), or a
+large number for any other path. -}
+bootRank : List String -> String -> Int
+bootRank files path =
+    let
+        go fs i =
+            case fs of
+
+                [] ->
+                    1000000000
+
+                f :: rest ->
+                    if f == path then
+                        i
+
+                    else
+                        go rest (i + 1)
+    in
+        go files 0
+
+
+fileLoaded : { path : String, line : Int, col : Int } -> Loaded -> List String -> Model -> ( Model, List Effect )
+fileLoaded t loaded bootFiles m =
+    let
+        id = m.nextId
+        ( base, mixed ) =
+            case loaded.text of
+
+                Just text ->
+                    docFromText id t.path text m
+
+                Nothing ->
                     let
-                        id = m.nextId
-                        ( base, mixed ) =
-                            case loaded.text of
-
-                                Just text ->
-                                    docFromText id t.path text m
-
-                                Nothing ->
-                                    let
-                                        fresh =
-                                            newDoc
-                                                id
-                                                t.path
-                                                (Buffer.fromLines [ "" ])
-                                                True
-                                                True
-                                    in
-                                        ( { fresh
-                                              | indent =
-                                                  detectIndent
-                                                      t.path
-                                                      m.config.editor.tabWidth
-                                                      fresh.buffer
-                                          }
-                                        , ""
-                                        )
-                        found =
-                            Maybe.andThen parseRecover loaded.recover
-                                |> Maybe.andThen
-                                       (\r ->
-                                           if r.path == absPath m t.path then
-                                               Just r
-
-                                           else
-                                               Nothing)
-                        diskDigest =
-                            Maybe.withDefault
-                                ""
-                                (Maybe.map .digest loaded.stamp)
-                        ( recovery, dropRecover ) =
-                            case found of
-
-                                Just r ->
-                                    -- The buffer's text is built only when
-                                    -- there is a recovery file to compare.
-                                    if (loaded.text /= Nothing
-                                        && r.text
-                                               == Buffer.toTextWith
-                                                      base.crlf
-                                                      base.finalNewline
-                                                      base.buffer)
-                                        || base.binary then
-                                        ( Nothing, True )
-
-                                    else
-                                        ( Just
-                                              { file = recoverFileFor m t.path
-                                              , text = r.text
-                                              , stale = r.digest /= diskDigest
-                                              }
-                                        , False
-                                        )
-
-                                Nothing ->
-                                    ( Nothing, loaded.recover /= Nothing )
-                        ( doc, hashEffects ) =
-                            diskReference
-                                loaded
-                                mixed
-                                { base
-                                    | disk = loaded.stamp
-                                    , writable = loaded.writable
-                                    , recovery = recovery
-                                }
-                        -- A clean, empty scratch buffer gives way to the first file.
-                        keep =
-                            List.filter
-                                (\d ->
-                                    not
-                                        (d.path == "" && not (isDirty d)
-                                            && Buffer.toLines d.buffer == [ "" ]))
-                                m.docs
-                        m2 =
-                            { m
-                                | docs = keep ++ [ doc ]
-                                , current = id
-                                , nextId = id + 1
-                            }
-                        m3 =
-                            if t.line > 0 then
-                                goToLine t.line t.col m2
-
-                            else
-                                m2
-                        lineInfo =
-                            " (" ++ String.fromInt (Buffer.lineCount doc.buffer)
-                                ++ " lines)"
-                        note =
-                            case loaded.text of
-
-                                Just _ ->
-                                    (if doc.binary then
-                                        "binary file, read-only: "
-
-                                    else if not doc.writable then
-                                        "read-only file: "
-
-                                    else
-                                        "")
-                                        ++ t.path
-                                        ++ lineInfo
-                                        ++ (if mixed == "" then
-                                               ""
-
-                                           else
-                                               "; " ++ mixed)
-
-                                Nothing ->
-                                    t.path ++ " [new file]"
-                        m4 =
-                            case recovery of
-
-                                Just r ->
-                                    fail (recoveryNote t.path r) m3
-
-                                Nothing ->
-                                    if doc.binary || mixed /= "" then
-                                        fail note m3
-
-                                    else if m.isError then
-                                        m3
-
-                                    else
-                                        say note m3
-                        ( m5, attach ) = lspAttach id m4
-                        cleanup =
-                            if dropRecover && recoverFileFor m t.path /= "" then
-                                [ RemoveRecover (recoverFileFor m t.path) ]
-
-                            else
-                                []
+                        fresh =
+                            newDoc id t.path (Buffer.fromLines [ "" ]) True True
                     in
-                        ( m5, cleanup ++ attach ++ hashEffects )
+                        ( { fresh
+                              | indent =
+                                  detectIndent
+                                      t.path
+                                      m.config.editor.tabWidth
+                                      fresh.buffer
+                          }
+                        , ""
+                        )
+        own = recoverFileFor m t.path
+        abs = absPath m t.path
+        -- Other instances' files for this path (a key collision is skipped).
+        parsed =
+            List.filterMap
+                (\c ->
+                    Maybe.andThen
+                        (\r ->
+                            if r.path == abs then
+                                Just ( c, r )
 
-                Err e ->
-                    plain
-                        (fail
-                            ("cannot open " ++ t.path ++ ": " ++ Error.toString e)
-                            m)
+                            else
+                                Nothing)
+                        (parseRecover c.raw))
+                loaded.recover
+        livePids =
+            List.map
+                (\( _, r ) -> r.pid)
+                (List.filter (\( c, _ ) -> c.alive) parsed)
+        dead = List.filter (\( c, _ ) -> not c.alive) parsed
+        diskDigest = Maybe.withDefault "" (Maybe.map .digest loaded.stamp)
+        -- The buffer's text is built only when a copy is there to compare.
+        written =
+            if loaded.text /= Nothing
+                && List.any (\( _, r ) -> r.state == "copy") dead then
+                Buffer.toTextWith base.crlf base.finalNewline base.buffer
+
+            else
+                ""
+        isOffer ( _, r ) =
+            r.state == "copy" && not base.binary
+                && (loaded.text == Nothing || r.text /= written)
+        offers =
+            List.map
+                (\( c, r ) ->
+                    { file = c.file
+                    , text = r.text
+                    , stale = r.digest /= diskDigest
+                    , pid = r.pid
+                    , mtime = c.mtime
+                    })
+                (List.sortBy
+                    (\( c, _ ) -> 0 - c.mtime)
+                    (List.filter isOffer dead))
+        -- A dead instance's file that holds nothing the file lacks goes.
+        drops =
+            List.map
+                (\( c, _ ) -> RemoveRecover c.file)
+                (List.filter (\x -> not (isOffer x)) dead)
+        ( doc, hashEffects ) =
+            diskReference
+                loaded
+                mixed
+                { base
+                    | disk = loaded.stamp
+                    , writable = loaded.writable
+                    , offers = offers
+                    , recoverAt = own
+                    , recoverVersion = -1
+                }
+        -- A clean, empty scratch buffer gives way to the first file.
+        keep =
+            List.filter
+                (\d ->
+                    not
+                        (d.path == "" && not (isDirty d)
+                            && Buffer.toLines d.buffer == [ "" ]))
+                m.docs
+        -- The first file of the command line is the current buffer, and
+        -- the buffers keep the command-line order, whatever order the
+        -- reads finish in.
+        rank = bootRank bootFiles t.path
+        before = List.filter (\d -> bootRank bootFiles d.path <= rank) keep
+        after = List.filter (\d -> bootRank bootFiles d.path > rank) keep
+        makeCurrent =
+            rank >= 1000000000
+                || not (List.any (\d -> bootRank bootFiles d.path < rank) keep)
+        m2 =
+            { m
+                | docs = before ++ [ doc ] ++ after
+                , current =
+                    if makeCurrent then
+                        id
+
+                    else
+                        m.current
+                , nextId = id + 1
+            }
+        m3 =
+            if t.line > 0 && makeCurrent then
+                goToLine t.line t.col m2
+
+            else
+                m2
+        lineInfo = " (" ++ linesText (Buffer.lineCount doc.buffer) ++ ")"
+        note =
+            case loaded.text of
+
+                Just _ ->
+                    (if doc.binary then
+                        "binary file, read-only: "
+
+                    else if not doc.writable then
+                        "read-only file: "
+
+                    else
+                        "")
+                        ++ t.path
+                        ++ lineInfo
+                        ++ (if mixed == "" then
+                               ""
+
+                           else
+                               "; " ++ mixed)
+
+                Nothing ->
+                    t.path ++ " [new file]"
+        alsoOpen =
+            case livePids of
+
+                [] ->
+                    ""
+
+                pids ->
+                    t.path ++ " is also open in Kite pid "
+                        ++ String.join ", " (List.map String.fromInt pids)
+                        ++ " (its unsaved changes are its own)"
+        m4 =
+            if not makeCurrent then
+                m3
+
+            else if not (List.isEmpty offers) then
+                fail
+                    (recoveryNote t.path offers
+                        ++ (if alsoOpen == "" then
+                               ""
+
+                           else
+                               "; " ++ alsoOpen))
+                    m3
+
+            else if alsoOpen /= "" then
+                fail alsoOpen m3
+
+            else if doc.binary || mixed /= "" then
+                fail note m3
+
+            else if m.isError then
+                m3
+
+            else
+                say note m3
+        ( m5, attach ) = lspAttach id m4
+        marker =
+            if own == "" then
+                []
+
+            else
+                [ WriteRecover { file = own, text = recoverText m doc False } ]
+    in
+        ( m5, drops ++ marker ++ attach ++ hashEffects )
 
 
-recoveryNote : String -> Recovery -> String
-recoveryNote path r =
-    "unsaved changes of " ++ path ++ " were recovered from a crash"
-        ++ (if r.stale then
-               " (the file changed on disk since)"
+recoveryNote : String -> List Recovery -> String
+recoveryNote path offers =
+    let
+        stale = List.any .stale offers
+        n = List.length offers
+    in
+        "unsaved changes of " ++ path ++ " were recovered from a crash"
+            ++ (if n > 1 then
+                   " (" ++ String.fromInt n ++ " copies, newest first)"
 
-           else
-               "")
-        ++ ": :recover loads them, :recover-discard deletes them"
+               else
+                   "")
+            ++ (if stale then
+                   " (the file changed on disk since)"
+
+               else
+                   "")
+            ++ ": :recover loads them, :recover-discard deletes them"
 
 
 {-| The indent unit of a file: a tab when most indented lines (of the first
@@ -4424,26 +4797,27 @@ closeBuffer force m =
 
 
 -- ── Recovery files and the file on disk ────────────────────────────
-{-| A buffer whose unsaved text should be in its recovery file: it has a
-file name, it is not binary, no recovery decision is pending, and it has
-changes the recovery file does not hold yet. -}
+{-| A buffer whose unsaved text should be in this instance's copy: it has a
+file name, it is not binary, and it has changes the copy does not hold yet.
+A pending offer of another instance's copy does not stop it: typing after a
+crash is protected while the offer waits. -}
 needsRecover : Model -> Doc -> Bool
 needsRecover m d =
-    d.path /= "" && not d.binary && d.recovery == Nothing && isDirty d
-        && d.version /= d.recoverVersion
+    d.path /= "" && not d.binary && isDirty d && d.version /= d.recoverVersion
         && recoverFileFor m d.path /= ""
 
 
-{-| The recovery files this session wrote and still holds. -}
+{-| This instance's files in the recovery store (copies and open markers). -}
 recoverFiles : Model -> List String
 recoverFiles m =
     List.filter (\f -> f /= "") (List.map .recoverAt m.docs)
 
 
 {-| After each update: a buffer that is clean again (saved, or undone to the
-saved text) or closed loses its recovery file; a change starts the 1 s idle
-timer that writes the recovery files (`RecoverTick`); a shell command writes
-them at once, before it runs. -}
+saved text) keeps only its open marker; a closed buffer loses its file; a
+change starts the 1 s idle timer that writes the copies (`RecoverTick`); a
+shell command writes them at once, before it runs. Only this instance's own
+files are ever written or deleted here. -}
 recoverSync : Model -> Model -> List Effect -> ( Model, List Effect )
 recoverSync old m effects =
     if m.recoverDir == "" then
@@ -4457,9 +4831,20 @@ recoverSync old m effects =
                     (\d -> d.recoverAt /= "" && not (List.member d.id ids))
                     old.docs
             cleaned =
-                List.filter (\d -> d.recoverAt /= "" && not (isDirty d)) m.docs
+                List.filter
+                    (\d ->
+                        d.recoverAt /= "" && d.recoverVersion >= 0
+                            && not (isDirty d))
+                    m.docs
             removals =
-                List.map (\d -> RemoveRecover d.recoverAt) (closed ++ cleaned)
+                List.map (\d -> RemoveRecover d.recoverAt) closed
+                    ++ List.map
+                           (\d ->
+                               WriteRecover
+                                   { file = d.recoverAt
+                                   , text = recoverText m d False
+                                   })
+                           cleaned
             m1 =
                 if List.isEmpty cleaned then
                     m
@@ -4469,11 +4854,9 @@ recoverSync old m effects =
                         | docs =
                             List.map
                                 (\d ->
-                                    if d.recoverAt /= "" && not (isDirty d) then
-                                        { d
-                                            | recoverVersion = -1
-                                            , recoverAt = ""
-                                        }
+                                    if d.recoverAt /= "" && d.recoverVersion >= 0
+                                        && not (isDirty d) then
+                                        { d | recoverVersion = -1 }
 
                                     else
                                         d)
@@ -4519,7 +4902,7 @@ recoverSync old m effects =
                 ( m1, removals )
 
 
-{-| Write the recovery file of every buffer that needs one. -}
+{-| Write this instance's copy of every buffer that needs one. -}
 writeRecovery : Model -> ( Model, List Effect )
 writeRecovery m =
     let
@@ -4530,50 +4913,106 @@ writeRecovery m =
                 (\d ->
                     WriteRecover
                         { file = recoverFileFor m d.path
-                        , text =
-                            recoverHeader m d
-                                ++ Buffer.toTextWith
-                                       d.crlf
-                                       d.finalNewline
-                                       d.buffer
+                        , text = recoverText m d True
                         })
                 due
-        dueIds = List.map .id due
     in
         ( { m
               | docs =
                   List.map
                       (\d ->
-                          if List.member d.id dueIds then
-                              { d
-                                  | recoverVersion = d.version
-                                  , recoverAt = recoverFileFor m d.path
-                                  , disk =
-                                      Maybe.andThen
-                                          .disk
-                                          (List.head
-                                              (List.filter
-                                                  (\x -> x.id == d.id)
-                                                  due))
-                                  , diskCopy = Nothing
-                              }
+                          case List.filter (\x -> x.id == d.id) due of
 
-                          else
-                              d)
+                              x :: _ ->
+                                  { d
+                                      | recoverVersion = d.version
+                                      , recoverAt = recoverFileFor m d.path
+                                      , disk = x.disk
+                                      , diskCopy = x.diskCopy
+                                  }
+
+                              [] ->
+                                  d)
                       m.docs
           }
         , writes
         )
 
 
-{-| `:recover`: load the recovery file's text into the buffer (one undo
-step; the buffer is then unsaved). -}
-recoverCommand : Model -> ( Model, List Effect )
-recoverCommand m =
+{-| `:recover [n]`: load a copy from a Kite that no longer runs into the
+buffer (one undo step; the buffer is then unsaved). The copies are newest
+first; with several and no number, a picker lists them. The copy's file stays
+until the buffer is saved, so nothing is lost before then. -}
+recoverCommand : List String -> Model -> ( Model, List Effect )
+recoverCommand args m =
+    let
+        d = currentDoc m
+        n = List.length d.offers
+        label i r =
+            String.fromInt i ++ ": Kite pid " ++ String.fromInt r.pid ++ ", "
+                ++ linesText (Buffer.lineCount (Buffer.decode r.text).buffer)
+                ++ (if i == 1 then
+                       ", newest"
+
+                   else
+                       "")
+                ++ (if r.stale then
+                       ", the file changed since"
+
+                   else
+                       "")
+    in
+        if n == 0 then
+            plain (fail "no recovery copy for this buffer" m)
+
+        else
+            case args of
+
+                [] ->
+                    if n == 1 then
+                        loadOffer 1 m
+
+                    else
+                        plain
+                            (openPicker
+                                ("recovery copies of " ++ docName d
+                                    ++ " (:recover <n>)")
+                                (List.indexedMap
+                                    (\i r ->
+                                        { label = label (i + 1) r
+                                        , action =
+                                            Picker.RunAction
+                                                (":recover "
+                                                    ++ String.fromInt (i + 1))
+                                        })
+                                    d.offers)
+                                m)
+
+                a :: _ ->
+                    case String.toInt a of
+
+                        Just i ->
+                            if i >= 1 && i <= n then
+                                loadOffer i m
+
+                            else
+                                plain
+                                    (fail
+                                        ("no recovery copy " ++ a ++ " (1 to "
+                                            ++ String.fromInt n
+                                            ++ ")")
+                                        m)
+
+                        Nothing ->
+                            plain (fail ":recover [n]" m)
+
+
+loadOffer : Int -> Model -> ( Model, List Effect )
+loadOffer i m =
     let
         d = currentDoc m
     in
-        case d.recovery of
+        case List.head (List.drop (i - 1) d.offers) of
 
             Just r ->
                 let
@@ -4586,37 +5025,48 @@ recoverCommand m =
                             { d1
                                 | crlf = dec.crlf
                                 , finalNewline = dec.finalNewline
-                                , recovery = Nothing
-                                , recoverAt = r.file
+                                , offers =
+                                    List.filter
+                                        (\o -> o.file /= r.file)
+                                        d.offers
+                                , recovered = d.recovered ++ [ r.file ]
                             }
                 in
                     plain
                         (say
-                            ("recovered " ++ docName d
+                            ("recovered " ++ docName d ++ " from Kite pid "
+                                ++ String.fromInt r.pid
                                 ++ ": :w writes it, u undoes it")
                             (setDoc d2 m))
 
             Nothing ->
-                plain (fail "no recovery file for this buffer" m)
+                plain (fail "no recovery copy for this buffer" m)
 
 
-{-| `:recover-discard`: delete the recovery file and keep the buffer. -}
+{-| `:recover-discard`: delete the offered copies (all from instances that no
+longer run) and keep the buffer. -}
 recoverDiscard : Model -> ( Model, List Effect )
 recoverDiscard m =
     let
         d = currentDoc m
     in
-        case d.recovery of
+        case d.offers of
 
-            Just r ->
+            [] ->
+                plain (fail "no recovery copy for this buffer" m)
+
+            offers ->
                 ( say
-                      ("deleted the recovery file of " ++ docName d)
-                      (setDoc { d | recovery = Nothing } m)
-                , [ RemoveRecover r.file ]
-                )
+                      ("deleted " ++ String.fromInt (List.length offers)
+                          ++ (if List.length offers == 1 then
+                                 " recovery copy of "
 
-            Nothing ->
-                plain (fail "no recovery file for this buffer" m)
+                             else
+                                 " recovery copies of ")
+                          ++ docName d)
+                      (setDoc { d | offers = [] } m)
+                , List.map (\r -> RemoveRecover r.file) offers
+                )
 
 
 {-| `:reload` reads the file from disk again (refused with unsaved changes);
@@ -4796,8 +5246,19 @@ onDiskHashed h m =
 
 {-| A file's stamp, read on idle: a change of its bytes marks the buffer and
 says so once; the same bytes with a new time only update the stamp. -}
-onDiskStat : { docId : Int, path : String, stamp : Maybe Stamp } -> Model -> Model
-onDiskStat st m =
+onDiskStat : { docId : Int, path : String, stamp : Maybe Stamp } -> ( Model, List Effect ) -> ( Model, List Effect )
+onDiskStat st ( m0, effs ) =
+    let
+        ( m, more ) = diskStat st m0
+    in
+        ( m, effs ++ more )
+
+
+{-| One file's stamp: a clean buffer whose file changed reads it again by
+itself (one undo step); a buffer with unsaved changes keeps them and shows the
+warning. -}
+diskStat : { docId : Int, path : String, stamp : Maybe Stamp } -> Model -> ( Model, List Effect )
+diskStat st m =
     case List.filter (\d -> d.id == st.docId && d.path == st.path) m.docs of
 
         d0 :: _ ->
@@ -4821,33 +5282,43 @@ onDiskStat st m =
                     ( Just now, Just was ) ->
                         if now.digest == was.digest then
                             if now == was then
-                                m
+                                plain m
 
                             else
-                                setDoc { d | disk = Just now } m
+                                plain (setDoc { d | disk = Just now } m)
+
+                        else if not (isDirty d) && not d.binary then
+                            ( say
+                                  (d.path ++ " changed on disk: reloading…")
+                                  (setDoc d m)
+                            , [ ReloadFile { docId = d.id, path = d.path } ]
+                            )
 
                         else
-                            fail
-                                (d.path
-                                    ++ " changed on disk: :reload reads it, :w! overwrites it")
-                                (setDoc { d | diskChanged = True } m)
+                            plain
+                                (fail
+                                    (d.path
+                                        ++ " changed on disk: :reload reads it, :w! overwrites it")
+                                    (setDoc { d | diskChanged = True } m))
 
                     ( Nothing, Just _ ) ->
-                        fail
-                            (d.path ++ " was deleted on disk: :w writes it again")
-                            (setDoc
-                                { d
-                                    | diskChanged = True
-                                    , disk = Nothing
-                                    , isNew = True
-                                }
-                                m)
+                        plain
+                            (fail
+                                (d.path
+                                    ++ " was deleted on disk: :w writes it again")
+                                (setDoc
+                                    { d
+                                        | diskChanged = True
+                                        , disk = Nothing
+                                        , isNew = True
+                                    }
+                                    m))
 
                     _ ->
-                        m
+                        plain m
 
         [] ->
-            m
+            plain m
 
 
 {-| `:line-ending lf|crlf` sets the line ending the next write uses (one undo
@@ -4947,19 +5418,24 @@ when the selection is only the cursor. -}
 commandTarget : Doc -> ( Target, String )
 commandTarget d =
     if S.isCollapsed d.sel then
-        ( { docId = d.id
-          , version = d.version
-          , from = pos 0 0
-          , to = Motion.lastPos d.buffer
-          , whole = True
-          , endsWithNewline = d.finalNewline
-          }
-        , Buffer.toTextWith d.crlf d.finalNewline d.buffer
-        )
+        let
+            input = Buffer.toTextWith d.crlf d.finalNewline d.buffer
+        in
+            ( { docId = d.id
+              , version = d.version
+              , from = pos 0 0
+              , to = Motion.lastPos d.buffer
+              , whole = True
+              , endsWithNewline = d.finalNewline
+              , input = input
+              }
+            , input
+            )
 
     else
         let
             text = selectedText d
+            input = withEnding d text
         in
             ( { docId = d.id
               , version = d.version
@@ -4967,8 +5443,9 @@ commandTarget d =
               , to = S.selTo d.sel
               , whole = False
               , endsWithNewline = String.endsWith "\n" text
+              , input = input
               }
-            , withEnding d text
+            , input
             )
 
 
@@ -5194,6 +5671,18 @@ replaceTarget name target text m =
                     (name ++ ": the buffer changed while it ran; result dropped")
                     m
 
+            else if text == target.input then
+                -- The output is the input: no change, no undo step, the
+                -- buffer stays clean.
+                say
+                    (name
+                        ++ (if name == "sd" then
+                               ": no match"
+
+                           else
+                               ": no change"))
+                    m
+
             else
                 let
                     -- The output ends in a line break when the input did, and
@@ -5402,16 +5891,48 @@ helpPicker m =
 {-| Every kite.toml warning (start-up shows only the first). -}
 messagesPicker : Model -> Model
 messagesPicker m =
-    case m.config.warnings of
+    let
+        items =
+            List.map (\w -> "kite.toml: " ++ w) m.config.warnings ++ m.log
+    in
+        case items of
 
-        [] ->
-            say "no kite.toml warnings" m
+            [] ->
+                say "no messages and no kite.toml warnings" m
 
-        ws ->
-            openPicker
-                ("kite.toml warnings (" ++ String.fromInt (List.length ws) ++ ")")
-                (List.map (\w -> { label = w, action = Picker.NoAction }) ws)
-                m
+            _ ->
+                openPicker
+                    ("messages (" ++ String.fromInt (List.length items) ++ ")")
+                    (List.map
+                        (\w -> { label = w, action = Picker.NoAction })
+                        items)
+                    m
+
+
+{-| A short error in the status line; the full text (a server's own error,
+which can be a long internal trace) goes to `:messages`, newest first. -}
+failLogged : String -> String -> Model -> Model
+failLogged short detail m =
+    fail
+        (short ++ " (details: :messages)")
+        { m
+            | log =
+                List.take
+                    100
+                    ((short ++ ": " ++ String.replace "\n" " " detail) :: m.log)
+        }
+
+
+{-| The name of a server for messages ("gopls"), from its key. -}
+serverLabel : String -> Model -> String
+serverLabel key m =
+    case Dict.get key m.lsp of
+
+        Just s ->
+            languageLabel s
+
+        Nothing ->
+            "language server"
 
 
 pickerKey : String -> Model -> ( Model, List Effect )
@@ -6509,9 +7030,10 @@ onResponse key req result m =
 
                         Err e ->
                             plain
-                                (fail
-                                    (languageLabel s ++ ": initialize failed: "
-                                        ++ e)
+                                (failLogged
+                                    (languageLabel s
+                                        ++ ": the server did not start")
+                                    e
                                     (updateServer
                                         { s | status = LspFailed e, queue = [] }
                                         m))
@@ -6533,7 +7055,12 @@ onResponse key req result m =
                                     writeFormatted f.docId quitAfter m
 
                                 Nothing ->
-                                    plain (fail ("format: " ++ firstLine e) m)
+                                    plain
+                                        (failLogged
+                                            (serverLabel key m
+                                                ++ ": could not format")
+                                            e
+                                            m)
 
                         ReqCompletion _ ->
                             plain m
@@ -6545,7 +7072,11 @@ onResponse key req result m =
                             plain m
 
                         _ ->
-                            plain (fail ("lsp: " ++ firstLine e) m)
+                            plain
+                                (failLogged
+                                    (serverLabel key m ++ ": the request failed")
+                                    e
+                                    m)
 
                 Ok v ->
                     onResult key req v (clearProgress m)

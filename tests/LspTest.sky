@@ -64,6 +64,7 @@ openGo =
                 , rows = 10
                 , cols = 60
                 , recoverDir = ""
+                , instance = E.noInstance
                 }
         ( m1, _ ) =
             E.update
@@ -317,6 +318,7 @@ coreTests =
                           , rows = 10
                           , cols = 60
                           , recoverDir = ""
+                          , instance = E.noInstance
                           }
                   d = E.currentDoc m0
                   ( _, effs ) =
@@ -463,6 +465,7 @@ coreTests =
 tests : List Test
 tests =
     [ Test.suite "core" coreTests
+    , Test.suite "server errors" errorTests
     , Test.suite
           "framing"
           [ Test.test
@@ -854,4 +857,75 @@ tests =
                                 P.completionDecoder
                                 "{\"isIncomplete\":false,\"items\":[{\"label\":\"X\",\"kind\":5,\"textEdit\":{\"range\":{\"start\":{\"line\":0,\"character\":2},\"end\":{\"line\":0,\"character\":2}},\"newText\":\"X\"}},{\"label\":\"Y\",\"insertText\":\"Yy\"}]}")))
           ]
+    ]
+
+
+{-| The id of the first request with this method among the effects. -}
+idOf : String -> List Effect -> Int
+idOf method effs =
+    Maybe.withDefault
+        0
+        (List.head
+            (List.filterMap
+                (\b ->
+                    case Decode.decodeString
+                             (Decode.field "method" Decode.string)
+                             b of
+
+                        Ok mth ->
+                            if mth == method then
+                                Result.toMaybe
+                                    (Decode.decodeString
+                                        (Decode.field "id" Decode.int)
+                                        b)
+
+                            else
+                                Nothing
+
+                        Err _ ->
+                            Nothing)
+                (sent effs)))
+
+
+internalError : String
+internalError =
+    "internal error: panic: runtime error: index out of range [3] with length 2 goroutine 17 [running]: golang.org/x/tools/gopls/internal/cache.(*Snapshot).Format"
+
+
+errorTests : List Test
+errorTests =
+    [ Test.test
+          "a server's internal error text stays out of the status line, and :messages has it"
+          (\_ ->
+              let
+                  ( m1, _ ) = readyGo
+                  ( m2, effs ) = keys "gd" m1
+                  id = idOf "textDocument/definition" effs
+                  reply =
+                      "{\"jsonrpc\":\"2.0\",\"id\":" ++ String.fromInt id
+                          ++ ",\"error\":{\"code\":-32603,\"message\":\""
+                          ++ internalError
+                          ++ "\"}}"
+                  ( m3, _ ) = feed [ LspIncoming key reply ] m2
+                  ( m4, _ ) = keys ":messages<ret>" m3
+                  logged =
+                      case m4.picker of
+
+                          Just p ->
+                              List.any
+                                  (\i ->
+                                      String.contains
+                                          "index out of range"
+                                          i.label)
+                                  p.items
+
+                          Nothing ->
+                              False
+              in
+                  Test.equal
+                      ( False, True, True )
+                      ( String.contains "panic" m3.message
+                      , String.contains ":messages" m3.message
+                      , logged
+                      ))
     ]

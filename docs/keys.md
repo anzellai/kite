@@ -193,12 +193,15 @@ Tab gives the focus back to the editor, `q` or Esc closes the tree. `SPC` and
 | `:w! [path]`, `:wq! [path]` | write even when the file changed on disk |
 | `:wq [path]`, `:x` | write and quit |
 | `:reload`, `:reload!` | read the file from disk again (`!` drops unsaved changes); `u` undoes it |
-| `:recover`, `:recover-discard` | load the text of the buffer's recovery file, or delete that file |
+| `:recover [n]`, `:recover-discard` | load a recovery copy of a Kite that no longer runs (a picker when there are several; `n` picks one, newest is 1), or delete the offered copies |
 | `:line-ending [lf\|crlf]` | the line ending the next write uses (`:set-line-ending` too) |
 | `:q`, `:qa` | quit Kite; refuses while any buffer has unsaved changes |
+| `:wa` | write every buffer with unsaved changes |
+| `:wqa`, `:xa` | write every buffer with unsaved changes, then quit |
+| `:ls` | the buffers, numbered, `[+]` for unsaved changes |
 | `:q!`, `:qa!` | quit, dropping changes |
 | `:e path[:line[:col]]`, `:o path` | open a file (a missing file opens as a new buffer) |
-| `:messages` | every kite.toml warning in a picker (`:config-warnings` too) |
+| `:messages` | every kite.toml warning, and the full text of errors the status line only names, in a picker (`:config-warnings` too) |
 | `:bn` / `:bp` | next / previous buffer |
 | `:bc` / `:bc!` | close the buffer (`:bd` works too) |
 | `:buffers`, `:help` | the buffer picker, the key list |
@@ -235,8 +238,8 @@ message points at the `close` tool). Kite asks the terminal for the kitty keyboa
 so Ctrl-C is a key in terminals that have it (kitty, Ghostty, WezTerm, foot,
 iTerm2, recent Alacritty). In a terminal without it the Sky runtime ends the
 program on the Ctrl-C byte before Kite sees the key; Kite then saves every
-unsaved buffer to `<file>.kite-recover` (or `~/.cache/kite/recover/`), prints
-the paths and exits with status 1.
+unsaved buffer to its copy in the recovery store (`~/.cache/kite/recover/`),
+prints the paths and exits with status 1.
 
 Kite also keeps a recovery file of every unsaved buffer while you edit (1
 second after the last change), so closing the terminal tab (SIGHUP) or a

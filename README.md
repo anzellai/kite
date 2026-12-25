@@ -58,16 +58,18 @@ Without a terminal (stdin a pipe or a file) `kite FILE` says to use
 Ctrl-C never quits and never drops changes. In Insert mode it leaves Insert,
 like Esc (the Vim habit). In Normal mode it toggles the line comment of the
 selected lines (the Helix habit; `gcc` and `gc` do the same, Vim style).
-Quitting is `:q`, `:q!`, `:qa`, `:qa!`, `:wq` or `:x`.
+Quitting is `:q`, `:q!`, `:qa`, `:qa!`, `:wq`, `:x`, or `:wqa` / `:xa`
+(write every buffer, then quit). `:wa` writes every buffer and `:ls` lists
+them.
 
 Kite asks the terminal for the kitty keyboard protocol, so in kitty, Ghostty,
 WezTerm, foot, iTerm2 and other terminals that have it, Ctrl-C reaches Kite
 as a key. In a terminal without the protocol the Sky runtime takes the Ctrl-C
 byte itself and ends the program before Kite sees it. Kite then writes every
-buffer with unsaved changes to `<file>.kite-recover` beside the file (a
-scratch buffer, or a file in a directory it cannot write, goes to
-`~/.cache/kite/recover/`), prints where, and exits with status 1. Nothing is
-lost.
+buffer with unsaved changes to its copy in the recovery store
+(`~/.cache/kite/recover/`, private to you, never beside the file), prints
+where, and exits with status 1. The next `kite` on the file offers it.
+Nothing is lost.
 
 The Sky runtime also ends the program at once on SIGHUP (the terminal tab
 closes) and SIGTERM, with no chance to run code. For those, Kite keeps a
@@ -110,7 +112,8 @@ comment = ";"
 ```
 
 A bad value shows a warning at start-up and keeps the default. Start-up
-shows the first warning; `:messages` lists every one.
+shows the first warning; `:messages` lists every one, and the full text of
+errors that the status line only names (a language server's own error).
 
 A file with a NUL byte in its first 8 KB opens as binary: read-only, with a
 warning. `:w` still writes it, byte for byte.
@@ -118,9 +121,12 @@ warning. `:w` still writes it, byte for byte.
 Files: CRLF files keep their line ending (the status line shows `CRLF`), the
 indent style comes from the file (tabs in Go and Makefiles), writes are atomic
 (temporary file and rename, keeping the mode, symlinks and hard links), `:w`
-refuses a file another program changed (`:w!`, `:reload`), and every unsaved
-buffer has a recovery file, so a closed terminal loses at most a second of
-typing (`:recover`). Details: [docs/files.md](docs/files.md).
+refuses a file another program changed (`:w!`, `:reload`; a buffer with no
+unsaved changes reloads by itself), and every unsaved buffer has a copy in a
+private recovery store, one per Kite instance, so a closed terminal loses at
+most a second of typing, also while an older copy is still on offer
+(`:recover`). A second Kite on the same file says so and never touches the
+first one's copy. Details: [docs/files.md](docs/files.md).
 
 ## Shell command protocol
 
@@ -156,7 +162,7 @@ names `:w!` and `:reload`); every call first checks the open files on disk.
 
 The state also has `lineEnding` (`lf` or `crlf`), `indent` (`tab` or
 `N spaces`), `readOnly` (binary), `writable` (the file's permission),
-`diskChanged`, `recovery` (a recovery file waiting for `:recover`), `language`,
+`diskChanged`, `recovery` and `recoveries` (copies waiting for `:recover`), `language`,
 `lsp` (status, requests in flight, servers),
 the current file's `diagnostics`, `popup` (hover or signature help) and
 `completion`. Every call waits until no request to a language server is in
@@ -165,8 +171,10 @@ completion show their result in the same answer.
 
 Key notation for `keys`: each character is a key; `<esc> <ret> <tab> <bs>
 <del> <space> <left> <right> <up> <down> <home> <end> <pageup> <pagedown>`,
-`<C-x>` for Ctrl, `<A-x>` for Alt, `<lt>` for `<`. Lines and columns in
-answers count from 1. Each call performs every effect it starts (file IO,
+`<C-x>` for Ctrl, `<A-x>` for Alt, `<S-tab>`, `<C-[>` (Esc), `<lt>` for `<`.
+An unknown `<name>` is an error and no key of the call runs (type text with
+the `type` tool). `screen` takes at most 1000 rows and 1000 columns. Lines and
+columns in answers count from 1. Each call performs every effect it starts (file IO,
 shell commands) before it answers.
 
 `:q`, `:q!`, `:qa`, `:wq` and `:x` do not end `kite mcp` (`:wq` and `:x`
@@ -242,7 +250,8 @@ That deletes the first line of `notes.txt` and writes the file.
   Unicode table.
 - No fsync: the Sky runtime has none, so a write is atomic (rename) but not
   forced to disk ([docs/files.md](docs/files.md#writes)).
-- A scratch buffer (no file name) has no recovery file.
+- A scratch buffer (no file name) has no recovery file while you edit (a
+  raw Ctrl-C still saves it to the store).
 - The terminal loop waits 50 ms after Esc before it acts on it (the Sky
   runtime tells Esc from Alt sequences that way).
 - The size is read with `stty size` once a second, so a resize can take up to

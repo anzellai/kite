@@ -18,7 +18,7 @@ import Sky.Core.Time as Time
 import Std.App as App
 import Std.Cmd as Cmd
 import Std.Sub as Sub
-import Std.Sync as Sync exposing (Ref)
+import Std.Sync as Sync exposing (Mutex, Ref)
 import Kite.Buffer as Buffer
 import Kite.Boot as Boot
 import Kite.Editor as E
@@ -57,6 +57,7 @@ type alias Model =
     { editor : Maybe E.Model
     , screen : String
     , stash : Ref (Maybe E.Model)
+    , guard : Guard
     , stamp : List ( Int, Int, Int )
     , bootError : String
     , watchSize : Bool
@@ -66,12 +67,22 @@ type alias Model =
     , writing : Set String
     }
 
+{-| The recovery store's lock. Every write and delete of this instance's
+store files holds it, and the exit sets `closing` under it before it deletes
+them, so a write still on its way can never put a file back after the exit
+removed it. -}
+type alias Guard =
+    { lock : Mutex
+    , closing : Ref Bool
+    }
 
-init : Ref (Maybe E.Model) -> () -> ( Model, Cmd Msg )
-init stash _ =
+
+init : Ref (Maybe E.Model) -> Guard -> () -> ( Model, Cmd Msg )
+init stash guard _ =
     ( { editor = Nothing
       , screen = "kite: loading…"
       , stash = stash
+      , guard = guard
       , stamp = []
       , bootError = ""
       , watchSize = System.getenvOr "KITE_SIZE" "" == ""
@@ -145,11 +156,15 @@ perform effects model =
                         ( m
                         , cmds
                               ++ [ Cmd.perform
-                                       (Task.sequence
-                                           (List.map
+                                       (closeStore
+                                           m.guard
+                                           (List.concatMap
                                                (\f ->
-                                                   File.remove f
-                                                       |> Task.toResult)
+                                                   [ File.remove f
+                                                         |> Task.toResult
+                                                   , File.remove (f ++ ".tmp")
+                                                         |> Task.toResult
+                                                   ])
                                                dropOnQuit)
                                            |> Task.andThen
                                                   (\_ ->
@@ -159,6 +174,32 @@ perform effects model =
                                            |> Task.andThen
                                                   (\_ -> System.exit code))
                                        (\_ -> Ignore)
+                                 ]
+                        )
+
+                    E.WriteRecover r ->
+                        ( m
+                        , cmds
+                              ++ [ Cmd.perform
+                                       (guarded
+                                           m.guard
+                                           (Effects.writeRecover r.file r.text)
+                                           |> Task.toResult
+                                           |> Task.map (E.RecoverWritten r.file))
+                                       coreResult
+                                 ]
+                        )
+
+                    E.RemoveRecover f ->
+                        ( m
+                        , cmds
+                              ++ [ Cmd.perform
+                                       (guarded m.guard (File.remove f)
+                                           |> Task.toResult
+                                           |> Task.map
+                                                  (\_ ->
+                                                      E.RecoverWritten f (Ok ())))
+                                       coreResult
                                  ]
                         )
 
@@ -224,6 +265,33 @@ perform effects model =
                                 ( m, cmds ))
             ( model, [] )
             effects
+
+
+{-| A store write or delete: under the lock, and not once the exit has begun
+(it then removes or writes the files itself). -}
+guarded : Guard -> Task Error () -> Task Error ()
+guarded guard task =
+    Sync.withLock
+        guard.lock
+        (Sync.get guard.closing
+            |> Task.andThen
+                   (\closing ->
+                       if closing then
+                           Task.succeed ()
+
+                       else
+                           task))
+
+
+{-| The quit's removals: under the lock, after `closing` is set, so no write
+still on its way puts a file back. -}
+closeStore : Guard -> List (Task Error (Result Error ())) -> Task Error ()
+closeStore guard removals =
+    Sync.withLock
+        guard.lock
+        (Sync.set True guard.closing
+            |> Task.andThen (\_ -> Task.sequence removals)
+            |> Task.map (\_ -> ()))
 
 
 {-| Start writing a server's queue unless a write is in flight. -}
@@ -492,9 +560,9 @@ subscriptions model =
             Sub.batch (disk :: servers)
 
 
-app stash =
+app stash guard =
     App.tui
-        { init = init stash
+        { init = init stash guard
         , update = update
         , view = view
         , subscriptions = subscriptions
@@ -566,14 +634,20 @@ runTerminal : () -> Task Error ()
 runTerminal _ =
     let
         stash <- Sync.newRef Nothing
-        _ <- App.run (app stash) |> Task.toResult
+        lock <- Sync.newMutex ()
+        closing <- Sync.newRef False
+        guard = { lock = lock, closing = closing }
+        _ <- App.run (app stash guard) |> Task.toResult
         last <- Sync.get stash
         _ <- Io.writeStdout ("\u{001B}[0 q" ++ kittyPop) |> Task.toResult
     in
         case last of
 
             Just ed ->
-                recoverAll ed
+                Sync.withLock
+                    guard.lock
+                    (Sync.set True guard.closing
+                        |> Task.andThen (\_ -> recoverAll ed))
 
             Nothing ->
                 Task.succeed ()
@@ -583,7 +657,18 @@ recoverAll : E.Model -> Task Error ()
 recoverAll ed =
     let
         dirty = List.filter E.isDirty ed.docs
-        written <- Task.sequence (List.map recoverDoc dirty)
+        written <- Task.sequence (List.map (recoverDoc ed) dirty)
+        -- A clean buffer's open marker goes: this instance is ending.
+        clean =
+            List.filter (\d -> not (E.isDirty d) && d.recoverAt /= "") ed.docs
+        _ <-
+            Task.sequence
+                (List.concatMap
+                    (\d ->
+                        [ File.remove d.recoverAt |> Task.toResult
+                        , File.remove (d.recoverAt ++ ".tmp") |> Task.toResult
+                        ])
+                    clean)
     in
         if List.isEmpty dirty then
             Task.succeed ()
@@ -599,32 +684,37 @@ recoverAll ed =
                 System.exit 1
 
 
-{-| `<file>.kite-recover` beside the file; a scratch buffer, or a file whose
-directory cannot be written, goes to `~/.cache/kite/recover/`. -}
-recoverDoc : E.Doc -> Task Error String
-recoverDoc d =
+{-| A buffer's unsaved text, written to this instance's file in the recovery
+store (mode 0600 in a 0700 directory, never beside the file, where it could be
+committed). The next Kite on the file offers it. A scratch buffer gets a file
+of its own in the store. Without a store (no HOME and no XDG_CACHE_HOME) the
+copy goes to a private directory under TMPDIR. -}
+recoverDoc : E.Model -> E.Doc -> Task Error String
+recoverDoc ed d =
     let
-        text = Buffer.toTextWith d.crlf d.finalNewline d.buffer
-        home = System.getenvOr "HOME" "."
-        cacheBase = System.getenvOr "XDG_CACHE_HOME" (home ++ "/.cache")
-        dir = cacheBase ++ "/kite/recover"
-        flat =
-            if d.path == "" then
-                "scratch-" ++ String.fromInt d.id ++ ".txt"
+        base =
+            if ed.recoverDir == "" then
+                System.getenvOr "TMPDIR" "/tmp" ++ "/kite-recover-"
+                    ++ ed.instance.id
 
             else
-                String.replace "/" "%" d.path ++ ".kite-recover"
-        beside = d.path ++ ".kite-recover"
-        inCache =
-            let
-                _ <- File.mkdirAll dir
-                _ <- File.writeFile (dir ++ "/" ++ flat) text
-            in
-                Task.succeed (dir ++ "/" ++ flat)
-    in
-        if d.path == "" then
-            inCache
+                ed.recoverDir
+        file =
+            if d.path == "" || ed.recoverDir == "" then
+                base ++ "/"
+                    ++ (if d.path == "" then
+                           "scratch"
 
-        else
-            File.writeFile beside text |> Task.map (\_ -> beside)
-                |> Task.onError (\_ -> inCache)
+                       else
+                           "buffer")
+                    ++ "-"
+                    ++ ed.instance.id
+                    ++ "-"
+                    ++ String.fromInt d.id
+                    ++ ".kite-recover"
+
+            else
+                E.recoverFileFor ed d.path
+        _ <- Effects.writeRecover file (E.emergencyText ed d)
+    in
+        Task.succeed file

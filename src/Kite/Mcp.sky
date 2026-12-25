@@ -705,7 +705,7 @@ tools =
               [ "path" ])
     , tool
           "keys"
-          "Press keys. Each character is a key; <name> is a named key: <esc> <ret> <tab> <bs> <del> <space> <left> <right> <up> <down> <home> <end> <pageup> <pagedown>, <C-x> for Ctrl, <A-x> for Alt, <lt> for a literal <. Returns the state."
+          "Press keys. Each character is a key; <name> is a named key: <esc> <ret> <tab> <bs> <del> <space> <left> <right> <up> <down> <home> <end> <pageup> <pagedown>, <C-x> for Ctrl, <A-x> for Alt, <S-tab>, <C-[> (Esc), <lt> for a literal <. An unknown <name> is an error and no key runs. Returns the state."
           (schema
               [ ( "keys", "string", "for example \"ggxd\" or \"<esc>:w<ret>\"" )
               ]
@@ -728,7 +728,7 @@ tools =
               [])
     , tool
           "screen"
-          "The rendered screen as text rows, exactly what the terminal shows. rows/cols set the screen size (it stays set)."
+          "The rendered screen as text rows, exactly what the terminal shows. rows/cols set the screen size (it stays set; at most 1000 each)."
           (schema
               [ ( "rows", "integer", "screen rows" )
               , ( "cols", "integer", "screen columns" )
@@ -849,14 +849,19 @@ callTool name args s0 =
                 case argString "keys" args of
 
                     Just k ->
-                        let
-                            next <-
-                                applyMsgs
-                                    (List.map E.KeyPress (Keymap.parseInput k))
-                                    s
-                            settled <- settle next
-                        in
-                            withState settled
+                        case Keymap.parseInputChecked k of
+
+                            Ok parsed ->
+                                let
+                                    next <-
+                                        applyMsgs (List.map E.KeyPress parsed) s
+                                    settled <- settle next
+                                in
+                                    withState settled
+
+                            Err e ->
+                                -- No key of the call runs.
+                                Task.succeed ( ToolError e, s )
 
                     Nothing ->
                         missing "keys" s
@@ -959,45 +964,22 @@ callTool name args s0 =
                 let
                     rows = Maybe.withDefault m.rows (argInt "rows" args)
                     cols = Maybe.withDefault m.cols (argInt "cols" args)
-                    ( sized, _ ) =
-                        if rows /= m.rows || cols /= m.cols then
-                            E.update (E.Resized rows cols) m
-
-                        else
-                            ( m, [] )
-                    f = Render.frame sized
-                    lines = Render.plainRows f
                 in
-                    Task.succeed
-                        ( ToolOk
-                              (Encode.object
-                                  [ ( "rows", Encode.int sized.rows )
-                                  , ( "cols", Encode.int sized.cols )
-                                  , ( "lines", Encode.list Encode.string lines )
-                                  , ( "text"
-                                    , Encode.string (String.join "\n" lines)
-                                    )
-                                  , ( "cursor"
-                                    , Encode.object
-                                          [ ( "row"
-                                            , Encode.int (f.cursorRow + 1)
-                                            )
-                                          , ( "col"
-                                            , Encode.int (f.cursorCol + 1)
-                                            )
-                                          , ( "shape"
-                                            , Encode.string
-                                                  (if f.insertCursor then
-                                                      "underline"
+                    if rows > maxScreen || cols > maxScreen || rows < 1 || cols < 1 then
+                        Task.succeed
+                            ( ToolError
+                                  ("screen: rows and cols are 1 to at most "
+                                      ++ String.fromInt maxScreen
+                                      ++ " (got "
+                                      ++ String.fromInt rows
+                                      ++ "x"
+                                      ++ String.fromInt cols
+                                      ++ ")")
+                            , s
+                            )
 
-                                                  else
-                                                      "block")
-                                            )
-                                          ]
-                                    )
-                                  ])
-                        , { s | model = sized }
-                        )
+                    else
+                        screenAt rows cols m s
 
             "command" ->
                 case argString "command" args of
@@ -1249,22 +1231,15 @@ stateJson m =
             , ( "writable", Encode.bool d.writable )
             , ( "diskChanged", Encode.bool d.diskChanged )
             , ( "recovery"
-              , case d.recovery of
+              , case d.offers of
 
-                    Just r ->
-                        Encode.object
-                            [ ( "file", Encode.string r.file )
-                            , ( "stale", Encode.bool r.stale )
-                            , ( "lineCount"
-                              , Encode.int
-                                    (Buffer.lineCount
-                                        (Buffer.decode r.text).buffer)
-                              )
-                            ]
+                    r :: _ ->
+                        offerJson r
 
-                    Nothing ->
+                    [] ->
                         Encode.null
               )
+            , ( "recoveries", Encode.list offerJson d.offers )
             , ( "lineCount", Encode.int (Buffer.lineCount d.buffer) )
             , ( "cursor", posJson d.sel.head )
             , ( "selection"
@@ -1373,3 +1348,62 @@ statusName st =
 
         E.LspOff ->
             "stopped"
+
+
+{-| A recovery copy offered for a buffer (newest first in `recoveries`). -}
+offerJson : E.Recovery -> Encode.Value
+offerJson r =
+    Encode.object
+        [ ( "file", Encode.string r.file )
+        , ( "stale", Encode.bool r.stale )
+        , ( "pid", Encode.int r.pid )
+        , ( "mtime", Encode.int r.mtime )
+        , ( "lineCount"
+          , Encode.int (Buffer.lineCount (Buffer.decode r.text).buffer)
+          )
+        ]
+
+
+{-| The `screen` tool at a size (checked by the caller). -}
+screenAt : Int -> Int -> Model -> Session -> Task Error ( Outcome, Session )
+screenAt rows cols m s =
+    let
+        ( sized, _ ) =
+            if rows /= m.rows || cols /= m.cols then
+                E.update (E.Resized rows cols) m
+
+            else
+                ( m, [] )
+        f = Render.frame sized
+        lines = Render.plainRows f
+    in
+        Task.succeed
+            ( ToolOk
+                  (Encode.object
+                      [ ( "rows", Encode.int sized.rows )
+                      , ( "cols", Encode.int sized.cols )
+                      , ( "lines", Encode.list Encode.string lines )
+                      , ( "text", Encode.string (String.join "\n" lines) )
+                      , ( "cursor"
+                        , Encode.object
+                              [ ( "row", Encode.int (f.cursorRow + 1) )
+                              , ( "col", Encode.int (f.cursorCol + 1) )
+                              , ( "shape"
+                                , Encode.string
+                                      (if f.insertCursor then
+                                          "underline"
+
+                                      else
+                                          "block")
+                                )
+                              ]
+                        )
+                      ])
+            , { s | model = sized }
+            )
+
+
+{-| The largest screen the `screen` tool draws, in rows and in columns. -}
+maxScreen : Int
+maxScreen =
+    1000

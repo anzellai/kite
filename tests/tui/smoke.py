@@ -48,6 +48,25 @@ def signal_recovery(binary, d, sig):
     k2.close()
 
 
+def first_file_is_current(binary, d):
+    """`kite b1.txt b2.txt`: the first file is the buffer on screen, every
+    time (the reads finish in any order)."""
+    with open(os.path.join(d, "b1.txt"), "w") as f:
+        f.write("first file\n")
+    with open(os.path.join(d, "b2.txt"), "w") as f:
+        f.write("second file\n")
+    seen = []
+    for _ in range(4):
+        k = PtyKite(binary, ["b1.txt", "b2.txt"], d, rows=20, cols=70)
+        k.wait_frames(1, contains=b" line", timeout=20)
+        k.read_until(lambda b: False, 0.4)
+        rows = k.screen_text()
+        seen.append(("first" if any("first file" in line for line in rows) else "second")
+                    + (" 1/2" if any(line.rstrip().endswith("1/2") for line in rows) else " ?/2"))
+        k.close()
+    check(seen == ["first 1/2"] * 4, f"kite b1.txt b2.txt shows b1.txt, buffer 1/2, every time ({seen})")
+
+
 def stuck_child_cannot_hang():
     """A child that ignores SIGTERM and SIGHUP and never stops writing: close()
     still returns in bounded time, and the child is reaped. So `make test`
@@ -132,11 +151,15 @@ def main():
         # (Kite cannot see it). The unsaved change goes to a recovery file.
         os.write(k.fd, b"\x03")
         code = k.wait_exit(10.0)
-        rec = os.path.join(d, "c.py.kite-recover")
+        store = os.path.join(d, ".cache", "kite", "recover")
+        recs = [os.path.join(store, n) for n in (os.listdir(store) if os.path.isdir(store) else [])]
+        rec = [r for r in recs if open(r, "rb").read().endswith(b"\n--\n# x = 1\ny = 2\n")]
         check(code == 1, f"raw Ctrl-C with unsaved changes exits 1 (got {code})")
-        check(os.path.exists(rec) and open(rec).read() == "# x = 1\ny = 2\n", "the unsaved buffer is in c.py.kite-recover")
+        check(len(rec) == 1 and f"-{k.pid}.kite-recover" in rec[0], f"the unsaved buffer is in this instance's file in the store ({recs})")
+        check(rec and oct(os.stat(rec[0]).st_mode & 0o777) == "0o600" and oct(os.stat(store).st_mode & 0o777) == "0o700", "private: 0600 in a 0700 directory")
+        check(not [n for n in os.listdir(d) if n.endswith(".kite-recover")], "nothing beside the file (it could be committed)")
         check(open(os.path.join(d, "c.py")).read() == "x = 1\ny = 2\n", "the file itself is untouched")
-        check(b"c.py.kite-recover" in k.buf, "the exit names the recovery file")
+        check(bool(rec) and rec[0].encode() in k.buf, "the exit names the recovery file")
         check(b"\x1b[<u" in k.buf, "the kitty protocol is popped on exit")
         os.close(k.fd)
 
@@ -145,9 +168,17 @@ def main():
         check(k.wait_frames(1, contains=b"a.txt", timeout=20), "starts on a.txt again")
         os.write(k.fd, b"\x03")
         code = k.wait_exit(10.0)
-        check(code == 0 and not os.path.exists(os.path.join(d, "a.txt.kite-recover")), f"raw Ctrl-C with nothing unsaved exits 0 and writes nothing (got {code})")
+        left = [n for n in os.listdir(store) if f"-{k.pid}." in n]
+        check(code == 0 and not os.path.exists(os.path.join(d, "a.txt.kite-recover")) and not left, f"raw Ctrl-C with nothing unsaved exits 0 and leaves nothing (got {code}, {left})")
         os.close(k.fd)
+        # The copy of c.py is offered by the next kite, which loads it.
+        k = PtyKite(binary, ["c.py"], d, rows=20, cols=70)
+        check(k.wait_frames(1, contains=b":recover", timeout=20), "the next kite on c.py offers the Ctrl-C copy")
+        k.typed(b":recover\r")
+        check(any("# x = 1" in line for line in k.screen_text()), ":recover loads it")
+        k.close()
 
+        first_file_is_current(binary, d)
         signal_recovery(binary, d, signal.SIGHUP)
         signal_recovery(binary, d, signal.SIGTERM)
 

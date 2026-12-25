@@ -1221,6 +1221,99 @@ def repeat_typed_text():
         eq((s["mode"], k.text()), ("normal", want), ". repeats typed text with a newline")
 
 
+# ── Round 5: first file, limits, key names, commands ──────────────
+
+
+@test
+def first_file_on_the_command_line_is_current():
+    for _ in range(3):
+        with Ctx(files=("t.txt", "long.txt", "tabs.txt")) as k:
+            s = k.state()
+            eq(s["file"], "t.txt", "the first file is the current buffer")
+            eq([b["file"] for b in s["buffers"]], ["t.txt", "long.txt", "tabs.txt"], "buffers in command-line order")
+
+
+@test
+def screen_size_is_capped():
+    with Ctx() as k:
+        msg = tool_error(k, "screen", rows=5000, cols=80)
+        assert "at most 1000" in msg, msg
+        msg = tool_error(k, "screen", rows=24, cols=1001)
+        assert "at most 1000" in msg, msg
+        eq(len(k.screen(rows=1000, cols=1000)["lines"]), 1000, "1000 rows is allowed")
+
+
+@test
+def unknown_key_names_are_errors():
+    with Ctx() as k:
+        msg = tool_error(k, "keys", keys="i<nosuchkey>")
+        assert "unknown key" in msg and "<nosuchkey>" in msg, msg
+        eq(k.line(1), "alpha beta gamma", "nothing was typed")
+        eq(k.state()["mode"], "normal", "and no key of the call ran")
+        s = k.keys("ix<C-[>")
+        eq((s["mode"], k.line(1)), ("normal", "xalpha beta gamma"), "<C-[> is Esc")
+        k.keys("<S-Tab>")
+        eq(k.keys("<lt>")["mode"], "normal", "<S-Tab> and <lt> are keys")
+
+
+@test
+def write_all_list_and_quit_all():
+    with Ctx(files=("t.txt", "long.txt")) as k:
+        k.keys("ione <esc>:bn<ret>itwo <esc>")
+        s = k.keys(":wa<ret>")
+        eq([b["dirty"] for b in s["buffers"]], [False, False], ":wa writes every buffer")
+        s = k.keys(":ls<ret>")
+        assert "t.txt" in s["message"] and "long.txt" in s["message"], s["message"]
+        assert s["message"].startswith("1 t.txt") or "1 t.txt" in s["message"], s["message"]
+        k.keys("ithree <esc>")
+        s = k.keys(":wqa<ret>")
+        assert "kite mcp keeps running" in s["message"], s["message"]
+        eq([b["dirty"] for b in s["buffers"]], [False, False], ":wqa writes every buffer")
+        k.keys("ifour <esc>")
+        s = k.keys(":xa<ret>")
+        eq([b["dirty"] for b in s["buffers"]], [False, False], ":xa writes every buffer")
+
+
+@test
+def one_line_is_singular():
+    c = Ctx(files=())
+    with open(c.path("one.txt"), "w") as f:
+        f.write("only\n")
+    with c as k:
+        s = k.call("open", path="one.txt")
+        assert s["message"].endswith("one.txt (1 line)"), s["message"]
+        s = k.keys(":w<ret>")
+        assert "1 line" in s["message"] and "1 lines" not in s["message"], s["message"]
+
+
+@test
+def sd_with_no_match_changes_nothing():
+    with Ctx() as k:
+        s = k.keys(":sd nosuchword other<ret>")
+        eq((s["message"], s["dirty"]), ("sd: no match", False), "no match, the buffer stays clean")
+        k.keys(":upper<ret>")
+        k.keys(":w<ret>")
+        s = k.keys(":upper<ret>")
+        eq((s["message"], s["dirty"]), ("upper: no change", False), "a command whose output is its input changes nothing")
+
+
+@test
+def clean_buffer_reloads_when_the_file_changes():
+    c = Ctx(files=("t.txt",))
+    with c as k:
+        k.state()
+        with open(c.path("t.txt"), "w") as f:
+            f.write("new text\n")
+        time.sleep(0.05)
+        s = k.state()
+        eq((k.text(), s["dirty"], s["diskChanged"]), ("new text\n", False, False), "a clean buffer follows the file")
+        assert "reloaded" in s["message"], s["message"]
+        k.keys("ix<esc>")
+        with open(c.path("t.txt"), "w") as f:
+            f.write("newer\n")
+        s = k.state()
+        eq((k.text(), s["diskChanged"]), ("xnew text\n", True), "a dirty buffer keeps its text and the warning")
+
 def main():
     global BINARY
     BINARY = os.path.abspath(sys.argv[1])

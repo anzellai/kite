@@ -105,32 +105,50 @@ screen instead, because its buffer does not give its bytes back.
 
 ## Recovery files
 
-While a buffer has unsaved changes, Kite keeps a copy in a recovery file, as
-Vim keeps a swap file:
+Kite keeps one recovery store, as Vim keeps swap files:
+`$XDG_CACHE_HOME/kite/recover/` (`~/.cache/kite/recover/` without
+`XDG_CACHE_HOME`), a directory with mode 0700. Nothing is ever written beside
+your file (a copy there could be committed to git).
 
-- `$XDG_CACHE_HOME/kite/recover/<hash of the absolute path>.kite-recover`
-  (`~/.cache/kite/recover/` without `XDG_CACHE_HOME`), mode 0600 in a
-  directory with mode 0700.
-- Written after 1 second with no change, and at once before a shell command
-  runs.
-- The file starts with a small header (the absolute path, the time, size and
-  SHA-256 of the file on disk, the line ending), then a line `--`, then the
-  text as a write would put it in the file.
-- Deleted when the buffer is saved, when it is clean again (undone to the
-  saved text), when it is closed with `:bc!`, and on `:q` / `:q!`.
+- Each Kite instance has its own file for each file it has open:
+  `<key>-<pid>.kite-recover`, mode 0600, where the key is the first 32 hex
+  digits of the SHA-256 of the absolute path. Two instances on one file never
+  write or delete each other's files.
+- The header: the absolute path, the instance (pid, host, start time), the
+  time, size and SHA-256 of the file on disk, the line ending and the state,
+  then a line `--`. State `open` means "this instance has the file open, the
+  buffer is clean" and holds no text. State `copy` is followed by the
+  buffer's text as a write would put it in the file.
+- The copy is written 1 second after the last change, and at once before a
+  shell command runs. Saving the buffer, or undoing to the saved text, makes
+  it an `open` file again. Closing the buffer and a clean quit delete the
+  instance's own file. Kite only ever deletes its own files, and the copies
+  of instances that no longer run when you recover or discard them.
 
 So when the terminal closes (SIGHUP), the process is killed (SIGTERM) or the
-machine stops, at most the last second of typing is lost. On open, a recovery
-file whose text differs from the file is offered: the message names
-`:recover` (load the text into the buffer, which is then unsaved; `u` undoes
-it) and `:recover-discard` (delete the recovery file). The status line shows
-`[recover?]`, and the MCP state has `recovery` (`file`, `stale`,
-`lineCount`). `stale` (and "the file changed on disk since" in the message)
-means the file changed after the recovery file was written. Until you choose,
-Kite does not write a new recovery file for that buffer. A recovery file with
-the same text as the file is deleted quietly.
+machine stops, at most the last second of typing is lost.
 
-A scratch buffer (no file name) has no recovery file. A raw Ctrl-C in a
-terminal without the kitty keyboard protocol still writes every unsaved
-buffer to `<file>.kite-recover` beside the file and exits with status 1 (see
-the README).
+On open, Kite reads the other files for the path in the store:
+
+- A file of a Kite that still runs (its pid is alive on this host) is never
+  touched. The message says `<file> is also open in Kite pid N`.
+- Every copy of a Kite that no longer runs whose text differs from the file
+  is offered, newest first. The message names `:recover` and
+  `:recover-discard`, the status line shows `[recover?]`, and the MCP state
+  has `recovery` (the newest: `file`, `stale`, `pid`, `mtime`, `lineCount`)
+  and `recoveries` (all of them). `stale` (and "the file changed on disk
+  since") means the file changed after the copy was written.
+- `:recover` loads the copy into the buffer (then unsaved; `u` undoes it).
+  With several copies it opens a picker; `:recover <n>` loads the n-th. The
+  copy's file stays until the buffer is saved. `:recover-discard` deletes the
+  offered copies and keeps the buffer.
+- While an offer waits, new typing is protected as usual: this instance
+  writes its own copy, so ignoring the offer loses nothing.
+- Other files of a Kite that no longer runs (an `open` file, a copy with the
+  same text as the file) are deleted quietly.
+
+A scratch buffer (no file name) has no recovery file while you edit. A raw
+Ctrl-C in a terminal without the kitty keyboard protocol writes every unsaved
+buffer to the instance's copy in the store (a scratch buffer to
+`scratch-<pid>-<n>.kite-recover` there), prints the paths and exits with
+status 1; the next Kite on the file offers the copy (see the README).
