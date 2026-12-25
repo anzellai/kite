@@ -6,22 +6,47 @@ from Vim where they read better (`0`, `^`, `$`, `G`, `C-d`, `{ }`, `;`).
 
 ## The one rule for `d`, `c` and `y`
 
-- **With an explicit selection** (more than the cursor, or extend mode `v`,
-  line select `V`, a block `C-v`), `d` `c` `y` act on it at once, as in
-  Helix: `wd`, `xd`, `miwc`, `3xy`.
-- **With no selection** (only the cursor), `d` `c` `y` wait for a motion, as
-  in Vim: `dd` `cc` `yy` (whole lines, `3dd`), `dw` `d$` `dj` `dG` `dfx`
-  `dt)` `d/foo<Enter>`, `ciw` `ca(` `cw` (as `ce`), `2dw`, `d2w`. The status
-  line shows the waiting operator. Esc, or a key that is not a motion, ends it
-  and changes nothing.
+Every selection carries a flag: it is **explicit** when a selecting command
+made it, and **plain** when it is only the cursor after a cursor move.
+
+- Explicit (made by a selecting command): `w` `b` `e` `W` `B` `E`, `x`, `%`,
+  `*`, `n` `N`, a search (`/` `?`), `f` `t` `F` `T`, `mi` `ma`, `s`, a paste
+  (`p` `P` select what they put in), extend mode `v`, line select `V`, a
+  block `C-v`, and a selection that `u` or an edit kept.
+- Plain (only the cursor): `h` `j` `k` `l`, the arrows, `gg` `G`, `0` `^`
+  `$`, `{` `}`, `C-d` `C-u` and the page keys, `mm`, `;` (collapse), Esc,
+  a mouse click, a jump (`gd`, `C-o`, a picker pick: they place the cursor,
+  they do not select), and the cursor after an edit or after Insert mode.
+
+Then:
+
+- **With an explicit selection**, `d` `c` `y` act on it at once, as in
+  Helix, even when it is one cell wide: `wd` on `a,b c` deletes the `,`,
+  `/x<Enter>d` deletes the match, `wed` on `x a b` deletes the `a`. `wd`,
+  `xd`, `miwc`, `3xy`.
+- **After a plain cursor move**, `d` `c` `y` wait for a motion, as in Vim:
+  `dd` `cc` `yy` (whole lines, `3dd`), `dw` `d$` `dj` `dG` `dfx` `dt)`
+  `d/foo<Enter>`, `ciw` `ca(` `cw` (as `ce`), `2dw`, `d2w`. The status line
+  (and the MCP `pending` field) shows the waiting operator (`d`, `2c`). Esc,
+  or a key that is not a motion, ends it and changes nothing.
+- **A text object right after an explicit selection**: when `d` `c` `y` acted
+  on an explicit selection and the next two keys are `i` or `a` and a
+  text-object character (`w` `W` `p` `(` `)` `[` `]` `{` `}` `<` `>` `"` `'`
+  `` ` ``), Kite takes the keys as the Vim operator: it puts back the text,
+  the register and the mode as they were before the operator and runs
+  `diw` / `ciw` / `ya(` from Vim's cursor (after `w` or `W`, the start of the
+  next word; else the head). So `wyiw` yanks the next word, `wciw` changes
+  it, `fadi(` empties the brackets. Any other key after `i` / `a` is typed or
+  acts as usual (`wyiz` yanks, then inserts `z`).
 
 So a Helix user selects first and a Vim user types the operator first, and
 both get what they expect: `d` never deletes one character and moves on.
 `dd` deletes the line, `cc` keeps its indent. `j` `k` `gg` `G` and the page
 keys make the operator work on whole lines; `h` `l` `b` `0` `^` `F` `T` `{`
 `}` and searches stop before their far end (Vim's exclusive motions); `dw` on
-the last word of a line keeps the line break. `u` after an operator puts the
-cursor back where it started. `.` repeats the whole operator and motion.
+the last word of a line keeps the line break, and `dw` / `cw` from a blank
+take only the blanks (Vim). `u` after an operator puts the cursor back where
+it started. `.` repeats the whole operator and motion.
 
 `SPC` is the space bar. `C-x` is Ctrl-x. In `kite.toml` every key here can be
 rebound (see `kite.toml.example`). `SPC ?` lists every binding in a picker.
@@ -162,11 +187,29 @@ spaces), arrows, Home, End, `C-w` (delete a word back), `C-u`
 back one).
 
 Auto-pairs (`[editor] auto-pairs = true`, the default, as in Helix; `:set
-noauto-pairs` for this session): `(` `[` `{` `"` `'` `` ` `` put in their
-closer too when the next character is blank, the line end or a closer. A
-quote after a letter or a digit is one quote (`don't`). Typing the closer
-that is under the cursor steps over it, and Backspace in an empty pair (`(|)`)
-removes both. Pastes and the MCP `type` tool put text in as it is.
+noauto-pairs` for this session):
+
+- `(` `[` `{` put in their closer too when the next character is blank, the
+  line end, a closer, `,` or `;`. Typing a closer that is under the cursor
+  steps over it.
+- A quote (`"` `'` `` ` ``) reads the line before the cursor to see whether
+  it is inside a string. A quote that closes an open string of its kind steps
+  over the quote under the cursor (or is typed alone): it never pairs, so
+  `print(f"{name}")` typed key by key is exactly that. Inside a string of
+  another kind, or after a backslash, a quote is a plain character.
+- A quote that opens a string pairs when the next character is free and it
+  does not follow a letter or a digit (`don't`, `it's` stay one quote). A
+  string prefix may stand before it: Python `f` `b` `r` `u` `rb` `fr`
+  (`f"…"`, `b'…'`). In Rust a `'` never pairs (lifetimes `<'a>`, `&'a str`).
+  The third quote of `"""` or of a code fence ```` ``` ```` is typed alone.
+- Backspace in an empty pair (`(|)`) removes both. Pastes and the MCP `type`
+  tool put text in as it is.
+- Enter keeps the line's indent. After `{` `[` `(` at the end of the text
+  before the cursor (and `:` in Python) the new line is one indent level
+  deeper; between a pair (`{|}`) the closer goes on its own line at the
+  outer indent and the cursor is on the indented line between (Helix,
+  Neovim). A closer typed at the start of a line (only blanks before it)
+  moves back one level.
 
 An Esc and the next key in one read of the terminal (`<Esc>:w<Enter>` typed
 fast) can reach Kite as Alt and the key. When that Alt key has no binding,

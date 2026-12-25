@@ -16,12 +16,14 @@ module Kite.Selection exposing
     , nextPos
     , pos
     , prevPos
+    , range
     , replaceRange
     , selFrom
     , selTo
     , single
     , snap
     , takesVirtualBreak
+    , withEnds
     )
 
 {-| Positions and selections.
@@ -37,6 +39,14 @@ selection can take in the line break.
 A `Sel` is inclusive at both ends: the cell under the anchor and the cell under
 the head are both selected. A collapsed selection (anchor == head) is one cell:
 the cursor.
+
+`explicit` says how the selection was made. A selecting command (`w`, `e`,
+`b`, `x`, `%`, `*`, `n`, a search, `f` / `t`, `mi` / `ma`, a paste, a
+picker or LSP jump to a range) makes an explicit selection (`range`), even
+when it is one cell wide. A plain cursor move (`h` `j` `k` `l`, the arrows,
+`gg`, `G`, `0`, `$`, `C-d`, a mouse click, Esc, an edit) makes a plain one
+(`single`). `d`, `c` and `y` act at once on an explicit selection, and wait
+for a motion (Vim) after a plain cursor move (docs/keys.md).
 
 -}
 
@@ -54,6 +64,7 @@ type alias Pos =
 type alias Sel =
     { anchor : Pos
     , head : Pos
+    , explicit : Bool
     }
 
 
@@ -62,9 +73,22 @@ pos l c =
     { line = l, col = c }
 
 
+{-| A plain cursor: one cell, not made by a selecting command. -}
 single : Pos -> Sel
 single p =
-    { anchor = p, head = p }
+    { anchor = p, head = p, explicit = False }
+
+
+{-| A selection made by a selecting command (explicit, even one cell). -}
+range : Pos -> Pos -> Sel
+range a h =
+    { anchor = a, head = h, explicit = True }
+
+
+{-| New ends, the same `explicit` flag (for a selection moved by an edit). -}
+withEnds : Pos -> Pos -> Sel -> Sel
+withEnds a h s =
+    { anchor = a, head = h, explicit = s.explicit }
 
 
 at : Int -> Int -> Sel

@@ -3,6 +3,7 @@ module Kite.Motion exposing
     , category
     , charAt
     , findChar
+    , findFwd
     , isBlank
     , firstNonBlank
     , lastPos
@@ -91,105 +92,137 @@ scanWindow =
 
 
 {-| Scan forward from `p` (included) until `f` says Found. A line is read in
-windows of `scanWindow` code points, then its line break. -}
+windows of `scanWindow` code points, then its line break. The loop is one
+top-level tail-recursive function, so it runs at a constant stack however
+long the line or the file (a word of millions of characters). -}
 scanFwd : Buffer -> Pos -> s -> (Char -> s -> Step s) -> Maybe Pos
 scanFwd buf p s0 f =
     let
-        count = Buffer.lineCount buf
-        lineLoop l col s =
-            if l >= count then
-                Nothing
-
-            else
-                window l col (Buffer.lineLength l buf) s
-        window l col len s =
-            if col >= len then
-                charLoop l col len [ '\n' ] s
-
-            else
-                charLoop
-                    l
-                    col
-                    len
-                    (String.toList
-                        (Buffer.sliceLine l col (col + scanWindow) buf))
-                    s
-        charLoop l col len cs s =
-            case cs of
-
-                [] ->
-                    if col > len then
-                        lineLoop (l + 1) 0 s
-
-                    else
-                        window l col len s
-
-                c :: rest ->
-                    case f c s of
-
-                        Found ->
-                            Just (pos l col)
-
-                        Continue s2 ->
-                            charLoop l (col + 1) len rest s2
+        len = Buffer.lineLength p.line buf
     in
-        lineLoop p.line p.col s0
+        if p.line >= Buffer.lineCount buf then
+            Nothing
+
+        else
+            scanFwdLoop
+                buf
+                f
+                p.line
+                p.col
+                len
+                (fwdWindow buf p.line p.col len)
+                s0
 
 
-{-| Scan backward from `p` (included) until `f` says Found. -}
+fwdWindow : Buffer -> Int -> Int -> Int -> List Char
+fwdWindow buf l col len =
+    if col >= len then
+        [ '\n' ]
+
+    else
+        String.toList (Buffer.sliceLine l col (col + scanWindow) buf)
+
+
+scanFwdLoop : Buffer -> (Char -> s -> Step s) -> Int -> Int -> Int -> List Char -> s -> Maybe Pos
+scanFwdLoop buf f l col len cs s =
+    case cs of
+
+        c :: rest ->
+            case f c s of
+
+                Found ->
+                    Just (pos l col)
+
+                Continue s2 ->
+                    scanFwdLoop buf f l (col + 1) len rest s2
+
+        [] ->
+            if col > len then
+                if l + 1 >= Buffer.lineCount buf then
+                    Nothing
+
+                else
+                    let
+                        len2 = Buffer.lineLength (l + 1) buf
+                    in
+                        scanFwdLoop
+                            buf
+                            f
+                            (l + 1)
+                            0
+                            len2
+                            (fwdWindow buf (l + 1) 0 len2)
+                            s
+
+            else
+                scanFwdLoop buf f l col len (fwdWindow buf l col len) s
+
+
+{-| Scan backward from `p` (included) until `f` says Found. Constant stack,
+as `scanFwd`. -}
 scanBwd : Buffer -> Pos -> s -> (Char -> s -> Step s) -> Maybe Pos
 scanBwd buf p s0 f =
-    let
-        lineLoop l col s =
-            if l < 0 then
-                Nothing
+    if p.line < 0 || p.line >= Buffer.lineCount buf then
+        Nothing
+
+    else
+        let
+            len = Buffer.lineLength p.line buf
+            c0 =
+                if p.col < 0 then
+                    len
+
+                else
+                    min p.col len
+        in
+            scanBwdLoop buf f p.line c0 (bwdWindow buf p.line c0 len) s0
+
+
+{-| Columns `c0` down to `c0 - scanWindow + 1`, last first; at the line end
+its line break. -}
+bwdWindow : Buffer -> Int -> Int -> Int -> List Char
+bwdWindow buf l c0 len =
+    if c0 >= len then
+        [ '\n' ]
+
+    else
+        List.reverse
+            (String.toList
+                (Buffer.sliceLine l (max 0 (c0 + 1 - scanWindow)) (c0 + 1) buf))
+
+
+scanBwdLoop : Buffer -> (Char -> s -> Step s) -> Int -> Int -> List Char -> s -> Maybe Pos
+scanBwdLoop buf f l col cs s =
+    case cs of
+
+        c :: rest ->
+            case f c s of
+
+                Found ->
+                    Just (pos l col)
+
+                Continue s2 ->
+                    scanBwdLoop buf f l (col - 1) rest s2
+
+        [] ->
+            if col < 0 then
+                if l - 1 < 0 then
+                    Nothing
+
+                else
+                    let
+                        len2 = Buffer.lineLength (l - 1) buf
+                    in
+                        scanBwdLoop buf f (l - 1) len2 [ '\n' ] s
 
             else
-                let
-                    len = Buffer.lineLength l buf
-                    c0 =
-                        if col < 0 then
-                            len
-
-                        else
-                            min col len
-                in
-                    if c0 >= len then
-                        charLoop l c0 [ '\n' ] s
-
-                    else
-                        window l c0 s
-        -- Columns c0 down to c0 - scanWindow + 1, last first.
-        window l c0 s =
-            let
-                from = max 0 (c0 + 1 - scanWindow)
-            in
-                charLoop
+                scanBwdLoop
+                    buf
+                    f
                     l
-                    c0
-                    (List.reverse
-                        (String.toList (Buffer.sliceLine l from (c0 + 1) buf)))
+                    col
+                    (bwdWindow buf l col (Buffer.lineLength l buf))
                     s
-        charLoop l col cs s =
-            case cs of
-
-                [] ->
-                    if col < 0 then
-                        lineLoop (l - 1) (-1) s
-
-                    else
-                        window l col s
-
-                c :: rest ->
-                    case f c s of
-
-                        Found ->
-                            Just (pos l col)
-
-                        Continue s2 ->
-                            charLoop l (col - 1) rest s2
-    in
-        lineLoop p.line p.col s0
 
 
 findFwd : Buffer -> Pos -> (Char -> Bool) -> Maybe Pos
@@ -260,7 +293,7 @@ wordNext long buf h =
             else
                 S.prevPos buf wordStart
     in
-        { anchor = start, head = headPos }
+        S.range start headPos
 
 
 wordEnd : Bool -> Buffer -> Pos -> Sel
@@ -286,7 +319,7 @@ wordEnd long buf h =
                 Nothing ->
                     lastPos buf
     in
-        { anchor = start, head = endPos }
+        S.range start endPos
 
 
 wordPrev : Bool -> Buffer -> Pos -> Sel
@@ -306,7 +339,7 @@ wordPrev long buf h =
                 Nothing ->
                     pos 0 0
     in
-        { anchor = start, head = headPos }
+        S.range start headPos
 
 
 -- ── Line motions ───────────────────────────────────────────────────
@@ -379,33 +412,32 @@ isBlankLine buf l =
         String.trim (Buffer.get l buf) == ""
 
 
+{-| From line `i`, step by `dir` while `pred` holds and `i` is not `stop`
+(constant stack). -}
+skipLines : Int -> Int -> (Int -> Bool) -> Int -> Int
+skipLines dir stop pred i =
+    if i /= stop && pred i then
+        skipLines dir stop pred (i + dir)
+
+    else
+        i
+
+
 paragraphNext : Buffer -> Int -> Int
 paragraphNext buf l =
     let
         last = Buffer.lineCount buf - 1
-        skip pred i =
-            if i < last && pred i then
-                skip pred (i + 1)
-
-            else
-                i
-        afterBlank = skip (isBlankLine buf) (min last (l + 1))
+        afterBlank = skipLines 1 last (isBlankLine buf) (min last (l + 1))
     in
-        skip (\i -> not (isBlankLine buf i)) afterBlank
+        skipLines 1 last (\i -> not (isBlankLine buf i)) afterBlank
 
 
 paragraphPrev : Buffer -> Int -> Int
 paragraphPrev buf l =
     let
-        skip pred i =
-            if i > 0 && pred i then
-                skip pred (i - 1)
-
-            else
-                i
-        beforeBlank = skip (isBlankLine buf) (max 0 (l - 1))
+        beforeBlank = skipLines (-1) 0 (isBlankLine buf) (max 0 (l - 1))
     in
-        skip (\i -> not (isBlankLine buf i)) beforeBlank
+        skipLines (-1) 0 (\i -> not (isBlankLine buf i)) beforeBlank
 
 
 -- ── Brackets ───────────────────────────────────────────────────────
@@ -573,20 +605,24 @@ enclosing oc cc buf p =
                 Nothing
 
 
+{-| Pair up the quote columns of a line, two by two (constant stack). -}
+quotePairs : List Int -> List ( Int, Int ) -> List ( Int, Int )
+quotePairs xs acc =
+    case xs of
+
+        a :: b :: rest ->
+            quotePairs rest (( a, b ) :: acc)
+
+        _ ->
+            List.reverse acc
+
+
 {-| The pair of a quote character around the column, on one line. -}
 quotePair : String -> Buffer -> Pos -> Maybe ( Pos, Pos )
 quotePair q buf p =
     let
         idxs = String.indexes q (Buffer.get p.line buf)
-        pairs xs =
-            case xs of
-
-                a :: b :: rest ->
-                    ( a, b ) :: pairs rest
-
-                _ ->
-                    []
-        all = pairs idxs
+        all = quotePairs idxs []
         around = List.filter (\( a, b ) -> a <= p.col && p.col <= b) all
         later = List.filter (\( a, _ ) -> a > p.col) all
     in
@@ -640,50 +676,51 @@ longWordUnder buf p =
 
 
 wordObject : Bool -> Bool -> Buffer -> Pos -> Maybe Sel
-wordObject long inner buf p0 =
+wordObject long inner buf p =
     let
-        -- A long line is read 4096 code points each side of the column.
-        ( line, start ) =
-            if Buffer.isLong p0.line buf then
-                ( Buffer.sliceLine
-                      p0.line
-                      (max 0 (p0.col - 4096))
-                      (p0.col + 4096)
-                      buf
-                , max 0 (p0.col - 4096)
-                )
+        len = Buffer.lineLength p.line buf
+        c0 = category long (charAt buf p)
+        -- The run of category `cat` from `q` to the right (or left), on the
+        -- line: scans at a constant stack, so a word of millions of
+        -- characters is taken in whole.
+        runRight cat q =
+            case findFwd buf q (\c -> c == '\n' || category long c /= cat) of
+
+                Just e ->
+                    e.col - 1
+
+                Nothing ->
+                    len - 1
+        runLeft cat q =
+            if q.col <= 0 then
+                0
 
             else
-                ( Buffer.get p0.line buf, 0 )
-        p = { p0 | col = p0.col - start }
-        chars = String.toList line
-        len = List.length chars
-        cats = List.map (category long) chars
-        catAt i = Maybe.withDefault (-1) (List.head (List.drop i cats))
-        c0 = catAt p.col
-        goLeft i =
-            if i > 0 && catAt (i - 1) == c0 then
-                goLeft (i - 1)
+                case findBwd
+                         buf
+                         (pos q.line (q.col - 1))
+                         (\c -> c == '\n' || category long c /= cat) of
 
-            else
-                i
-        goRight i =
-            if i + 1 < len && catAt (i + 1) == c0 then
-                goRight (i + 1)
+                    Just e ->
+                        if e.line == q.line then
+                            e.col + 1
 
-            else
-                i
-        left = goLeft p.col
-        right = goRight p.col
+                        else
+                            0
+
+                    Nothing ->
+                        0
+        left = runLeft c0 p
+        right = runRight c0 p
         blanksRight i =
-            if i + 1 < len && catAt (i + 1) == 0 then
-                blanksRight (i + 1)
+            if i + 1 < len && category long (charAt buf (pos p.line (i + 1))) == 0 then
+                runRight 0 (pos p.line (i + 1))
 
             else
                 i
         blanksLeft i =
-            if i > 0 && catAt (i - 1) == 0 then
-                blanksLeft (i - 1)
+            if i > 0 && category long (charAt buf (pos p.line (i - 1))) == 0 then
+                runLeft 0 (pos p.line (i - 1))
 
             else
                 i
@@ -692,26 +729,20 @@ wordObject long inner buf p0 =
             Nothing
 
         else if inner || c0 == 0 then
-            Just
-                { anchor = pos p.line (start + left)
-                , head = pos p.line (start + right)
-                }
+            Just (S.range (pos p.line left) (pos p.line right))
 
         else
             let
                 r2 = blanksRight right
             in
                 if r2 > right then
-                    Just
-                        { anchor = pos p.line (start + left)
-                        , head = pos p.line (start + r2)
-                        }
+                    Just (S.range (pos p.line left) (pos p.line r2))
 
                 else
                     Just
-                        { anchor = pos p.line (start + blanksLeft left)
-                        , head = pos p.line (start + right)
-                        }
+                        (S.range
+                            (pos p.line (blanksLeft left))
+                            (pos p.line right))
 
 
 paragraphObject : Bool -> Buffer -> Int -> Sel
@@ -741,7 +772,7 @@ paragraphObject inner buf l =
             else
                 down (\i -> not (same i)) (z + 1)
     in
-        { anchor = pos a 0, head = pos z2 (S.lineLen z2 buf) }
+        S.range (pos a 0) (pos z2 (S.lineLen z2 buf))
 
 
 {-| `mi` / `ma` + object character. -}
@@ -801,10 +832,10 @@ textObject inner obj buf sel =
                                             Nothing
 
                                         else
-                                            Just { anchor = a2, head = b2 }
+                                            Just (S.range a2 b2)
 
                                 else
-                                    Just { anchor = a, head = b }
+                                    Just (S.range a b)
 
                             Nothing ->
                                 Nothing

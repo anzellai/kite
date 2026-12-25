@@ -150,6 +150,120 @@ pairTests =
     ]
 
 
+opCase : ( String, String, String ) -> Test
+opCase ( content, keys, expected ) =
+    Test.test
+        (String.replace "\n" "/" content ++ ": " ++ keys)
+        (\_ -> Test.equal expected (text (run keys (startAs "a.txt" content))))
+
+
+{-| `d` / `c` / `y` act at once on an explicit selection, even one cell
+wide, and wait for a motion after a plain cursor move. -}
+operatorCases : List ( String, String, String )
+operatorCases =
+    [ ( "abc x def", "/x<ret>d", "abc  def" )
+    , ( "abc x def\nline2\nline3", "/x<ret>dj", "abc  def\nline2\nline3" )
+    , ( "a,b", "wcX<esc>", "aXb" )
+    , ( "a,b c", "wd", "ab c" )
+    , ( "x a b", "wed", "x  b" )
+    , ( "a b a", "*d", "a b " )
+    , ( "ab", "fbd", "" )
+    , ( "abc", "tcd", "c" )
+    , ( "a\n\nb", "jxd", "a\nb" )
+    , ( "f(x)", "llmi(d", "f()" )
+    , ( "abc", "vd", "bc" )
+    , ( "abc\ndef", "%d", "" )
+    , ( "abc def", "wbd", " def" )
+    , ( "a.b", "lld", "a.b" )
+    , ( "abc\ndef\nghi", "jdj", "abc" )
+    , ( "abc", "ldl", "ac" )
+    , ( "abc def", "w;dw", "abcdef" )
+    , ( "abc def", "llldw", "abcdef" )
+    , ( "abc   def", "llldw", "abcdef" )
+    , ( "abc  \ndef", "llldw", "abc\ndef" )
+    , ( "a b c d", "ld2w", "ac d" )
+    , ( "abc def", "lllcwX<esc>", "abcXdef" )
+    , ( "abc def", "ggdw", "def" )
+    , ( "abc def", "$d0", "f" )
+    , ( "abc def", "w<C-d>d", "abc def" )
+    , ( "foo bar baz", "wdiw", "foo  baz" )
+    , ( "foo bar baz", "wciwX<esc>", "foo X baz" )
+    , ( "foo bar baz", "wdaw", "foo baz" )
+    , ( "f(a, b) x", "fadi(", "f() x" )
+    , ( "foo bar", "edw", " bar" )
+    , ( "foo bar", "wdi", "bar" )
+    ]
+
+
+operatorTests : List Test
+operatorTests =
+    [ Test.suite "explicit selection or motion" (List.map opCase operatorCases)
+    , Test.test
+          "a one-cell search match is explicit"
+          (\_ ->
+              Test.equal
+                  True
+                  (E.currentDoc (run "/x<ret>" (startAs "a.txt" "abc x def"))).sel.explicit)
+    , Test.test
+          "d after l waits as a Vim operator"
+          (\_ ->
+              Test.equal
+                  [ "d" ]
+                  (E.operatorPending (run "ld" (startAs "a.txt" "abc"))))
+    , Test.test
+          "d after j waits as a Vim operator"
+          (\_ ->
+              Test.equal
+                  [ "d" ]
+                  (E.operatorPending (run "jd" (startAs "a.txt" "a\nb\nc"))))
+    , Test.test
+          "2y after a mouse-free plain move waits"
+          (\_ ->
+              Test.equal
+                  [ "2y" ]
+                  (E.operatorPending (run "l2y" (startAs "a.txt" "abc"))))
+    , Test.test
+          "d after an edit and Esc waits as a Vim operator"
+          (\_ ->
+              Test.equal
+                  [ "d" ]
+                  (E.operatorPending (run "iX<esc>d" (startAs "a.txt" "abc"))))
+    , Test.test
+          "d after a one-cell w acts at once (nothing waits)"
+          (\_ ->
+              Test.equal
+                  []
+                  (E.operatorPending (run "wd" (startAs "a.txt" "a,b c"))))
+    , Test.test
+          "w then yiw yanks the next word (Vim) and changes nothing"
+          (\_ ->
+              let
+                  m = run "wyiw" (startAs "a.txt" "foo bar baz")
+              in
+                  Test.equal
+                      ( "bar", Normal, "foo bar baz" )
+                      ( m.register, m.mode, text m ))
+    , Test.test
+          "w then yi then a non-object key: yank, Insert, the key is typed"
+          (\_ ->
+              let
+                  m = run "wyiz" (startAs "a.txt" "foo bar")
+              in
+                  Test.equal
+                      ( "foo ", Insert, "zfoo bar" )
+                      ( m.register, m.mode, text m ))
+    , Test.test
+          ". repeats a wdiw as diw"
+          (\_ ->
+              Test.equal
+                  "  baz"
+                  (text (run "wdiw0." (startAs "a.txt" "foo bar baz"))))
+    , Test.test
+          "y on a one-cell explicit selection yanks it"
+          (\_ -> Test.equal "," (run "wy" (startAs "a.txt" "a,b c")).register)
+    ]
+
+
 tests : List Test
 tests =
-    [ Test.suite "typing rules" pairTests ]
+    [ Test.suite "typing rules" pairTests, Test.suite "d c y" operatorTests ]

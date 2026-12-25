@@ -1436,11 +1436,15 @@ stateJson m =
                     [ ( "anchor", posJson d.sel.anchor )
                     , ( "head", posJson d.sel.head )
                     , ( "text", Encode.string selText )
+                    , ( "explicit", Encode.bool d.sel.explicit )
                     ]
               )
             , ( "extend", Encode.bool m.extend )
             , ( "pending"
-              , Encode.string (String.join " " (m.pending ++ m.insertPending))
+              , Encode.string
+                    (String.join
+                        " "
+                        (E.operatorPending m ++ m.pending ++ m.insertPending))
               )
             , ( "count", Encode.int m.count )
             , ( "warnings", Encode.list Encode.string m.config.warnings )

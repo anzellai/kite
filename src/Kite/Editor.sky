@@ -34,6 +34,7 @@ module Kite.Editor exposing
     , init
     , isDirty
     , lspPendingCount
+    , operatorPending
     , lspStatusText
     , diagnosticsFor
     , maxCount
@@ -535,6 +536,7 @@ type alias Model =
     , block : Bool
     , noPairs : Bool
     , blockInsert : Maybe BlockInsert
+    , objRetry : Maybe ObjRetry
     }
 
 {-| An Insert session that a block (`C-v`) started with `I`, `A` or `c`: on
@@ -558,6 +560,23 @@ type alias Operator =
     , cursor : Pos
     , reg : String
     , motion : String
+    }
+
+{-| `d` / `c` / `y` that acted at once on an explicit selection, kept for
+two keys: when they are `i` or `a` and a text-object character (`wyiw`,
+`wciw`, `xda(`), the keys are a Vim operator on a text object, and the editor
+goes back to the state before the operator and runs that instead
+(docs/keys.md). `cursor` is where Vim's cursor would be (after `w`, the start
+of the next word). -}
+type alias ObjRetry =
+    { op : String
+    , opKey : String
+    , doc : Doc
+    , register : String
+    , registers : Dict.Dict String String
+    , cursor : Pos
+    , stage : Int
+    , key : String
     }
 
 {-| A `:s` to repeat with `&`. -}
@@ -762,6 +781,7 @@ init boot =
             , block = False
             , noPairs = False
             , blockInsert = Nothing
+            , objRetry = Nothing
             }
     in
         ( model
@@ -1331,7 +1351,7 @@ selectRegex pattern m =
                                 ("selected " ++ mt.match
                                     ++ " (n: the next match)")
                                 (setDoc
-                                    { d | sel = { anchor = a, head = b } }
+                                    { d | sel = S.range a b }
                                     { m
                                         | search = pattern
                                         , searchFwd = True
@@ -1472,14 +1492,10 @@ lineSelectNormalise m =
                     hl = d.sel.head.line
                     sel =
                         if hl >= a then
-                            { anchor = pos a 0
-                            , head = pos hl (S.lineLen hl d.buffer)
-                            }
+                            S.range (pos a 0) (pos hl (S.lineLen hl d.buffer))
 
                         else
-                            { anchor = pos a (S.lineLen a d.buffer)
-                            , head = pos hl 0
-                            }
+                            S.range (pos a (S.lineLen a d.buffer)) (pos hl 0)
                 in
                     if sel == d.sel then
                         d
@@ -2002,8 +2018,26 @@ setCommand args m =
 
 -- ── Update ─────────────────────────────────────────────────────────
 update : Msg -> Model -> ( Model, List Effect )
-update msg model =
+update msg model0 =
     let
+        -- A click, a paste or typed text ends the two-key wait of `wyiw`.
+        model =
+            case msg of
+
+                KeyPress _ ->
+                    model0
+
+                Mouse _ ->
+                    { model0 | objRetry = Nothing }
+
+                Pasted _ ->
+                    { model0 | objRetry = Nothing }
+
+                TypedKey _ ->
+                    { model0 | objRetry = Nothing }
+
+                _ ->
+                    model0
         ( m, effects ) = step msg model
         ( m2, syncEffects ) = syncDocsWith False m
         ( m3, recoverEffects ) =
@@ -2043,7 +2077,7 @@ snapSelection m =
             m
 
         else
-            setDoc { d | sel = { anchor = a, head = h } } m
+            setDoc { d | sel = S.withEnds a h d.sel } m
 
 
 step : Msg -> Model -> ( Model, List Effect )
@@ -2354,6 +2388,79 @@ docStamp m =
 
 handleKey : String -> Model -> ( Model, List Effect )
 handleKey k model =
+    case model.objRetry of
+
+        Just r ->
+            if r.stage == 0 && (k == "i" || k == "a") then
+                let
+                    ( m2, e ) =
+                        handleKeyCore k { model | objRetry = Nothing }
+                in
+                    ( { m2 | objRetry = Just { r | stage = 1, key = k } }, e )
+
+            else if r.stage == 1 && List.member k textObjectChars then
+                retryAsObject r k model
+
+            else
+                handleKeyCore k { model | objRetry = Nothing }
+
+        Nothing ->
+            handleKeyCore k model
+
+
+{-| The characters that name a text object after `i` / `a`. -}
+textObjectChars : List String
+textObjectChars =
+    [ "w", "W", "p", "(", ")", "[", "]", "{", "}", "<", ">", "\"", "'", "`" ]
+
+
+{-| `wyiw`, `wciw`: put back the state before the operator, then run the
+operator with `i` / `a` and the object from Vim's cursor. -}
+retryAsObject : ObjRetry -> String -> Model -> ( Model, List Effect )
+retryAsObject r k model =
+    let
+        d0 = r.doc
+        base =
+            setDoc
+                { d0 | sel = S.single r.cursor, wantCol = r.cursor.col }
+                { model
+                    | objRetry = Nothing
+                    , mode = Normal
+                    , register = r.register
+                    , registers = r.registers
+                    , completion = Nothing
+                    , insertPending = []
+                    , overwrite = Nothing
+                    , blockInsert = Nothing
+                    , popup = Nothing
+                    , extend = False
+                    , pending = []
+                    , count = 0
+                    , await = NoAwait
+                    , lastAction = ""
+                }
+        withOp =
+            { base
+                | recording = [ Key r.opKey ]
+                , recordFrom = docStamp base
+                , noRecord = False
+                , operator =
+                    Just
+                        { op = r.op
+                        , count = 0
+                        , cursor = r.cursor
+                        , reg = ""
+                        , motion = ""
+                        }
+            }
+        ( m2, e2 ) = handleKeyCore r.key withOp
+        ( m3, e3 ) = handleKeyCore k m2
+    in
+        ( m3, e2 ++ e3 )
+
+
+handleKeyCore : String -> Model -> ( Model, List Effect )
+handleKeyCore k model =
     let
         -- A macro being recorded (`q<reg>`) keeps every key as it was
         -- pressed; the `q` that stops it is dropped when it is stored.
@@ -2668,10 +2775,71 @@ normalAction action m =
                     action
                     (runCounted m.count action)
                     { m | pending = [], count = 0 }
+            retry =
+                if List.member action [ "delete", "change", "yank" ]
+                    && m.operator == Nothing
+                    && not m.extend
+                    && not m.lineSelect
+                    && not m.block then
+                    Just
+                        { op = action
+                        , opKey = lastKeyOf m.recording
+                        , doc = currentDoc m
+                        , register = m.register
+                        , registers = m.registers
+                        , cursor = vimCursor m
+                        , stage = 0
+                        , key = ""
+                        }
+
+                else
+                    Nothing
         in
-            ( { m2 | lastWasFind = isFindAction action, lastAction = action }
+            ( { m2
+                  | lastWasFind = isFindAction action
+                  , lastAction = action
+                  , objRetry = retry
+              }
             , effects
             )
+
+
+{-| The last key of a recording (the key that ran the action). -}
+lastKeyOf : List Replay -> String
+lastKeyOf rs =
+    case List.reverse rs of
+
+        (Key k) :: _ ->
+            k
+
+        _ ->
+            "d"
+
+
+{-| Where Vim's cursor would be after the selection's motion: after `w` /
+`W` the start of the next word (the cell after the head, past blanks),
+else the head. -}
+vimCursor : Model -> Pos
+vimCursor m =
+    let
+        d = currentDoc m
+        h = d.sel.head
+        buf = d.buffer
+    in
+        if List.member m.lastAction [ "word_next", "long_word_next" ] then
+            let
+                n = S.nextPos buf h
+            in
+                if n == h then
+                    h
+
+                else
+                    Maybe.withDefault
+                        h
+                        (Motion.findFwd buf n (\c -> not (Motion.isBlank c)))
+
+        else
+            h
 
 
 -- ── Block (column) selection ───────────────────────────────────────
@@ -2863,19 +3031,19 @@ finishBlockInsert m =
 
 
 -- ── Vim operators ──────────────────────────────────────────────────
-{-| `d`, `c` and `y` wait for a motion (Vim) when nothing is selected: the
-selection is only the cursor, the key before did not select (`x`, `%`, `mi`),
-and neither extend mode, `V` nor a block is on.
-With an explicit selection they act on it at once (Helix). -}
+{-| `d`, `c` and `y` wait for a motion (Vim) only after a plain cursor move:
+the selection is one cell and not explicit (`Sel.explicit`), and neither
+extend mode, `V` nor a block is on. A selection made by a selecting command
+(`w`, `e`, `b`, `x`, `%`, `*`, `n`, a search, `f` / `t`, `mi`, a paste) is
+explicit even when it is one cell, and they act on it at once (Helix).
+docs/keys.md, "d, c and y: selection or motion". -}
 startsOperator : String -> Model -> Bool
 startsOperator action m =
     let
         d = currentDoc m
     in
         List.member action [ "delete", "change", "yank" ] && S.isCollapsed d.sel
-            -- `x` on an empty line selects it, though the selection is one
-            -- cell: that is an explicit selection.
-            && not (List.member m.lastAction objectMotions)
+            && not d.sel.explicit
             && not m.extend
             && not m.lineSelect
             && not m.block
@@ -2919,7 +3087,9 @@ linewiseMotions =
 `dh`, `dl`, `db`, `d0`, `d}`, `dF`, `dT`). -}
 exclusiveMotions : List String
 exclusiveMotions =
-    [ "move_left"
+    [ "vim_word_next"
+    , "vim_long_word_next"
+    , "move_left"
     , "move_right"
     , "word_prev"
     , "long_word_prev"
@@ -3018,6 +3188,35 @@ operatorKey o action k m =
                                         "select_around"
                             }
                 }
+
+        else if cursorBlank && (action == "word_next" || action == "long_word_next") then
+            -- `dw` / `cw` from a blank: Vim's `w` stops at the next word's
+            -- start, so only the blanks go (Helix's `w` would select the
+            -- word after them). On the last blanks of a line the operator
+            -- stops at the line end (Vim's special case for `w`).
+            let
+                long = action == "long_word_next"
+                c = d.sel.head
+                target =
+                    Maybe.withDefault
+                        c
+                        (walkSteps
+                            (\p -> Just (vimWordStart long d.buffer p))
+                            n
+                            c)
+                end =
+                    if target.line > c.line then
+                        pos c.line (S.lineLen c.line d.buffer)
+
+                    else
+                        target
+            in
+                plain
+                    (setDoc
+                        { d | sel = S.range c end }
+                        { m0
+                            | operator = Just { o | motion = "vim_" ++ action }
+                        })
 
         else if List.member action operatorMotions then
             let
@@ -3118,7 +3317,8 @@ finishOperator o m =
                         || List.member motion searchMotions
                         || (findLike && S.before target c)
             in
-                if List.member motion searchMotions && d.sel == S.single c then
+                if List.member motion searchMotions && S.isCollapsed d.sel
+                    && d.sel.head == c then
                     cancel
 
                 else if not exclusive then
@@ -3201,10 +3401,7 @@ rangeOperatorBase : Operator -> Pos -> Pos -> Model -> ( Model, List Effect )
 rangeOperatorBase o from to m =
     let
         d = currentDoc m
-        m1 =
-            setDoc
-                { d | sel = { anchor = from, head = to } }
-                { m | regName = o.reg }
+        m1 = setDoc { d | sel = S.range from to } { m | regName = o.reg }
         ( m2, effects ) = withRegister o.op (runAction o.op) m1
     in
         if o.op == "yank" then
@@ -3236,9 +3433,7 @@ linewiseOperatorBase o _ a0 b0 m =
         text = String.concat (List.map (\t -> t ++ "\n") lines)
         m1 =
             setDoc
-                { d
-                    | sel = { anchor = pos a 0, head = pos b (S.lineLen b buf) }
-                }
+                { d | sel = S.range (pos a 0) (pos b (S.lineLen b buf)) }
                 { m | regName = o.reg }
     in
         if o.op == "yank" then
@@ -3506,7 +3701,7 @@ runCounted n action m =
         in
             runAction
                 action
-                (setDoc { d | sel = { anchor = pos a 0, head = pos b 0 } } m)
+                (setDoc { d | sel = S.range (pos a 0) (pos b 0) } m)
 
     else if action == "paste_after" || action == "paste_before" then
         runAction action { m | register = String.repeat n m.register }
@@ -3571,22 +3766,7 @@ runCounted n action m =
                         Nothing
             -- The word motions only read the buffer and the head, so the
             -- count walks positions and builds the model once.
-            walk i p =
-                if i <= 0 then
-                    Just p
-
-                else
-                    case stepOf p of
-
-                        Just q ->
-                            if q == p then
-                                Just p
-
-                            else
-                                walk (i - 1) q
-
-                        Nothing ->
-                            Nothing
+            walk i p = walkSteps stepOf i p
             -- `w` / `W` with a large count on one line: walk an array of
             -- character kinds (one read of the line), then go on with the
             -- motion itself where the line ends.
@@ -3606,7 +3786,7 @@ runCounted n action m =
                 Just headPos ->
                     ( setDoc
                           { d1
-                              | sel = { anchor = anchor, head = headPos }
+                              | sel = S.range anchor headPos
                               , wantCol = headPos.col
                           }
                           m1
@@ -3618,12 +3798,7 @@ runCounted n action m =
                         ( m2, e2 ) = repeatAction (n - 1) action m1
                         d2 = currentDoc m2
                     in
-                        ( setDoc
-                              { d2
-                                  | sel =
-                                      { anchor = anchor, head = d2.sel.head }
-                              }
-                              m2
+                        ( setDoc { d2 | sel = S.range anchor d2.sel.head } m2
                         , e1 ++ e2
                         )
 
@@ -3649,69 +3824,103 @@ fastWordWalk long n buf p =
             let
                 cats =
                     Array.fromList (List.map (Motion.category long) chars)
-                len = Array.length cats
-                cat i = Maybe.withDefault (-1) (Array.get i cats)
-                firstFrom j f =
-                    if j >= len then
-                        Nothing
-
-                    else if f (cat j) then
-                        Just j
-
-                    else
-                        firstFrom (j + 1) f
-                stepAt i =
-                    if i + 1 >= len then
-                        Nothing
-
-                    else
-                        let
-                            start =
-                                if cat (i + 1) /= cat i then
-                                    i + 1
-
-                                else
-                                    i
-                            c0 = cat start
-                            endOfRun =
-                                if c0 == 0 then
-                                    Just start
-
-                                else
-                                    firstFrom (start + 1) (\c -> c /= c0)
-                        in
-                            case Maybe.andThen
-                                     (\e -> firstFrom e (\c -> c /= 0))
-                                     endOfRun of
-
-                                Just ws ->
-                                    if ws == start then
-                                        Just start
-
-                                    else
-                                        Just (ws - 1)
-
-                                Nothing ->
-                                    Nothing
-                go k i =
-                    if k <= 0 then
-                        ( i, 0 )
-
-                    else
-                        case stepAt i of
-
-                            Just j ->
-                                if j == i then
-                                    ( i, k )
-
-                                else
-                                    go (k - 1) j
-
-                            Nothing ->
-                                ( i, k )
-                ( col, left ) = go n p.col
+                ( col, left ) = fastWordGo cats (Array.length cats) n p.col
             in
                 ( pos p.line col, left )
+
+
+{-| Apply `stepOf` up to `i` times; stop when a step does not move.
+Top-level and tail-recursive: a count of millions runs at a constant stack. -}
+walkSteps : (Pos -> Maybe Pos) -> Int -> Pos -> Maybe Pos
+walkSteps stepOf i p =
+    if i <= 0 then
+        Just p
+
+    else
+        case stepOf p of
+
+            Just q ->
+                if q == p then
+                    Just p
+
+                else
+                    walkSteps stepOf (i - 1) q
+
+            Nothing ->
+                Nothing
+
+
+{-| The first index from `j` whose kind `f` accepts (constant stack). -}
+firstKindFrom : Array.Array Int -> Int -> Int -> (Int -> Bool) -> Maybe Int
+firstKindFrom cats len j f =
+    if j >= len then
+        Nothing
+
+    else if f (Maybe.withDefault (-1) (Array.get j cats)) then
+        Just j
+
+    else
+        firstKindFrom cats len (j + 1) f
+
+
+{-| One `w` step over an array of character kinds. -}
+fastWordStep : Array.Array Int -> Int -> Int -> Maybe Int
+fastWordStep cats len i =
+    let
+        cat j = Maybe.withDefault (-1) (Array.get j cats)
+    in
+        if i + 1 >= len then
+            Nothing
+
+        else
+            let
+                start =
+                    if cat (i + 1) /= cat i then
+                        i + 1
+
+                    else
+                        i
+                c0 = cat start
+                endOfRun =
+                    if c0 == 0 then
+                        Just start
+
+                    else
+                        firstKindFrom cats len (start + 1) (\c -> c /= c0)
+            in
+                case Maybe.andThen
+                         (\e -> firstKindFrom cats len e (\c -> c /= 0))
+                         endOfRun of
+
+                    Just ws ->
+                        if ws == start then
+                            Just start
+
+                        else
+                            Just (ws - 1)
+
+                    Nothing ->
+                        Nothing
+
+
+{-| `k` steps of `w` over the kinds: the column reached and the steps left. -}
+fastWordGo : Array.Array Int -> Int -> Int -> Int -> ( Int, Int )
+fastWordGo cats len k i =
+    if k <= 0 then
+        ( i, 0 )
+
+    else
+        case fastWordStep cats len i of
+
+            Just j ->
+                if j == i then
+                    ( i, k )
+
+                else
+                    fastWordGo cats len (k - 1) j
+
+            Nothing ->
+                ( i, k )
 
 
 {-| Run an action `n` times. It stops early when a run changes nothing (the
@@ -3774,34 +3983,59 @@ findCounted n kind ch m =
 
                 other ->
                     other
-        go i p =
-            if i >= n then
-                Just p
-
-            else
-                let
-                    k =
-                        if i == n - 1 then
-                            kind
-
-                        else
-                            hop
-                in
-                    case Motion.findChar k ch d.buffer p of
-
-                        Just q ->
-                            go (i + 1) q
-
-                        Nothing ->
-                            Nothing
     in
-        case go 0 h0 of
+        case findSteps n kind hop ch d.buffer 0 h0 of
 
             Just p ->
-                selectMotion { anchor = h0, head = p } m
+                selectMotion (S.range h0 p) m
 
             Nothing ->
                 fail ("\"" ++ ch ++ "\" not found on the line") m
+
+
+{-| Vim's `w` target from `p`: past the run under `p`, then past blanks
+(across lines); the buffer end if there is no next word. -}
+vimWordStart : Bool -> Buffer -> Pos -> Pos
+vimWordStart long buf p =
+    let
+        c0 = Motion.category long (Motion.charAt buf p)
+        p1 =
+            if c0 == 0 then
+                Just p
+
+            else
+                Motion.findFwd buf p (\ch -> Motion.category long ch /= c0)
+    in
+        Maybe.withDefault
+            (Motion.lastPos buf)
+            (Maybe.andThen
+                (\q -> Motion.findFwd buf q (\ch -> Motion.category long ch /= 0))
+                p1)
+
+
+{-| `n` finds of `ch` (the last one of kind `kind`, the others `hop`), from
+step `i` (constant stack). -}
+findSteps : Int -> FindKind -> FindKind -> String -> Buffer -> Int -> Pos -> Maybe Pos
+findSteps n kind hop ch buf i p =
+    if i >= n then
+        Just p
+
+    else
+        let
+            k =
+                if i == n - 1 then
+                    kind
+
+                else
+                    hop
+        in
+            case Motion.findChar k ch buf p of
+
+                Just q ->
+                    findSteps n kind hop ch buf (i + 1) q
+
+                Nothing ->
+                    Nothing
 
 
 -- ── Selection movement ─────────────────────────────────────────────
@@ -3814,7 +4048,7 @@ moveHead p m =
             { d
                 | sel =
                     if m.extend then
-                        { anchor = d.sel.anchor, head = p }
+                        S.range d.sel.anchor p
 
                     else
                         S.single p
@@ -3831,7 +4065,7 @@ selectMotion s m =
             { d
                 | sel =
                     if m.extend then
-                        { anchor = d.sel.anchor, head = s.head }
+                        S.range d.sel.anchor s.head
 
                     else
                         s
@@ -3858,7 +4092,7 @@ moveVertical delta m =
                     { x
                         | sel =
                             if m.extend then
-                                { anchor = x.sel.anchor, head = p }
+                                S.range x.sel.anchor p
 
                             else
                                 S.single p
@@ -3952,7 +4186,7 @@ screenMove down m =
             { d
                 | sel =
                     if m.extend then
-                        { anchor = d.sel.anchor, head = p }
+                        S.range d.sel.anchor p
 
                     else
                         S.single p
@@ -4473,9 +4707,9 @@ runAction action m =
                             (\x ->
                                 { x
                                     | sel =
-                                        { anchor = pos 0 0
-                                        , head = Motion.lastPos x.buffer
-                                        }
+                                        S.range
+                                            (pos 0 0)
+                                            (Motion.lastPos x.buffer)
                                 })
                             m)
 
@@ -4799,7 +5033,7 @@ doFind kind ch m =
         case Motion.findChar kind ch d.buffer h of
 
             Just p ->
-                selectMotion { anchor = h, head = p } m
+                selectMotion (S.range h p) m
 
             Nothing ->
                 fail ("\"" ++ ch ++ "\" not found on the line") m
@@ -4837,9 +5071,9 @@ awaitKey aw ch n m =
                                     (setDoc
                                         { d
                                             | sel =
-                                                { anchor = pos h.line 0
-                                                , head = pos last 0
-                                                }
+                                                S.range
+                                                    (pos h.line 0)
+                                                    (pos last 0)
                                         }
                                         m)
                             d2 = currentDoc m2
@@ -4885,12 +5119,11 @@ awaitKey aw ch n m =
                                         (setDoc
                                             { d
                                                 | sel =
-                                                    { anchor = h
-                                                    , head =
-                                                        pos
+                                                    S.range
+                                                        h
+                                                        (pos
                                                             h.line
-                                                            (h.col + n - 1)
-                                                    }
+                                                            (h.col + n - 1))
                                             }
                                             m)
                                 d2 = currentDoc m2
@@ -5032,10 +5265,14 @@ selectLine down m =
                 last = Buffer.lineCount buf - 1
                 from = S.selFrom d.sel
                 to = S.selTo d.sel
+                -- The selection already covers whole lines, so `x` takes in
+                -- one more. A plain cursor on an empty line is not a line
+                -- selection yet: the first `x` selects that line only.
                 full =
                     from.col == 0 && to.col >= S.lineLen to.line buf
                         && not
                                (S.isCollapsed d.sel && S.lineLen to.line buf > 0)
+                        && (d.sel.explicit || not (S.isCollapsed d.sel))
                 ( a, b ) =
                     if not full then
                         ( from.line, to.line )
@@ -5047,16 +5284,10 @@ selectLine down m =
                         ( max 0 (from.line - 1), to.line )
             in
                 if down then
-                    { d
-                        | sel =
-                            { anchor = pos a 0, head = pos b (S.lineLen b buf) }
-                    }
+                    { d | sel = S.range (pos a 0) (pos b (S.lineLen b buf)) }
 
                 else
-                    { d
-                        | sel =
-                            { anchor = pos b (S.lineLen b buf), head = pos a 0 }
-                    })
+                    { d | sel = S.range (pos b (S.lineLen b buf)) (pos a 0) })
         m
 
 
@@ -5182,12 +5413,7 @@ pasteText after text m =
                     at
             headPos = S.prevPos buf2 end
         in
-            setDoc
-                (change
-                    buf2
-                    { anchor = anchor, head = S.maxPos anchor headPos }
-                    d)
-                m
+            setDoc (change buf2 (S.range anchor (S.maxPos anchor headPos)) d) m
 
 
 replaceChars : String -> Model -> Model
@@ -5334,9 +5560,10 @@ toggleComment m =
                 S.single (S.clampNormal b2 (moved d.sel.head))
 
             else
-                { anchor = S.clampPos b2 (moved d.sel.anchor)
-                , head = S.clampPos b2 (moved d.sel.head)
-                }
+                S.withEnds
+                    (S.clampPos b2 (moved d.sel.anchor))
+                    (S.clampPos b2 (moved d.sel.head))
+                    d.sel
     in
         if old == new then
             m
@@ -5412,7 +5639,7 @@ indentLines right m =
         fix p = S.clampPos buf2 p
     in
         setDoc
-            (change buf2 { anchor = fix d.sel.anchor, head = fix d.sel.head } d)
+            (change buf2 (S.withEnds (fix d.sel.anchor) (fix d.sel.head) d.sel) d)
             m
 
 
@@ -5572,7 +5799,7 @@ surroundAdd ch m =
         closeAt =
             pos to.line (min (S.lineLen to.line buf2) (to.col + shift))
     in
-        setDoc (change buf2 { anchor = from, head = closeAt } d) m
+        setDoc (change buf2 (S.range from closeAt) d) m
 
 
 surroundReplace : String -> Maybe String -> Model -> Model
@@ -5634,10 +5861,7 @@ searchNext forward m =
                         endP = pos p.line (p.col + len - 1)
                         m3 =
                             setDoc
-                                { d
-                                    | sel = { anchor = p, head = endP }
-                                    , wantCol = endP.col
-                                }
+                                { d | sel = S.range p endP, wantCol = endP.col }
                                 m2
                     in
                         if wrapped then
@@ -5674,66 +5898,69 @@ matcher needle =
 findText : Bool -> String -> Buffer -> Pos -> Maybe ( ( Pos, Int ), Bool )
 findText forward needle buf from =
     let
-        count = Buffer.lineCount buf
         find = matcher needle
-        inLine l pred =
-            List.filter (\( c, _ ) -> pred c) (find (Buffer.get l buf))
-        fwd i =
-            if i >= count then
-                wrapFwd 0
-
-            else
-                case inLine i (\c -> i /= from.line || c > from.col) of
-
-                    ( c, len ) :: _ ->
-                        Just ( ( pos i c, len ), False )
-
-                    [] ->
-                        fwd (i + 1)
-        wrapFwd i =
-            if i > from.line then
-                Nothing
-
-            else
-                case inLine i (\c -> i /= from.line || c <= from.col) of
-
-                    ( c, len ) :: _ ->
-                        Just ( ( pos i c, len ), True )
-
-                    [] ->
-                        wrapFwd (i + 1)
-        bwd i =
-            if i < 0 then
-                wrapBwd (count - 1)
-
-            else
-                case List.reverse
-                         (inLine i (\c -> i /= from.line || c < from.col)) of
-
-                    ( c, len ) :: _ ->
-                        Just ( ( pos i c, len ), False )
-
-                    [] ->
-                        bwd (i - 1)
-        wrapBwd i =
-            if i < from.line then
-                Nothing
-
-            else
-                case List.reverse
-                         (inLine i (\c -> i /= from.line || c >= from.col)) of
-
-                    ( c, len ) :: _ ->
-                        Just ( ( pos i c, len ), True )
-
-                    [] ->
-                        wrapBwd (i - 1)
     in
         if forward then
-            fwd from.line
+            findTextFwd find buf from False from.line
 
         else
-            bwd from.line
+            findTextBwd find buf from False from.line
+
+
+{-| The first match at line `i` or after (then from the top, `wrapped`, up to
+the start line). Top-level and tail-recursive: constant stack over any
+number of lines. -}
+findTextFwd : (String -> List ( Int, Int )) -> Buffer -> Pos -> Bool -> Int -> Maybe ( ( Pos, Int ), Bool )
+findTextFwd find buf from wrapped i =
+    if not wrapped && i >= Buffer.lineCount buf then
+        findTextFwd find buf from True 0
+
+    else if wrapped && i > from.line then
+        Nothing
+
+    else
+        let
+            ok c =
+                if wrapped then
+                    i /= from.line || c <= from.col
+
+                else
+                    i /= from.line || c > from.col
+        in
+            case List.filter (\( c, _ ) -> ok c) (find (Buffer.get i buf)) of
+
+                ( c, len ) :: _ ->
+                    Just ( ( pos i c, len ), wrapped )
+
+                [] ->
+                    findTextFwd find buf from wrapped (i + 1)
+
+
+findTextBwd : (String -> List ( Int, Int )) -> Buffer -> Pos -> Bool -> Int -> Maybe ( ( Pos, Int ), Bool )
+findTextBwd find buf from wrapped i =
+    if not wrapped && i < 0 then
+        findTextBwd find buf from True (Buffer.lineCount buf - 1)
+
+    else if wrapped && i < from.line then
+        Nothing
+
+    else
+        let
+            ok c =
+                if wrapped then
+                    i /= from.line || c >= from.col
+
+                else
+                    i /= from.line || c < from.col
+        in
+            case List.reverse
+                     (List.filter (\( c, _ ) -> ok c) (find (Buffer.get i buf))) of
+
+                ( c, len ) :: _ ->
+                    Just ( ( pos i c, len ), wrapped )
+
+                [] ->
+                    findTextBwd find buf from wrapped (i - 1)
 
 
 -- ── Insert mode ────────────────────────────────────────────────────
@@ -9686,10 +9913,7 @@ replaceTarget name target text m =
                             say
                                 (name ++ ": replaced")
                                 (setDoc
-                                    (change
-                                        buf2
-                                        { anchor = target.from, head = headPos }
-                                        d)
+                                    (change buf2 (S.range target.from headPos) d)
                                     m)
 
         [] ->
@@ -10141,6 +10365,41 @@ serverCan f d m =
 
         Nothing ->
             False
+
+
+{-| A waiting Vim operator as the keys that started it (`d`, `2c`, `y`),
+for the MCP `pending` field. Empty when no operator waits. -}
+operatorPending : Model -> List String
+operatorPending m =
+    case m.operator of
+
+        Just o ->
+            let
+                key =
+                    case o.op of
+
+                        "delete" ->
+                            "d"
+
+                        "change" ->
+                            "c"
+
+                        "yank" ->
+                            "y"
+
+                        other ->
+                            other
+                count =
+                    if o.count > 0 then
+                        String.fromInt o.count
+
+                    else
+                        ""
+            in
+                [ count ++ key ]
+
+        Nothing ->
+            []
 
 
 lspPendingCount : Model -> Int
