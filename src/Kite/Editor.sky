@@ -12,6 +12,7 @@ module Kite.Editor exposing
     , Model
     , Msg(..)
     , PromptKind(..)
+    , Replay(..)
     , Purpose(..)
     , Target
     , bodyRows
@@ -236,6 +237,17 @@ type Effect
     | EditFile { path : String, edits : List TextEdit, encoding : String }
     | Later { ms : Int, msg : Msg }
 
+{-| One step of a change that `.` repeats. A key pressed outside Insert mode
+replays as that key. In Insert mode the step is what the key did, so a repeat
+does exactly what was done: a key typed as text (`Typed`, also a key that
+waited for a sequence and was then typed), text pasted (`Paste`), or a
+`[keys.insert]` sequence that ran its action (`InsertSeq action lastKey`). -}
+type Replay
+    = Key String
+    | Typed String
+    | Paste String
+    | InsertSeq String String
+
 type Msg
     = KeyPress String
     | TypedKey String
@@ -279,12 +291,12 @@ type alias Model =
     , searchFwd : Bool
     , jumpBack : List Jump
     , jumpFwd : List Jump
-    , lastChange : List String
-    , recording : List String
+    , lastChange : List Replay
+    , recording : List Replay
     , recordFrom : ( Int, Int )
     , noRecord : Bool
     , lastAction : String
-    , selectKeys : List String
+    , selectKeys : List Replay
     , replaying : Bool
     , insertBase : Int
     , quit : Bool
@@ -728,13 +740,17 @@ handleKeyBy dispatch k model =
 
             else if starting then
                 { model
-                    | recording = [ k ]
+                    | recording = [ Key k ]
                     , recordFrom = docStamp model
                     , noRecord = False
                 }
 
+            else if model.mode == Insert then
+                -- Insert mode records what the key did (`record`), not the key.
+                model
+
             else
-                { model | recording = model.recording ++ [ k ] }
+                { model | recording = model.recording ++ [ Key k ] }
         m2 =
             if starting then
                 { m1 | message = "", isError = False }
@@ -2358,9 +2374,9 @@ repeatChange m =
             keys = m.lastChange
             ( m2, effects ) =
                 List.foldl
-                    (\k ( acc, effs ) ->
+                    (\r ( acc, effs ) ->
                         let
-                            ( next, e ) = handleKey k acc
+                            ( next, e ) = replayStep r acc
                         in
                             ( next, effs ++ e ))
                     ( { m | replaying = True }, [] )
@@ -2369,6 +2385,39 @@ repeatChange m =
             ( { m2 | replaying = False, noRecord = True, lastChange = keys }
             , effects
             )
+
+
+replayStep : Replay -> Model -> ( Model, List Effect )
+replayStep r m =
+    case r of
+
+        Key k ->
+            handleKey k m
+
+        Typed k ->
+            step (TypedKey k) m
+
+        Paste text ->
+            step (Pasted text) m
+
+        InsertSeq action k ->
+            if m.mode == Insert then
+                afterInsertKey
+                    k
+                    (insertAction action { m | insertPending = [] })
+
+            else
+                plain m
+
+
+{-| Add a step to the change being recorded (not while `.` replays one). -}
+record : Replay -> Model -> Model
+record r m =
+    if m.replaying then
+        m
+
+    else
+        { m | recording = m.recording ++ [ r ] }
 
 
 openLine : Bool -> Model -> Model
@@ -2607,7 +2656,11 @@ insertKey k m =
                 Just action ->
                     afterInsertKey
                         k
-                        (insertAction action { m | insertPending = [] })
+                        (insertAction
+                            action
+                            (record
+                                (InsertSeq action k)
+                                { m | insertPending = [] }))
 
                 Nothing ->
                     let
@@ -2641,7 +2694,15 @@ flushInsertPending m =
 
 
 insertKeyOne : String -> Model -> ( Model, List Effect )
-insertKeyOne k m =
+insertKeyOne k m0 =
+    let
+        m = record (Typed k) m0
+    in
+        insertKeyOneBy k m
+
+
+insertKeyOneBy : String -> Model -> ( Model, List Effect )
+insertKeyOneBy k m =
     case m.completion of
 
         Just c ->
@@ -2868,7 +2929,8 @@ onPaste text m =
                 d = currentDoc m
                 ( b2, p ) = S.insertAt d.sel.head text d.buffer
             in
-                plain (setDoc (modify b2 (S.single p) d) m)
+                plain
+                    (setDoc (modify b2 (S.single p) d) (record (Paste text) m))
 
         Prompt _ ->
             plain { m | prompt = m.prompt ++ String.replace "\n" " " text }

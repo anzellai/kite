@@ -779,6 +779,7 @@ tests =
     , Test.suite "comments and Ctrl-C" commentTests
     , Test.suite "paths, quit, messages, binary, wide" miscTests
     , Test.suite "Insert-mode key sequences" sequenceTests
+    , Test.suite "repeat with ." repeatTests
     ]
 
 
@@ -902,4 +903,86 @@ sequenceTests =
                   m = run "ixjk.." (jk "abc\n")
               in
                   Test.equal ( Normal, [ "xxxabc" ] ) ( m.mode, lines m ))
+    ]
+
+
+typedText : String -> E.Model -> E.Model
+typedText text m =
+    List.foldl
+        (\c acc -> Tuple.first (E.update (TypedKey (String.fromChar c)) acc))
+        m
+        (String.toList text)
+
+
+msgs : List Msg -> E.Model -> E.Model
+msgs list m =
+    List.foldl (\msg acc -> Tuple.first (E.update msg acc)) m list
+
+
+repeatTests : List Test
+repeatTests =
+    [ Test.test
+          ". repeats typed text as text, not as an Insert-mode sequence"
+          (\_ ->
+              let
+                  typed =
+                      run "<esc>." (typedText "jk" (run "i" (jk "abc\n")))
+                  plainKeys = run "ijk<esc>." (start "abc\n")
+              in
+                  Test.equal
+                      ( Normal, lines plainKeys )
+                      ( typed.mode, lines typed ))
+    , Test.test
+          ". repeats a j the timeout typed as text"
+          (\_ ->
+              let
+                  ( m1, effs ) = press "ij" (jk "abc\n")
+              in
+                  case timeoutOf effs of
+
+                      Just ( _, msg ) ->
+                          let
+                              ( m2, _ ) = E.update msg m1
+                              m3 = run "k<esc>." m2
+                              plainKeys = run "ijk<esc>." (start "abc\n")
+                          in
+                              Test.equal
+                                  ( Normal, lines plainKeys )
+                                  ( m3.mode, lines m3 )
+
+                      Nothing ->
+                          Test.fail "expected a Later effect")
+    , Test.test
+          ". repeats text pasted in Insert mode"
+          (\_ ->
+              let
+                  m =
+                      run
+                          "<esc>."
+                          (msgs [ Pasted "xy" ] (run "i" (start "abc\n")))
+                  plainKeys = run "ixy<esc>." (start "abc\n")
+              in
+                  Test.equal ( Normal, lines plainKeys ) ( m.mode, lines m ))
+    , Test.test
+          ". repeats a waiting j that a paste flushed"
+          (\_ ->
+              let
+                  m =
+                      run "<esc>." (msgs [ Pasted "x" ] (run "ij" (jk "abc\n")))
+                  plainKeys = run "ijx<esc>." (start "abc\n")
+              in
+                  Test.equal ( Normal, lines plainKeys ) ( m.mode, lines m ))
+    , Test.test
+          ". repeats typed text with a newline"
+          (\_ ->
+              let
+                  m =
+                      run
+                          "<esc>."
+                          (msgs
+                              [ TypedKey "a", Pasted "\n", TypedKey "b" ]
+                              (run "i" (start "abc\n")))
+                  plainKeys = run "ia<ret>b<esc>." (start "abc\n")
+              in
+                  Test.equal ( Normal, lines plainKeys ) ( m.mode, lines m ))
     ]

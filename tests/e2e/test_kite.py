@@ -1201,6 +1201,25 @@ def insert_sequence_jk():
         eq((s["mode"], k.text()), ("normal", "jxjkjjabc\n"), "the type tool inserts text exactly")
 
 
+@test
+def repeat_typed_text():
+    cfg = '[keys.insert]\n"j k" = "normal_mode"\n'
+    with eof_ctx("abc\n") as k:
+        k.keys("ijk<esc>.")
+        want = k.text()
+    with eof_ctx("abc\n", config=cfg) as k:
+        k.call("type", text="jk")
+        s = k.keys(".")
+        eq((s["mode"], k.text()), ("normal", want), ". repeats typed jk as text")
+    with eof_ctx("abc\n") as k:
+        k.keys("ix<ret>y<esc>.")
+        want = k.text()
+    with eof_ctx("abc\n") as k:
+        k.call("type", text="x\ny")
+        s = k.keys(".")
+        eq((s["mode"], k.text()), ("normal", want), ". repeats typed text with a newline")
+
+
 def main():
     global BINARY
     BINARY = os.path.abspath(sys.argv[1])
