@@ -129,11 +129,14 @@ type Await
     | AwaitMacroRecord
     | AwaitMacroPlay
 
+{-| One undo (or redo) step. `weight` estimates the lines this state holds
+that the next state does not share (see `undoBudget`). -}
 type alias Snap =
     { buffer : Buffer
     , sel : Sel
     , version : Int
     , crlf : Bool
+    , weight : Int
     }
 
 {-| What Kite knows of a file on disk: its modification time (ms), its size
@@ -214,6 +217,8 @@ type alias Doc =
     , sel : Sel
     , undo : List Snap
     , undoCount : Int
+    , undoWeight : Int
+    , pending : Int
     , redo : List Snap
     , version : Int
     , maxVersion : Int
@@ -725,6 +730,17 @@ undoLimit =
     1000
 
 
+{-| The undo history of a buffer keeps at most this many lines that the
+current text does not share (an edit copies only the chunks it touches, so a
+small edit costs one chunk; a change of every line costs every line). The
+oldest steps go first; the newest step always stays. On a 1,000,000-line file
+a change of the whole text can be undone once, and the history never holds
+many copies of the text. -}
+undoBudget : Int
+undoBudget =
+    1000000
+
+
 -- ── Init ───────────────────────────────────────────────────────────
 newDoc : Int -> String -> Buffer -> Bool -> Bool -> Doc
 newDoc id path buffer finalNewline isNew =
@@ -734,6 +750,8 @@ newDoc id path buffer finalNewline isNew =
     , sel = S.at 0 0
     , undo = []
     , undoCount = 0
+    , undoWeight = 0
+    , pending = 0
     , redo = []
     , version = 0
     , maxVersion = 0
@@ -5125,24 +5143,75 @@ goJump j m =
 snapshot : Doc -> Doc
 snapshot d =
     let
-        trimmed =
-            if d.undoCount >= undoLimit then
-                List.take (undoLimit - 1) d.undo
+        -- The edits since the newest step belong to it: its text is what
+        -- the buffer was before them.
+        undo1 =
+            case d.undo of
 
-            else
-                d.undo
+                s :: rest ->
+                    { s | weight = s.weight + settled d.pending } :: rest
+
+                [] ->
+                    []
+        snap =
+            { buffer = d.buffer
+            , sel = d.sel
+            , version = d.version
+            , crlf = d.crlf
+            , weight = 0
+            }
+        kept = trimUndo (List.take (undoLimit - 1) undo1)
     in
         { d
-            | undo =
-                { buffer = d.buffer
-                , sel = d.sel
-                , version = d.version
-                , crlf = d.crlf
-                }
-                    :: trimmed
-            , undoCount = min undoLimit (d.undoCount + 1)
+            | undo = snap :: kept.steps
+            , undoCount = kept.count + 1
+            , undoWeight = kept.weight
+            , pending = 0
             , redo = []
         }
+
+
+{-| Keep the newest older steps whose weights fit `undoBudget` (the step
+being pushed always stays, so one `u` always works). -}
+trimUndo : List Snap -> { steps : List Snap, count : Int, weight : Int }
+trimUndo steps =
+    let
+        go rest acc n w =
+            case rest of
+
+                [] ->
+                    { steps = List.reverse acc, count = n, weight = w }
+
+                s :: more ->
+                    if w + s.weight > undoBudget then
+                        { steps = List.reverse acc, count = n, weight = w }
+
+                    else
+                        go more (s :: acc) (n + 1) (w + s.weight)
+    in
+        go steps [] 0 0
+
+
+settled : Int -> Int
+settled pending =
+    if pending > 0 then
+        pending + Buffer.targetChunk
+
+    else
+        0
+
+
+editWeight : Buffer -> Buffer -> Int
+editWeight old new =
+    case Buffer.changesSince (Buffer.stamp old) (Buffer.sig old) new of
+
+        Just changes ->
+            min
+                (Buffer.lineCount old + Buffer.lineCount new)
+                (List.foldl (\c acc -> acc + max c.removed c.added) 0 changes)
+
+        Nothing ->
+            Buffer.lineCount old
 
 
 {-| Change the text without an undo step (inside an insert session). -}
@@ -5150,6 +5219,7 @@ modify : Buffer -> Sel -> Doc -> Doc
 modify buffer sel d =
     { d
         | buffer = buffer
+        , pending = d.pending + editWeight d.buffer buffer
         , sel = sel
         , version = d.maxVersion + 1
         , maxVersion = d.maxVersion + 1
@@ -5184,8 +5254,12 @@ leaveInsert m00 =
             if d.version == m.insertBase then
                 case d.undo of
 
-                    _ :: rest ->
-                        { d | undo = rest, undoCount = max 0 (d.undoCount - 1) }
+                    s :: rest ->
+                        { d
+                            | undo = rest
+                            , undoCount = max 0 (d.undoCount - 1)
+                            , undoWeight = max 0 (d.undoWeight - s.weight)
+                        }
 
                     [] ->
                         d
@@ -6698,11 +6772,14 @@ undo m =
                         , crlf = s.crlf
                         , undo = rest
                         , undoCount = max 0 (d.undoCount - 1)
+                        , undoWeight = max 0 (d.undoWeight - s.weight)
+                        , pending = 0
                         , redo =
                             { buffer = d.buffer
                             , sel = d.sel
                             , version = d.version
                             , crlf = d.crlf
+                            , weight = s.weight + settled d.pending
                             }
                                 :: d.redo
                     }
@@ -6732,9 +6809,12 @@ redo m =
                             , sel = d.sel
                             , version = d.version
                             , crlf = d.crlf
+                            , weight = s.weight
                             }
                                 :: d.undo
                         , undoCount = d.undoCount + 1
+                        , undoWeight = d.undoWeight + s.weight
+                        , pending = 0
                     }
                     (dropStepClosers d.id m)
 

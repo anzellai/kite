@@ -326,6 +326,35 @@ countTests =
     ]
 
 
+{-| The undo history holds at most `undoBudget` unshared lines: a change of
+every line of a 400,000-line buffer, four times, keeps three steps (the
+newest and the two older ones that fit), and the oldest goes. -}
+undoBudgetTests : List Test
+undoBudgetTests =
+    [ Test.test
+          "whole-text changes keep the history within its budget"
+          (\_ ->
+              let
+                  m0 = start (String.repeat 400000 "x\n")
+                  m4 = run "gggUGggguGgggUGggguG" m0
+                  ( m7, _ ) = press "uuu" m4
+                  ( m8, _ ) = press "u" m7
+              in
+                  Test.equal
+                      ( Just "X", "already at the oldest change", Just "X" )
+                      ( List.head (lines m7), m8.message, List.head (lines m8) ))
+    , Test.test
+          "small edits keep every step"
+          (\_ ->
+              let
+                  m0 = start sample
+                  m1 = run (String.repeat 300 "ix<esc>") m0
+                  m2 = run (String.repeat 300 "u") m1
+              in
+                  Test.equal (lines m0) (lines m2))
+    ]
+
+
 commentTests : List Test
 commentTests =
     [ Test.test
@@ -794,6 +823,7 @@ tests =
           ]
     , Test.suite "counts" countTests
     , Test.suite "comments and Ctrl-C" commentTests
+    , Test.suite "undo history budget" undoBudgetTests
     , Test.suite "paths, quit, messages, binary, wide" miscTests
     , Test.suite "Insert-mode key sequences" sequenceTests
     , Test.suite "repeat with ." repeatTests
