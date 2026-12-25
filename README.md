@@ -49,6 +49,10 @@ that binary with the pinned tools (fd, rg, sd, gopls) first on `PATH`.
 `scripts/install.sh` builds and copies the binary to `~/.local/bin/kite`
 (`$KITE_INSTALL_DIR` changes the directory).
 
+`kite DIR` (and `kite .`, `:e DIR`) opens the file tree rooted at the
+directory, as `hx .` and `nvim .` do. The file picker (SPC f) and grep
+(SPC /) then search under that directory.
+
 `kite --help` and `kite --version` print and exit, with or without a terminal.
 Without a terminal (stdin a pipe or a file) `kite FILE` says to use
 `kite mcp`.

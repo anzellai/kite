@@ -125,9 +125,29 @@ readLoaded : String -> E.StoreQuery -> Task Error E.Loaded
 readLoaded path store =
     let
         there <- exists path
-        recover <- storeFiles store
+        dir <-
+            if there then
+                File.isDir path |> Task.onError (\_ -> Task.succeed False)
+
+            else
+                Task.succeed False
+        recover <-
+            if dir then
+                Task.succeed []
+
+            else
+                storeFiles store
     in
-        if there then
+        if dir then
+            Task.succeed
+                { text = Nothing
+                , stamp = Nothing
+                , writable = True
+                , recover = []
+                , isDir = True
+                }
+
+        else if there then
             let
                 text <- File.readFile path
                 info <- File.stat path
@@ -147,6 +167,7 @@ readLoaded path store =
                             }
                     , writable = ownerWritable info.mode
                     , recover = recover
+                    , isDir = False
                     }
 
         else
@@ -155,6 +176,7 @@ readLoaded path store =
                 , stamp = Nothing
                 , writable = True
                 , recover = recover
+                , isDir = False
                 }
 
 

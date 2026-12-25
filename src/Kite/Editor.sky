@@ -138,6 +138,7 @@ type alias Loaded =
     , stamp : Maybe Stamp
     , writable : Bool
     , recover : List StoreFile
+    , isDir : Bool
     }
 
 {-| A file of another instance in the recovery store: its path, its raw text,
@@ -2113,7 +2114,9 @@ runAction action m =
                     plain { m | mode = Prompt CommandPrompt, prompt = "" }
 
                 "file_picker" ->
-                    ( say "listing files…" m, [ filesEffect "files" "." ] )
+                    ( say "listing files…" m
+                    , [ filesEffect "files" m.tree.root ]
+                    )
 
                 "file_picker_dir" ->
                     let
@@ -3384,7 +3387,7 @@ promptKey kind k m =
 
                         else
                             ( say ("grep " ++ text ++ "…") m2
-                            , [ grepEffect text ]
+                            , [ grepEffect m2.tree.root text ]
                             )
 
                     RenamePrompt ->
@@ -4375,7 +4378,12 @@ onFileRead t result m =
         t
         (Result.map
             (\text ->
-                { text = text, stamp = Nothing, writable = True, recover = [] })
+                { text = text
+                , stamp = Nothing
+                , writable = True
+                , recover = []
+                , isDir = False
+                })
             result)
         m
 
@@ -4467,7 +4475,11 @@ onFileLoadedBody t result m0 =
                 case result of
 
                     Ok loaded ->
-                        fileLoaded t loaded m0.bootFiles m
+                        if loaded.isDir then
+                            openDir t.path m
+
+                        else
+                            fileLoaded t loaded m0.bootFiles m
 
                     Err e ->
                         plain
@@ -4475,6 +4487,27 @@ onFileLoadedBody t result m0 =
                                 ("cannot open " ++ t.path ++ ": "
                                     ++ Error.toString e)
                                 m)
+
+
+{-| A directory opens as the file tree rooted there, as in `hx .` and
+`nvim .`: the tree shows and takes the focus, and the file picker (SPC f) and
+grep (SPC /) search under it from then on. Open buffers keep their paths. -}
+openDir : String -> Model -> ( Model, List Effect )
+openDir path m =
+    let
+        root =
+            if path == "" then
+                "."
+
+            else
+                path
+        t = Tree.closed root
+    in
+        ( say
+              ("tree: " ++ root ++ " (SPC f and SPC / search here)")
+              { m | tree = { t | visible = True, focused = True } }
+        , [ ListDir root ]
+        )
 
 
 {-| "1 line", "2 lines". -}
@@ -5458,15 +5491,15 @@ filesEffect title dir =
         ""
 
 
-grepEffect : String -> Effect
-grepEffect pattern =
+grepEffect : String -> String -> Effect
+grepEffect dir pattern =
     shellEffect
         (GrepPicker pattern)
         "sh"
         [ "-c"
-        , "if command -v rg >/dev/null 2>&1; then rg --vimgrep --smart-case --max-columns 300 --max-columns-preview -- \"$KITE_ARGS\" .; else grep -rnI -- \"$KITE_ARGS\" .; fi"
+        , "if command -v rg >/dev/null 2>&1; then rg --vimgrep --smart-case --max-columns 300 --max-columns-preview -- \"$KITE_ARGS\" \"$KITE_DIR\"; else grep -rnI -- \"$KITE_ARGS\" \"$KITE_DIR\"; fi"
         ]
-        [ ( "KITE_ARGS", pattern ) ]
+        [ ( "KITE_ARGS", pattern ), ( "KITE_DIR", dir ) ]
         ""
 
 
