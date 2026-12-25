@@ -867,6 +867,14 @@ sequenceTests =
                       Nothing ->
                           Test.fail "expected a Later effect")
     , Test.test
+          "a waiting j goes in before a paste"
+          (\_ ->
+              let
+                  m1 = run "ij" (jk "abc\n")
+                  ( m2, _ ) = E.update (Pasted "x") m1
+              in
+                  Test.equal [ "jxabc" ] (lines m2))
+    , Test.test
           "without the binding, j k is text"
           (\_ ->
               let

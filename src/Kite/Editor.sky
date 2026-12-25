@@ -546,7 +546,16 @@ step msg m =
                 m
 
         Pasted text ->
-            onPaste text m
+            if m.mode == Insert && not (List.isEmpty m.insertPending) then
+                -- A key that waits for a sequence goes in before the paste.
+                let
+                    ( m2, e1 ) = flushInsertPending m
+                    ( m3, e2 ) = onPaste text m2
+                in
+                    ( m3, e1 ++ e2 )
+
+            else
+                onPaste text m
 
         OpenPath path ->
             openTarget path m
