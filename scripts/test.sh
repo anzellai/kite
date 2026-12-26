@@ -43,8 +43,12 @@ echo "== key profile vim: operators, counts, registers, Visual modes, leader key
 python3 -B -I tests/e2e/test_profile_vim.py kite-out/kite
 echo "== typing code: nested closers, blank lines, indent rules, continuation (kite mcp)"
 python3 -B -I tests/e2e/test_indent.py kite-out/kite
-echo "== kite upgrade against a local fake release (no network)"
+echo "== kite upgrade against a local fake release (no network): the running copy is replaced, nothing else"
 python3 -B -I tests/e2e/test_upgrade.py kite-out/kite
+echo "== a paste over 1 MiB in 1 MiB pieces is one paste and one undo step (kite mcp)"
+python3 -B -I tests/e2e/test_paste.py kite-out/kite
+echo "== kite --health and :health"
+python3 -B -I tests/e2e/test_health.py kite-out/kite
 echo "== language servers end-to-end (kite mcp + gopls, sky lsp, pylsp)"
 python3 -B -I tests/e2e/test_lsp.py kite-out/kite
 echo "== terminal smoke test (pty)"

@@ -23,7 +23,9 @@ import Std.Sync as Sync exposing (Mutex, Ref)
 import Kite.Buffer as Buffer
 import Kite.Boot as Boot
 import Kite.Editor as E
+import Kite.Config as Config
 import Kite.Effects as Effects
+import Kite.Health as Health
 import Kite.Keymap as Keymap
 import Kite.Lsp.Frame as Frame
 import Kite.Lsp.Host as Host
@@ -793,6 +795,7 @@ usage =
         , "  kite mcp [--config FILE] [FILE...]         serve the editor over MCP on stdio"
         , ""
         , "  kite upgrade [--check]                     install the latest release (also: kite update)"
+        , "  kite --health [--config FILE]              the tools, language servers, config and keys Kite found (also :health)"
         , "  kite --version | --help"
         , ""
         , "Config: --config, $KITE_CONFIG, $XDG_CONFIG_HOME/kite/kite.toml, ~/.config/kite/kite.toml"
@@ -824,6 +827,9 @@ main =
             "--version" :: _ ->
                 Io.writeStdout ("kite " ++ Version.version ++ "\n")
 
+            "--health" :: rest ->
+                health rest
+
             "-V" :: _ ->
                 Io.writeStdout ("kite " ++ Version.version ++ "\n")
 
@@ -838,6 +844,37 @@ main =
                         Io.writeStderr
                             "kite needs a terminal; use `kite mcp` for scripting (kite --help)\n"
                             |> Task.andThen (\_ -> System.exit 2)
+
+
+{-| `kite --health`: the report of `Kite.Health` on stdout. A config file
+that cannot be read is an error (exit 1). -}
+health : List String -> Task Error ()
+health rest =
+    let
+        args = Boot.parseArgs rest { files = [], config = "" }
+        r <-
+            (let
+                path <- Boot.configPath args.config
+                text <-
+                    if path == "" then
+                        Task.succeed ""
+
+                    else
+                        File.readFile path
+                config = Config.fromText text
+                found <- Health.findCommands (Health.commandsToFind config)
+            in
+                Task.succeed (Health.report config path found))
+                |> Task.toResult
+    in
+        case r of
+
+            Ok text ->
+                Io.writeStdout text
+
+            Err e ->
+                Io.writeStderr ("kite --health: " ++ Error.toString e ++ "\n")
+                    |> Task.andThen (\_ -> System.exit 1)
 
 
 upgrade : List String -> Task Error ()

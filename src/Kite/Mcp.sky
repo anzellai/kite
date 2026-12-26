@@ -1046,6 +1046,30 @@ schema props required =
         ]
 
 
+{-| The pieces a terminal delivers a paste in: at most 1 MiB each (here 1 Mi
+characters), and no empty last piece. -}
+pastePieces : String -> List String
+pastePieces t =
+    pastePiecesFrom 0 (String.length t) t []
+
+
+pastePiecesFrom : Int -> Int -> String -> List String -> List String
+pastePiecesFrom from total t acc =
+    if from >= total then
+        if List.isEmpty acc then
+            [ "" ]
+
+        else
+            List.reverse acc
+
+    else
+        pastePiecesFrom
+            (from + 1048576)
+            total
+            t
+            (String.slice from (from + 1048576) t :: acc)
+
+
 tool : String -> String -> Encode.Value -> Encode.Value
 tool name description input =
     Encode.object
@@ -1060,6 +1084,7 @@ toolNames =
     [ "open"
     , "keys"
     , "type"
+    , "paste"
     , "state"
     , "buffer"
     , "screen"
@@ -1099,6 +1124,10 @@ tools =
                 )
               ]
               [ "text" ])
+    , tool
+          "paste"
+          "Paste text as a terminal paste does (bracketed paste): in Normal mode it goes after the selection as p does (line-wise when the text ends with a newline), in Insert mode at the cursor. Text over 1 MiB arrives in pieces of 1 MiB, as the terminal delivers it, and is still one paste and one undo step. Returns the state."
+          (schema [ ( "text", "string", "text to paste" ) ] [ "text" ])
     , tool
           "state"
           "The editor state: mode, file, cursor, selection, dirty flag, message, pending keys, picker, tree."
@@ -1324,6 +1353,31 @@ callTool name args s0 =
                                           "type works in Normal or Insert mode; press <esc> first"
                                     , s
                                     )
+
+                    Nothing ->
+                        missing "text" s
+
+            "paste" ->
+                case argString "text" args of
+
+                    Just t ->
+                        if m.mode == Insert || m.mode == Normal then
+                            let
+                                next <-
+                                    applyMsgs
+                                        (List.map E.Pasted (pastePieces t)
+                                            ++ [ E.PasteEnd ])
+                                        s
+                                settled <- settle next
+                            in
+                                withState settled
+
+                        else
+                            Task.succeed
+                                ( ToolError
+                                      "paste works in Normal or Insert mode; press <esc> first"
+                                , s
+                                )
 
                     Nothing ->
                         missing "text" s

@@ -1,4 +1,4 @@
-module Kite.Boot exposing (Args, load, parseArgs, parseSize, stdinIsTerminal)
+module Kite.Boot exposing (Args, configPath, load, parseArgs, parseSize, stdinIsTerminal)
 
 {-| Start-up shared by both front ends: arguments, the config file, the working
 directory and the screen size. -}

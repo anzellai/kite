@@ -464,6 +464,7 @@ Tab gives the focus back to the editor, `q` or Esc closes the tree. `SPC` and
 | `:buffers`, `:help` | the buffer picker, the key list |
 | `:keys` | the key list of the profile in use (`[editor] keys`), Visual-mode keys marked `(select)` |
 | `:lsp-info` | the language servers: language, command, state, root |
+| `:health` | what Kite found (as `kite --health`): the program of each tool job, the language server of each language, the config file and its warnings, the key profile, the indent defaults |
 | `:lsp-restart` | stop the current buffer's server (or all) and start it again |
 | `:format` | format the buffer (LSP), as `SPC =` |
 | `:sd find replace` | run `sd` on the selection, or on the whole buffer with no selection; quote words with spaces; flags such as `-F` pass through |
