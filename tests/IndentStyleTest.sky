@@ -156,6 +156,9 @@ detectTests =
                   , detectIn "a.txt" "a\n    b\nc\n    d\ne\n  f\n"
                   ))
     , Test.test
+          "the indent of the first code line is no increase"
+          (\_ -> Test.equal Nothing (detectIn "a.py" "        a\n    b\n"))
+    , Test.test
           "C block-comment lines give no evidence"
           (\_ ->
               Test.equal

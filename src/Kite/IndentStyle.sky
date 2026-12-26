@@ -75,11 +75,7 @@ detect syntax lines =
         final =
             List.foldl
                 step
-                { state = Nothing
-                , prev = Spaces 0
-                , tabs = 0
-                , deltas = Dict.empty
-                }
+                { state = Nothing, prev = Mixed, tabs = 0, deltas = Dict.empty }
                 lines
         spaceTotal = List.foldl (+) 0 (Dict.values final.deltas)
     in
