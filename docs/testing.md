@@ -145,5 +145,10 @@ tests, by what they check:
    `alpine:3.21` containers on amd64 and arm64, then `kite --version`,
    `kite --health` and one edit and save through `kite mcp`.
 
+`tests/bench/compare.sh DIR` measures Kite, Helix, Neovim and Kakoune the
+same way in a pty (start-up, RSS, key latency) on the files that
+`tests/bench/compare.py --make DIR` writes. It is not part of `make test`.
+The method and the results: [benchmarks.md](benchmarks.md).
+
 `make bench FILE=big.txt` measures key latency and memory in a pty
 (`python3 -B -I tests/bench/bench.py --make big.txt 200000` makes a 10 MB file).
