@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- A save is durable: the temporary file is flushed to disk (`fsync`) before
+  the rename, and the directory after it, so a power loss leaves the old text
+  or the new. A file written in place (more than one hard link, a directory
+  Kite cannot write) is flushed too. LSP edits to a file that is not open go
+  through the same save.
+- `:tools` is another name for `:health`.
+- A build from a checkout says the last release with `-dev`
+  (`0.1.2-dev`, it said `0.1.0-dev`).
+- CI runs every test group of `make test` (unit, build, e2e, pty, bench) on
+  Linux and macOS, a kill during a save, Kite inside tmux, and `install.sh`
+  in clean Ubuntu and Alpine containers on amd64 and arm64.
+- New docs: CONTRIBUTING.md, issue and pull request templates,
+  docs/versions.md (what a version promises), docs/terminal-checklist.md,
+  docs/tutorial.md, docs/from-helix.md, docs/from-vim.md,
+  docs/comparison.md, docs/benchmarks.md.
+- docs/keys.md: `C-z` suspends (the table said it was not supported).
+
 ## v0.1.2
 
 - `kite upgrade` replaces the `kite` that is running (its absolute path,
