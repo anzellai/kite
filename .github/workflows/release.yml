@@ -46,11 +46,12 @@ jobs:
           sed -i "s/^    \"[^\"]*\"\$/    \"$v\"/" src/Kite/Version.sky
           grep -q "\"$v\"" src/Kite/Version.sky || { echo "could not stamp $v"; exit 1; }
       - name: unit tests (every tests/*Test.sky)
+        shell: bash
         run: |
-          set -eu
-          suites=$(ls tests/*Test.sky)
-          echo "$suites"
-          nix develop -c sky test $suites
+          set -euo pipefail
+          suites=(tests/*Test.sky)
+          printf '%s\n' "${suites[@]}"
+          nix develop -c sky test "${suites[@]}"
       - name: build
         run: nix develop -c ./scripts/build.sh
       - name: cross-compile and package

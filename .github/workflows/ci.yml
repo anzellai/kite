@@ -30,13 +30,19 @@ jobs:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: format check (every tracked .sky file)
-        run: nix develop -c sh -c 'sky fmt --check $(git ls-files "*.sky")'
-      - name: unit tests (every tests/*Test.sky)
+        shell: bash
         run: |
-          set -eu
-          suites=$(ls tests/*Test.sky)
-          echo "$suites"
-          nix develop -c sky test $suites
+          set -euo pipefail
+          files=()
+          while IFS= read -r f; do files+=("$f"); done < <(git ls-files '*.sky')
+          nix develop -c sky fmt --check "${files[@]}"
+      - name: unit tests (every tests/*Test.sky)
+        shell: bash
+        run: |
+          set -euo pipefail
+          suites=(tests/*Test.sky)
+          printf '%s\n' "${suites[@]}"
+          nix develop -c sky test "${suites[@]}"
       - name: build
         run: nix develop -c ./scripts/build.sh
       - name: end-to-end (kite mcp)
