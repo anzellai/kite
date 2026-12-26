@@ -15,6 +15,7 @@ import Sky.Core.Task as Task
 import Sky.Core.Time as Time
 import Kite.Buffer as Buffer
 import Kite.Editor as E exposing (Effect(..), Expect(..), Msg(..), WriteResult(..))
+import Kite.IndentStyle as IndentStyle
 import Kite.Lsp.Edit as LspEdit
 import Kite.Tree as Tree
 
@@ -125,6 +126,13 @@ perform effect =
                 (findRoot r.dir r.markers
                     |> Task.map
                            (RootFound { docId = r.docId, language = r.language }))
+
+        ReadEditorConfig r ->
+            Just
+                (readEditorConfigs (Tree.parentOf r.path) [] 0
+                    |> Task.onError (\_ -> Task.succeed [])
+                    |> Task.map
+                           (EditorConfigRead { docId = r.docId, path = r.path }))
 
         EditFile e ->
             Just
@@ -909,3 +917,36 @@ editFile path enc edits =
                 "\n"
     in
         File.writeFile path (String.join ending (Buffer.toLines edited))
+
+
+{-| The `.editorconfig` files from `dir` up (nearest first): up to the one
+with `root = true`, the directory with `.git`, or the top. -}
+readEditorConfigs : String -> List IndentStyle.EditorConfigFile -> Int -> Task Error (List IndentStyle.EditorConfigFile)
+readEditorConfigs dir acc depth =
+    let
+        file = joinPath dir ".editorconfig"
+        there <- exists file
+        text <-
+            if there then
+                File.readFile file |> Task.onError (\_ -> Task.succeed "")
+
+            else
+                Task.succeed ""
+        repo <- exists (joinPath dir ".git")
+        found =
+            if there then
+                acc ++ [ { dir = dir, text = text } ]
+
+            else
+                acc
+        flat = String.replace " " "" (String.toLower text)
+        parent = Tree.parentOf dir
+    in
+        if repo || String.contains "\nroot=true" ("\n" ++ flat) || parent == ""
+            || parent == dir
+            || dir == "/"
+            || depth > 40 then
+            Task.succeed found
+
+        else
+            readEditorConfigs parent found (depth + 1)

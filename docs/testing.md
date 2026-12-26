@@ -11,6 +11,8 @@
    `tests/RulesTest.sky` (auto-pairs on real Python, Go, JS, shell, Rust and
    Markdown snippets typed key by key, Enter indent, the explicit-selection
    rule of `d` `c` `y` (reproductions of earlier bugs: `wcclass`, `wdiprint`), every block operator and `.` on a block),
+   `tests/IndentStyleTest.sky` (the indent unit: detection from indent
+   increases, the language default, `.editorconfig`, kite.toml),
    `tests/UpgradeTest.sky` (the release asset for each OS and CPU, the
    `SHA256SUMS` check). `tests/e2e/test_upgrade.py`: `kite upgrade`,
    `kite update`, `--check` and `install.sh` against a local release directory

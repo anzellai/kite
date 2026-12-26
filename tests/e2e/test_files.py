@@ -543,6 +543,68 @@ def combining_marks_are_one_cell():
     assert row.startswith("  1 ae\u0301b " + FAMILY + "x "), repr(row)
 
 
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+@test
+def kite_sources_indent_by_four():
+    # Their doc comments have bullet lines indented by 2; the code uses 4.
+    c = Ctx(files=())
+    names = ["Indent.sky", "Block.sky", "Pairs.sky", "Keymap.sky"]
+    for n in names:
+        with open(os.path.join(REPO, "src", "Kite", n), encoding="utf-8") as f:
+            put(c, n, f.read())
+    with c as k:
+        for n in names:
+            s = k.call("open", path=n)
+            eq((s["indent"], s["indentSource"]), ("4 spaces", "detected"), n)
+        k.call("open", path="Indent.sky")
+        first = k.line(1)
+        k.keys("gg>>")
+        eq(k.line(1), "    " + first, ">> in src/Kite/Indent.sky adds 4 spaces")
+        s = k.keys(":set<ret>")
+        assert s["message"].startswith("indent=4 (detected)"), s["message"]
+
+
+@test
+def a_file_with_only_doc_bullets_uses_the_language_default():
+    c = Ctx(files=())
+    put(c, "a.sky", "module A exposing (f)\n\n{-| Doc.\n  - a\n  - b\n-}\nf = 1\n")
+    put(c, "b.yaml", "a:\n  b: 1\n  c:\n    d: 2\n")
+    with c as k:
+        s = k.call("open", path="a.sky")
+        eq((s["indent"], s["indentSource"]), ("4 spaces", "default"), "Sky default")
+        s = k.call("open", path="b.yaml")
+        eq((s["indent"], s["indentSource"]), ("2 spaces", "detected"), "a 2-space YAML file")
+
+
+@test
+def editorconfig_sets_the_indent():
+    c = Ctx(files=())
+    put(c, ".editorconfig",
+        "root = true\n\n[*]\nindent_style = space\nindent_size = 2\n\n"
+        "[*.go]\nindent_style = tab\n\n[Makefile]\nindent_style = tab\n")
+    os.makedirs(c.path("sub"), exist_ok=True)
+    put(c, "sub/.editorconfig", "[*.{py,sky}]\nindent_size = 3\n")
+    put(c, "a.sky", "f =\n    1\n\ng =\n    2\n")
+    put(c, "sub/b.py", "def f():\n    x\n")
+    put(c, "c.go", "package c\n\nfunc f() {\n    x()\n}\n")
+    put(c, "Makefile", "all:\n")
+    with c as k:
+        s = k.call("open", path="a.sky")
+        eq((s["indent"], s["indentSource"]), ("2 spaces", "editorconfig"), "[*] wins over detection")
+        k.keys("gg>>")
+        eq(k.line(1), "  f =", ">> uses the .editorconfig unit")
+        s = k.call("open", path="sub/b.py")
+        eq((s["indent"], s["indentSource"]), ("3 spaces", "editorconfig"), "the nearest file wins")
+        s = k.call("open", path="c.go")
+        eq((s["indent"], s["indentSource"]), ("tab", "editorconfig"), "[*.go]")
+        s = k.call("open", path="Makefile")
+        eq(s["indent"], "tab", "[Makefile]")
+        s = k.keys(":set sw=4<ret>:set<ret>")
+        assert s["message"].startswith("indent=4 (:set)"), s["message"]
+
+
 def main():
     test_kite.BINARY = os.path.abspath(sys.argv[1])
     only = sys.argv[2:] if len(sys.argv) > 2 else None

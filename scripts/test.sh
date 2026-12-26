@@ -20,7 +20,7 @@ set -eu
 export PYTHONDONTWRITEBYTECODE=1
 cd "$(dirname "$0")/.."
 echo "== sky unit tests"
-sky test tests/BufferTest.sky tests/ConfigTest.sky tests/MotionTest.sky tests/EditorTest.sky tests/LspTest.sky tests/EndOfFileTest.sky tests/HighlightTest.sky tests/RulesTest.sky tests/UpgradeTest.sky
+sky test tests/BufferTest.sky tests/ConfigTest.sky tests/MotionTest.sky tests/EditorTest.sky tests/LspTest.sky tests/EndOfFileTest.sky tests/HighlightTest.sky tests/RulesTest.sky tests/IndentStyleTest.sky tests/UpgradeTest.sky
 echo "== build"
 ./scripts/build.sh
 echo "== end-to-end (kite mcp)"

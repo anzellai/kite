@@ -320,11 +320,11 @@ Indent rules (Enter, `o`, `O`, Esc), by the file's language:
   Helix. Only that indent: a Tab or spaces you typed on the line, and a
   blank line that was in the file before (also Enter on it), are left
   alone, with tabs and with spaces.
-- With no indented line in the file to learn from, the indent is the
-  language's usual one: 2 spaces for YAML, Ruby, JavaScript, TypeScript,
-  JSON, Nix, Lua, CSS (also SCSS, Less) and HTML (also XML, SVG, Vue), 4
-  for Python and Rust, a tab for Go and Makefiles, else
-  `tab-width` spaces ([files.md](files.md#indent-style)).
+- With no indent increase in the file to learn from (and no kite.toml or
+  `.editorconfig` setting), the indent is the language's usual one: 2 spaces
+  for YAML, Ruby, JavaScript, TypeScript, JSON, Nix, Lua, CSS (also SCSS,
+  Less) and HTML (also XML, SVG, Vue), 4 for Python, Rust, Sky, Elm and
+  Haskell, a tab for Go and Makefiles, else `tab-width` spaces ([files.md](files.md#indent-style)).
 
 An Esc and the next key in one read of the terminal (`<Esc>:w<Enter>` typed
 fast) can reach Kite as Alt and the key. When that Alt key has no binding,
@@ -450,7 +450,7 @@ Tab gives the focus back to the editor, `q` or Esc closes the tree. `SPC` and
 | `:cq` | quit with exit status 1, writing nothing (to stop a `git commit` or a script) |
 | `:s/pat/rep/[gi]`, `:%s/…`, `:N,Ms/…` | replace on the cursor line (or the selected lines), every line, or lines N to M. `pat` is a regex (as `/` and `:sd`); `rep` names groups as `$1` or `\1`, `&` is the whole match; `g` every match on a line (else the first), `i` ignore case; any punctuation can stand for `/`. One undo step. `&` repeats it |
 | `:noh` | hide the search matches until the next search |
-| `:set [option…]` | show or change an option for this session: `tabstop=N` (`ts`), `scrolloff=N` (`so`), `number` (`nu`), `relativenumber` (`rnu`), `nonumber` (`nonu`), `norelativenumber`, `expandtab` (`et`) / `noexpandtab` (the buffer's indent), `format-on-save` / `noformat-on-save`, `key-timeout=N`, `wrap` / `nowrap`, `auto-pairs` / `noauto-pairs` |
+| `:set [option…]` | show or change an option for this session (with no option it also shows the buffer's indent and its source, [files.md](files.md#indent-style)): `shiftwidth=N` (`sw`, the buffer's indent in spaces), `tabstop=N` (`ts`), `scrolloff=N` (`so`), `number` (`nu`), `relativenumber` (`rnu`), `nonumber` (`nonu`), `norelativenumber`, `expandtab` (`et`) / `noexpandtab` (the buffer's indent), `format-on-save` / `noformat-on-save`, `key-timeout=N`, `wrap` / `nowrap`, `auto-pairs` / `noauto-pairs` |
 | `:e!` | read the file from disk again, dropping unsaved changes (as `:reload!`) |
 | `:vs`, `:sp`, `:new`, `:tabnew` | not supported yet: one window (buffers: `SPC b`, `gn`, `gp`); the message says so |
 | `:e path[:line[:col]]`, `:o path` | open a file (a missing file opens as a new buffer; a directory opens the file tree there). The colon rule: [files.md](files.md#names-with-a-colon) |

@@ -1,0 +1,747 @@
+module Kite.IndentStyle exposing
+    ( EditorConfigFile
+    , Syntax
+    , detect
+    , editorConfig
+    , globMatch
+    , languageDefault
+    , parseUnit
+    , unitName
+    )
+
+{-| The indent unit of a file: a tab or a number of spaces.
+
+Detection works as Helix and vim-sleuth do: Kite counts the indent INCREASES
+between consecutive code lines of the first 1000 lines, and the most common
+increase is the unit (a tie goes to the smaller one). Blank lines, line
+comments and the lines inside block comments and multi-line strings give no
+evidence, so a doc comment with indented bullet lines does not change the
+unit. A file with no evidence uses the usual indent of its language.
+
+`.editorconfig` files (nearest first, up to one with `root = true`) give
+`indent_style`, `indent_size` and `tab_width` for the sections whose glob
+matches the file (`*`, `*.ext`, `*.{a,b}`, `[Makefile]`, `**`, `?`, `[abc]`). -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Char as Char
+import Sky.Core.Dict as Dict exposing (Dict)
+import Sky.Core.List as List
+import Sky.Core.String as String
+
+{-| The comment and string syntax of a language: line comment tokens and the
+open / close of its blocks (block comments, multi-line strings). -}
+type alias Syntax =
+    { line : List String
+    , blocks : List ( String, String )
+    }
+
+type Lead
+    = Spaces Int
+    | Tabs Int
+    | Mixed
+
+
+-- ── Detection ──────────────────────────────────────────────────────
+{-| The unit the lines show, or Nothing when no line gives evidence. -}
+detect : Syntax -> List String -> Maybe String
+detect syntax lines =
+    let
+        step line acc =
+            let
+                text = String.left 2000 line
+                body = String.trimStart text
+                ws =
+                    String.left (String.length text - String.length body) text
+                next = scanLine syntax acc.state text
+            in
+                if acc.state /= Nothing then
+                    { acc | state = next }
+
+                else if body == "" then
+                    acc
+
+                else if List.any (\t -> String.startsWith t body) syntax.line
+                    || List.any
+                           (\( o, _ ) -> String.startsWith o body)
+                           syntax.blocks then
+                    { acc | state = next }
+
+                else
+                    let
+                        lead = leadOf ws
+                        counted = evidence acc.prev lead acc
+                    in
+                        { counted | state = next, prev = lead }
+        final =
+            List.foldl
+                step
+                { state = Nothing
+                , prev = Spaces 0
+                , tabs = 0
+                , deltas = Dict.empty
+                }
+                lines
+        spaceTotal = List.foldl (+) 0 (Dict.values final.deltas)
+    in
+        if final.tabs == 0 && spaceTotal == 0 then
+            Nothing
+
+        else if final.tabs >= spaceTotal then
+            Just "\t"
+
+        else
+            let
+                best =
+                    List.foldl
+                        (\( n, c ) ( bn, bc ) ->
+                            if c > bc then
+                                ( n, c )
+
+                            else
+                                ( bn, bc ))
+                        ( 0, 0 )
+                        (Dict.toList final.deltas)
+            in
+                Just (String.repeat (Tuple.first best) " ")
+
+
+evidence : Lead -> Lead -> { a | tabs : Int, deltas : Dict Int Int } -> { a | tabs : Int, deltas : Dict Int Int }
+evidence prev cur acc =
+    let
+        addSpaces d =
+            if d >= 2 && d <= 8 then
+                { acc
+                    | deltas =
+                        Dict.insert
+                            d
+                            (Maybe.withDefault 0 (Dict.get d acc.deltas) + 1)
+                            acc.deltas
+                }
+
+            else
+                acc
+    in
+        case ( prev, cur ) of
+
+            ( Spaces a, Spaces b ) ->
+                if b > a then
+                    addSpaces (b - a)
+
+                else
+                    acc
+
+            ( Tabs a, Tabs b ) ->
+                if b > a then
+                    { acc | tabs = acc.tabs + 1 }
+
+                else
+                    acc
+
+            ( Spaces 0, Tabs b ) ->
+                if b > 0 then
+                    { acc | tabs = acc.tabs + 1 }
+
+                else
+                    acc
+
+            _ ->
+                acc
+
+
+leadOf : String -> Lead
+leadOf ws =
+    if ws == "" then
+        Spaces 0
+
+    else if String.isEmpty (String.replace " " "" ws) then
+        Spaces (String.length ws)
+
+    else if String.isEmpty (String.replace "\t" "" ws) then
+        Tabs (String.length ws)
+
+    else
+        Mixed
+
+
+{-| The block open after a line, from the block open before it (`Just`
+its closer). A line comment ends the scan; a one-line string is stepped
+over, so a block opener inside a string opens nothing. -}
+scanLine : Syntax -> Maybe String -> String -> Maybe String
+scanLine syntax state s =
+    case state of
+
+        Just close ->
+            case List.head (String.indexes close s) of
+
+                Just i ->
+                    scanLine
+                        syntax
+                        Nothing
+                        (String.dropLeft (i + String.length close) s)
+
+                Nothing ->
+                    state
+
+        Nothing ->
+            let
+                cands =
+                    List.map (\( o, c ) -> ( o, Block c )) syntax.blocks
+                        ++ List.map (\t -> ( t, LineComment )) syntax.line
+                        ++ [ ( "\"", Quote ) ]
+                found =
+                    List.filterMap
+                        (\( o, k ) ->
+                            Maybe.map
+                                (\i -> ( i, 0 - String.length o, ( o, k ) ))
+                                (List.head (String.indexes o s)))
+                        cands
+            in
+                case List.head (List.sortBy (\( i, l, _ ) -> ( i, l )) found) of
+
+                    Just ( i, _, ( o, kind ) ) ->
+                        let
+                            rest = String.dropLeft (i + String.length o) s
+                        in
+                            case kind of
+
+                                Block c ->
+                                    scanLine syntax (Just c) rest
+
+                                LineComment ->
+                                    Nothing
+
+                                Quote ->
+                                    case closingQuote rest of
+
+                                        Just j ->
+                                            scanLine
+                                                syntax
+                                                Nothing
+                                                (String.dropLeft (j + 1) rest)
+
+                                        Nothing ->
+                                            Nothing
+
+                    Nothing ->
+                        Nothing
+
+type Opener
+    = Block String
+    | LineComment
+    | Quote
+
+
+closingQuote : String -> Maybe Int
+closingQuote s =
+    List.head
+        (List.filter
+            (\j -> j == 0 || String.slice (j - 1) j s /= "\\")
+            (String.indexes "\"" s))
+
+
+-- ── Language defaults ──────────────────────────────────────────────
+{-| The usual indent of a file's language (Helix, Neovim and the languages'
+own formatters agree), else `tab-width` spaces. -}
+languageDefault : String -> Int -> String
+languageDefault path tabWidth =
+    let
+        name =
+            Maybe.withDefault
+                path
+                (List.head (List.reverse (String.split "/" path)))
+        ext =
+            case List.reverse (String.split "." name) of
+
+                e :: _ :: _ ->
+                    String.toLower e
+
+                _ ->
+                    ""
+    in
+        if ext == "go" || ext == "mk"
+            || List.member name [ "Makefile", "makefile", "GNUmakefile" ] then
+            "\t"
+
+        else if List.member
+            ext
+            [ "yaml"
+            , "yml"
+            , "rb"
+            , "js"
+            , "mjs"
+            , "cjs"
+            , "jsx"
+            , "ts"
+            , "mts"
+            , "cts"
+            , "tsx"
+            , "json"
+            , "jsonc"
+            , "nix"
+            , "lua"
+            , "css"
+            , "scss"
+            , "less"
+            , "html"
+            , "htm"
+            , "xml"
+            , "svg"
+            , "vue"
+            ] then
+            "  "
+
+        else if List.member ext [ "py", "pyi", "rs", "sky", "skyi", "elm", "hs" ] then
+            "    "
+
+        else
+            String.repeat tabWidth " "
+
+
+-- ── kite.toml ──────────────────────────────────────────────────────
+{-| A kite.toml `indent` value: `"tab"` or a number of spaces (1 to 16). -}
+parseUnit : String -> Maybe String
+parseUnit raw =
+    let
+        v = String.toLower (String.trim raw)
+    in
+        if v == "tab" || v == "tabs" then
+            Just "\t"
+
+        else
+            case String.toInt v of
+
+                Just n ->
+                    if n >= 1 && n <= 16 then
+                        Just (String.repeat n " ")
+
+                    else
+                        Nothing
+
+                Nothing ->
+                    Nothing
+
+
+{-| `tab` or `4` for a unit, as `:set` shows it. -}
+unitName : String -> String
+unitName unit =
+    if unit == "\t" then
+        "tab"
+
+    else
+        String.fromInt (String.length unit)
+
+-- ── .editorconfig ──────────────────────────────────────────────────
+{-| One `.editorconfig`: the directory it is in (absolute, no trailing `/`)
+and its text. -}
+type alias EditorConfigFile =
+    { dir : String
+    , text : String
+    }
+
+type alias Section =
+    { glob : String
+    , props : Dict String String
+    }
+
+
+{-| The unit `.editorconfig` files give the file at absolute path `path`,
+or Nothing. `files` are nearest first; a file with `root = true` ends the
+list. `fallback` is the unit Kite would use without them: it gives the width
+when only `indent_style = space` is set, and the style when only
+`indent_size` is set. -}
+editorConfig : String -> String -> Int -> List EditorConfigFile -> Maybe String
+editorConfig path fallback tabWidth files =
+    let
+        chain = upToRoot files []
+        props =
+            List.foldl
+                (\f acc ->
+                    let
+                        ( _, sections ) = parseEc f.text
+                        rel =
+                            if String.startsWith (f.dir ++ "/") path then
+                                String.dropLeft (String.length f.dir + 1) path
+
+                            else
+                                path
+                    in
+                        List.foldl
+                            (\sec a ->
+                                if sectionMatches sec.glob rel then
+                                    Dict.union sec.props a
+
+                                else
+                                    a)
+                            acc
+                            sections)
+                Dict.empty
+                chain
+        style = Dict.get "indent_style" props
+        tabW =
+            Maybe.withDefault
+                tabWidth
+                (Maybe.andThen String.toInt (Dict.get "tab_width" props))
+        size =
+            case Dict.get "indent_size" props of
+
+                Just "tab" ->
+                    Just tabW
+
+                Just v ->
+                    String.toInt v
+
+                Nothing ->
+                    Nothing
+        width =
+            case size of
+
+                Just n ->
+                    max 1 (min 16 n)
+
+                Nothing ->
+                    if fallback == "\t" then
+                        tabW
+
+                    else
+                        String.length fallback
+    in
+        case style of
+
+            Just "tab" ->
+                Just "\t"
+
+            Just "space" ->
+                Just (String.repeat width " ")
+
+            _ ->
+                case size of
+
+                    Just _ ->
+                        if fallback == "\t" then
+                            Just "\t"
+
+                        else
+                            Just (String.repeat width " ")
+
+                    Nothing ->
+                        Nothing
+
+
+{-| The files from the root one (the first with `root = true`, else the
+farthest) to the nearest. -}
+upToRoot : List EditorConfigFile -> List EditorConfigFile -> List EditorConfigFile
+upToRoot files acc =
+    case files of
+
+        f :: rest ->
+            if Tuple.first (parseEc f.text) then
+                f :: acc
+
+            else
+                upToRoot rest (f :: acc)
+
+        [] ->
+            acc
+
+
+{-| `root = true` in the preamble, and the sections in order. Keys and
+values are lower case (as the specification says). -}
+parseEc : String -> ( Bool, List Section )
+parseEc text =
+    let
+        step raw ( root, secs ) =
+            let
+                line = String.trim raw
+            in
+                if line == "" || String.startsWith "#" line
+                    || String.startsWith ";" line then
+                    ( root, secs )
+
+                else if String.startsWith "[" line && String.endsWith "]" line then
+                    ( root
+                    , { glob = String.slice 1 (-1) line, props = Dict.empty }
+                          :: secs
+                    )
+
+                else
+                    case String.indexes "=" line of
+
+                        i :: _ ->
+                            let
+                                k =
+                                    String.toLower
+                                        (String.trim (String.left i line))
+                                v =
+                                    String.toLower
+                                        (String.trim
+                                            (String.dropLeft (i + 1) line))
+                            in
+                                case secs of
+
+                                    s :: more ->
+                                        ( root
+                                        , { s
+                                              | props = Dict.insert k v s.props
+                                          }
+                                              :: more
+                                        )
+
+                                    [] ->
+                                        ( root || (k == "root" && v == "true")
+                                        , []
+                                        )
+
+                        [] ->
+                            ( root, secs )
+        ( isRoot, rev ) = List.foldl step ( False, [] ) (String.lines text)
+    in
+        ( isRoot, List.reverse rev )
+
+
+{-| A section glob against a path relative to the `.editorconfig`: a glob
+with no `/` matches the file name in any directory. -}
+sectionMatches : String -> String -> Bool
+sectionMatches glob rel =
+    let
+        full =
+            if String.contains "/" glob then
+                if String.startsWith "/" glob then
+                    String.dropLeft 1 glob
+
+                else
+                    glob
+
+            else
+                "**/" ++ glob
+    in
+        List.any
+            (\p ->
+                globMatch p rel
+                    || (String.startsWith "**/" p
+                           && globMatch (String.dropLeft 3 p) rel))
+            (expandBraces full)
+
+
+{-| `a{b,c}d` as `abd` and `acd` (nested braces too). A brace with no comma
+is literal. -}
+expandBraces : String -> List String
+expandBraces glob =
+    case List.head (String.indexes "{" glob) of
+
+        Just i ->
+            let
+                after = String.dropLeft (i + 1) glob
+            in
+                case matchingBrace (String.toList after) 0 0 of
+
+                    Just j ->
+                        let
+                            inner = String.left j after
+                            tail = String.dropLeft (j + 1) after
+                            parts = splitTop (String.toList inner) 0 [] []
+                            pre = String.left i glob
+                        in
+                            if List.length parts < 2 then
+                                List.map
+                                    (\t -> pre ++ "{" ++ inner ++ "}" ++ t)
+                                    (expandBraces tail)
+
+                            else
+                                List.concatMap
+                                    (\part ->
+                                        List.map
+                                            (\t -> pre ++ part ++ t)
+                                            (expandBraces tail))
+                                    (List.concatMap expandBraces parts)
+
+                    Nothing ->
+                        [ glob ]
+
+        Nothing ->
+            [ glob ]
+
+
+matchingBrace : List Char -> Int -> Int -> Maybe Int
+matchingBrace cs depth i =
+    case cs of
+
+        '}' :: rest ->
+            if depth == 0 then
+                Just i
+
+            else
+                matchingBrace rest (depth - 1) (i + 1)
+
+        '{' :: rest ->
+            matchingBrace rest (depth + 1) (i + 1)
+
+        _ :: rest ->
+            matchingBrace rest depth (i + 1)
+
+        [] ->
+            Nothing
+
+
+splitTop : List Char -> Int -> List Char -> List String -> List String
+splitTop cs depth cur acc =
+    case cs of
+
+        ',' :: rest ->
+            if depth == 0 then
+                splitTop
+                    rest
+                    depth
+                    []
+                    (String.fromList (List.reverse cur) :: acc)
+
+            else
+                splitTop rest depth (',' :: cur) acc
+
+        '{' :: rest ->
+            splitTop rest (depth + 1) ('{' :: cur) acc
+
+        '}' :: rest ->
+            splitTop rest (depth - 1) ('}' :: cur) acc
+
+        c :: rest ->
+            splitTop rest depth (c :: cur) acc
+
+        [] ->
+            List.reverse (String.fromList (List.reverse cur) :: acc)
+
+
+{-| A glob with no braces: `*` (not `/`), `**` (anything), `?`, `[abc]`,
+`[!abc]`, `[a-z]` and `\x`. -}
+globMatch : String -> String -> Bool
+globMatch pat s =
+    globGo (String.toList pat) (String.toList s)
+
+
+globGo : List Char -> List Char -> Bool
+globGo pat s =
+    case pat of
+
+        [] ->
+            List.isEmpty s
+
+        '*' :: '*' :: rest ->
+            anyTail (globGo rest) s True
+
+        '*' :: rest ->
+            anyTail (globGo rest) s False
+
+        '?' :: rest ->
+            case s of
+
+                c :: cs ->
+                    c /= '/' && globGo rest cs
+
+                [] ->
+                    False
+
+        '[' :: rest ->
+            case classOf rest [] of
+
+                Just ( neg, set, after ) ->
+                    case s of
+
+                        c :: cs ->
+                            c /= '/' && (inClass c set /= neg)
+                                && globGo after cs
+
+                        [] ->
+                            False
+
+                Nothing ->
+                    case s of
+
+                        '[' :: cs ->
+                            globGo rest cs
+
+                        _ ->
+                            False
+
+        '\\' :: c :: rest ->
+            case s of
+
+                x :: xs ->
+                    x == c && globGo rest xs
+
+                [] ->
+                    False
+
+        c :: rest ->
+            case s of
+
+                x :: xs ->
+                    x == c && globGo rest xs
+
+                [] ->
+                    False
+
+
+{-| Does `k` match some tail of `s` (from `s` itself on)? With `slash`
+False the skipped part may not hold a `/`. -}
+anyTail : (List Char -> Bool) -> List Char -> Bool -> Bool
+anyTail k s slash =
+    if k s then
+        True
+
+    else
+        case s of
+
+            c :: cs ->
+                if c == '/' && not slash then
+                    False
+
+                else
+                    anyTail k cs slash
+
+            [] ->
+                False
+
+
+classOf : List Char -> List Char -> Maybe ( Bool, List Char, List Char )
+classOf cs acc =
+    case ( cs, acc ) of
+
+        ( '!' :: rest, [] ) ->
+            Maybe.map
+                (\( _, set, after ) -> ( True, set, after ))
+                (classBody rest [])
+
+        _ ->
+            classBody cs acc
+
+
+classBody : List Char -> List Char -> Maybe ( Bool, List Char, List Char )
+classBody cs acc =
+    case cs of
+
+        ']' :: rest ->
+            if List.isEmpty acc then
+                classBody rest [ ']' ]
+
+            else
+                Just ( False, List.reverse acc, rest )
+
+        c :: rest ->
+            classBody rest (c :: acc)
+
+        [] ->
+            Nothing
+
+
+inClass : Char -> List Char -> Bool
+inClass c set =
+    case set of
+
+        a :: '-' :: b :: rest ->
+            (Char.toCode c >= Char.toCode a && Char.toCode c <= Char.toCode b)
+                || inClass c rest
+
+        a :: rest ->
+            a == c || inClass c rest
+
+        [] ->
+            False

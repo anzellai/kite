@@ -21,6 +21,7 @@ import Sky.Core.List as List
 import Sky.Core.Set as Set exposing (Set)
 import Sky.Core.String as String
 import Kite.Comment as Comment
+import Kite.IndentStyle as IndentStyle
 import Kite.Keymap as Keymap
 import Kite.Lsp.Servers as Servers
 import Kite.Toml as Toml
@@ -77,6 +78,7 @@ type alias Config =
     , commands : Dict String String
     , lsp : Dict String Servers.Override
     , comments : Dict String String
+    , indents : Dict String String
     , warnings : List String
     }
 
@@ -175,7 +177,7 @@ fromText text =
                 (\n -> String.startsWith "lsp." n)
                 (Dict.keys parsed.tables)
         ( lsp, lspWarn ) = buildLsp lspTables parsed
-        ( comments, langWarn ) =
+        ( ( comments, indents ), langWarn ) =
             buildLanguages
                 (List.filter
                     (\n -> String.startsWith "languages." n)
@@ -205,6 +207,7 @@ fromText text =
         , commands = Toml.table "commands" parsed
         , lsp = lsp
         , comments = comments
+        , indents = indents
         , warnings =
             parsed.errors ++ tableWarn ++ topWarn ++ themeWarn ++ editorWarn
                 ++ normalWarn
@@ -215,11 +218,13 @@ fromText text =
 
 
 {-| `[languages.<name>]` tables: `comment`, the line comment token (`"#"`) or a
-pair (`"<!-- -->"`). `<name>` is a language name or a file extension. -}
-buildLanguages : List String -> Toml.Parsed -> ( Dict String String, List String )
+pair (`"<!-- -->"`), and `indent`, the indent unit (`"tab"` or a number of
+spaces; it wins over `.editorconfig` and the file's own indent). `<name>` is a
+language name or a file extension. -}
+buildLanguages : List String -> Toml.Parsed -> ( ( Dict String String, Dict String String ), List String )
 buildLanguages names parsed =
     List.foldl
-        (\table ( acc, warns ) ->
+        (\table ( ( acc, ind ), warns ) ->
             let
                 name = String.dropLeft 10 table
                 raw = Toml.table table parsed
@@ -242,18 +247,36 @@ buildLanguages names parsed =
 
                         Nothing ->
                             ( acc, [] )
+                ( ind2, iw ) =
+                    case Dict.get "indent" raw of
+
+                        Just v ->
+                            case IndentStyle.parseUnit v of
+
+                                Just unit ->
+                                    ( Dict.insert name unit ind, [] )
+
+                                Nothing ->
+                                    ( ind
+                                    , [ where_
+                                            ++ "indent must be \"tab\" or a number of spaces from 1 to 16"
+                                      ]
+                                    )
+
+                        Nothing ->
+                            ( ind, [] )
                 keyW =
                     List.filterMap
                         (\k ->
-                            if k == "comment" then
+                            if k == "comment" || k == "indent" then
                                 Nothing
 
                             else
                                 Just (where_ ++ "unknown key \"" ++ k ++ "\""))
                         (Dict.keys raw)
             in
-                ( acc2, warns ++ cw ++ keyW ))
-        ( Dict.empty, [] )
+                ( ( acc2, ind2 ), warns ++ cw ++ iw ++ keyW ))
+        ( ( Dict.empty, Dict.empty ), [] )
         names
 
 

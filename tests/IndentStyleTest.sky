@@ -1,0 +1,379 @@
+module IndentStyleTest exposing (tests)
+
+{-| The indent unit of a file: detection from indent increases (block
+comments and multi-line strings give no evidence), the language default,
+`.editorconfig` and the kite.toml `[languages.<name>] indent`. -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Dict as Dict
+import Sky.Core.List as List
+import Sky.Core.String as String
+import Sky.Test as Test exposing (Test)
+import Kite.Comment as Comment
+import Kite.Config as Config exposing (Config)
+import Kite.Editor as E exposing (Msg(..))
+import Kite.Highlight as Hl
+import Kite.IndentStyle as IndentStyle
+import Kite.Keymap as Keymap
+
+
+startWith : Config -> String -> String -> E.Model
+startWith config path content =
+    let
+        ( m0, _ ) =
+            E.init
+                { config = config
+                , configPath = ""
+                , files = []
+                , cwd = "/w"
+                , rows = 10
+                , cols = 40
+                , recoverDir = ""
+                , instance = E.noInstance
+                }
+        ( m1, _ ) =
+            E.update
+                (FileRead { path = path, line = 0, col = 0 } (Ok (Just content)))
+                m0
+    in
+        m1
+
+
+indentOf : E.Model -> ( String, String )
+indentOf m =
+    let
+        d = E.currentDoc m
+    in
+        ( d.indent, d.indentFrom )
+
+
+detectIn : String -> String -> Maybe String
+detectIn path text =
+    IndentStyle.detect
+        (Hl.syntaxOf (Comment.languageOf path) (Comment.tokenFor Dict.empty path))
+        (String.lines text)
+
+
+{-| A Sky module as Kite's own are written: a doc comment with bullet lines
+indented by 2, then code indented by 4. -}
+skyWithBullets : String
+skyWithBullets =
+    String.join
+        "\n"
+        [ "module Kite.X exposing (f)"
+        , ""
+        , "{-| Rules:"
+        , ""
+        , "  - one"
+        , "  - two"
+        , "  - three"
+        , "  - four"
+        , "  - five"
+        , "-}"
+        , ""
+        , "import Sky.Core.Prelude exposing (..)"
+        , ""
+        , "{-| A doc."
+        , "  - more"
+        , "  - bullets"
+        , "-}"
+        , "f : Int -> Int"
+        , "f x ="
+        , "    let"
+        , "        y = x"
+        , "    in"
+        , "        y"
+        , ""
+        ]
+
+
+onlyBullets : String
+onlyBullets =
+    String.join
+        "\n"
+        [ "module Kite.Y exposing (g)"
+        , ""
+        , "{-| Rules:"
+        , "  - one"
+        , "  - two"
+        , "-}"
+        , ""
+        , "g = 1"
+        , ""
+        ]
+
+
+detectTests : List Test
+detectTests =
+    [ Test.test
+          "doc-comment bullets do not beat 4-space code (Sky)"
+          (\_ -> Test.equal (Just "    ") (detectIn "a.sky" skyWithBullets))
+    , Test.test
+          "a Sky file whose only indented lines are doc-comment bullets gives no evidence"
+          (\_ -> Test.equal Nothing (detectIn "a.sky" onlyBullets))
+    , Test.test
+          "lines inside a multi-line string give no evidence"
+          (\_ ->
+              Test.equal
+                  (Just "    ")
+                  (detectIn
+                      "a.sky"
+                      "f =\n    \"\"\"\n  a\n    b\n  c\n\"\"\"\n\ng x =\n    x\n"))
+    , Test.test
+          "a block opener in a one-line string opens no block"
+          (\_ ->
+              Test.equal
+                  (Just "    ")
+                  (detectIn "a.sky" "f =\n    \"{-\"\n\ng =\n    1\n"))
+    , Test.test
+          "a Python docstring gives no evidence"
+          (\_ ->
+              Test.equal
+                  (Just "    ")
+                  (detectIn
+                      "a.py"
+                      "def f():\n    \"\"\"Doc.\n\n  - a\n  - b\n  - c\n    \"\"\"\n    if x:\n        y\n"))
+    , Test.test
+          "a 2-space YAML file stays 2"
+          (\_ ->
+              Test.equal
+                  (Just "  ")
+                  (detectIn "a.yaml" "a:\n  b:\n    c: 1\n  d:\n    - e\n"))
+    , Test.test
+          "a tab Go file stays tab"
+          (\_ ->
+              Test.equal
+                  (Just "\t")
+                  (detectIn
+                      "a.go"
+                      "package a\n\n/*\n  x\n  y\n*/\nfunc f() {\n\tif a {\n\t\tb()\n\t}\n}\n"))
+    , Test.test
+          "the most common increase wins, a tie goes to the smaller"
+          (\_ ->
+              Test.equal
+                  ( Just "  ", Just "    " )
+                  ( detectIn "a.txt" "a\n    b\nc\n  d\n"
+                  , detectIn "a.txt" "a\n    b\nc\n    d\ne\n  f\n"
+                  ))
+    , Test.test
+          "C block-comment lines give no evidence"
+          (\_ ->
+              Test.equal
+                  (Just "    ")
+                  (detectIn
+                      "a.c"
+                      "/*\n * a\n *  b\n */\nint f() {\n    return 1;\n}\n"))
+    ]
+
+
+editorTests : List Test
+editorTests =
+    [ Test.test
+          "a Sky file with only doc-comment bullets uses the Sky default"
+          (\_ ->
+              Test.equal
+                  ( "    ", "default" )
+                  (indentOf (startWith Config.defaultConfig "a.sky" onlyBullets)))
+    , Test.test
+          "Elm and Haskell default to 4 spaces, Go to a tab"
+          (\_ ->
+              Test.equal
+                  [ "    ", "    ", "\t" ]
+                  (List.map
+                      (\p -> IndentStyle.languageDefault p 8)
+                      [ "a.elm", "a.hs", "a.go" ]))
+    , Test.test
+          "a detected unit says so"
+          (\_ ->
+              Test.equal
+                  ( "    ", "detected" )
+                  (indentOf
+                      (startWith Config.defaultConfig "a.sky" skyWithBullets)))
+    , Test.test
+          "kite.toml [languages.sky] indent wins over the file"
+          (\_ ->
+              Test.equal
+                  ( "  ", "kite.toml" )
+                  (indentOf
+                      (startWith
+                          (Config.fromText "[languages.sky]\nindent = 2\n")
+                          "a.sky"
+                          skyWithBullets)))
+    , Test.test
+          "kite.toml indent by extension, tab"
+          (\_ ->
+              Test.equal
+                  ( "\t", "kite.toml" )
+                  (indentOf
+                      (startWith
+                          (Config.fromText "[languages.txt]\nindent = \"tab\"\n")
+                          "a.txt"
+                          "a\n    b\n")))
+    , Test.test
+          "a bad kite.toml indent warns"
+          (\_ ->
+              Test.equal
+                  True
+                  (List.any
+                      (String.contains "indent must be")
+                      (Config.fromText "[languages.sky]\nindent = 99\n").warnings))
+    , Test.test
+          ".editorconfig wins over detection"
+          (\_ ->
+              let
+                  m = startWith Config.defaultConfig "a.sky" skyWithBullets
+                  ( m2, _ ) =
+                      E.update
+                          (EditorConfigRead
+                              { docId = (E.currentDoc m).id, path = "/w/a.sky" }
+                              [ { dir = "/w"
+                                , text =
+                                    "[*.sky]\nindent_size = 2\nindent_style = space\n"
+                                }
+                              ])
+                          m
+              in
+                  Test.equal ( "  ", "editorconfig" ) (indentOf m2))
+    , Test.test
+          "kite.toml wins over .editorconfig"
+          (\_ ->
+              let
+                  m =
+                      startWith
+                          (Config.fromText "[languages.sky]\nindent = 4\n")
+                          "a.sky"
+                          onlyBullets
+                  ( m2, _ ) =
+                      E.update
+                          (EditorConfigRead
+                              { docId = (E.currentDoc m).id, path = "/w/a.sky" }
+                              [ { dir = "/w"
+                                , text = "[*]\nindent_style = tab\n"
+                                }
+                              ])
+                          m
+              in
+                  Test.equal ( "    ", "kite.toml" ) (indentOf m2))
+    , Test.test
+          ":set shows the indent and its source"
+          (\_ ->
+              let
+                  m = startWith Config.defaultConfig "a.sky" skyWithBullets
+                  ( m2, _ ) =
+                      List.foldl
+                          (\k ( acc, _ ) -> E.update (KeyPress k) acc)
+                          ( m, [] )
+                          (Keymap.parseInput ":set<ret>")
+              in
+                  Test.equal
+                      True
+                      (String.startsWith "indent=4 (detected)" m2.message))
+    ]
+
+
+ec : String -> String -> Maybe String
+ec path text =
+    IndentStyle.editorConfig path "    " 8 [ { dir = "/r", text = text } ]
+
+
+editorConfigTests : List Test
+editorConfigTests =
+    [ Test.test
+          "[*] sets every file"
+          (\_ ->
+              Test.equal
+                  (Just "  ")
+                  (ec
+                      "/r/src/a.sky"
+                      "root = true\n[*]\nindent_style = space\nindent_size = 2\n"))
+    , Test.test
+          "a later section wins: [*.go] tab over [*]"
+          (\_ ->
+              Test.equal
+                  ( Just "\t", Just "  " )
+                  ( ec
+                        "/r/a.go"
+                        "[*]\nindent_style = space\nindent_size = 2\n[*.go]\nindent_style = tab\n"
+                  , ec
+                        "/r/a.py"
+                        "[*]\nindent_style = space\nindent_size = 2\n[*.go]\nindent_style = tab\n"
+                  ))
+    , Test.test
+          "[*.{js,ts}] and [Makefile]"
+          (\_ ->
+              Test.equal
+                  [ Just "  ", Just "  ", Nothing, Just "\t" ]
+                  [ ec "/r/a.js" "[*.{js,ts}]\nindent_size = 2\n"
+                  , ec "/r/x/b.ts" "[*.{js,ts}]\nindent_size = 2\n"
+                  , ec "/r/a.rs" "[*.{js,ts}]\nindent_size = 2\n"
+                  , ec "/r/Makefile" "[Makefile]\nindent_style = tab\n"
+                  ])
+    , Test.test
+          "a glob with a slash is relative to the file's directory"
+          (\_ ->
+              Test.equal
+                  ( Just "  ", Nothing )
+                  ( ec "/r/lib/a.c" "[lib/**.c]\nindent_size = 2\n"
+                  , ec "/r/src/a.c" "[lib/**.c]\nindent_size = 2\n"
+                  ))
+    , Test.test
+          "indent_size = tab uses tab_width; indent_style = space alone keeps the width"
+          (\_ ->
+              Test.equal
+                  ( Just "   ", Just "    " )
+                  ( ec
+                        "/r/a.x"
+                        "[*]\nindent_style = space\nindent_size = tab\ntab_width = 3\n"
+                  , ec "/r/a.x" "[*]\nindent_style = space\n"
+                  ))
+    , Test.test
+          "the nearest file wins; root = true stops the walk"
+          (\_ ->
+              Test.equal
+                  ( Just "  ", Just "\t" )
+                  ( IndentStyle.editorConfig
+                        "/r/sub/a.x"
+                        "    "
+                        8
+                        [ { dir = "/r/sub", text = "[*]\nindent_size = 2\n" }
+                        , { dir = "/r"
+                          , text =
+                              "[*]\nindent_style = space\nindent_size = 8\n"
+                          }
+                        ]
+                  , IndentStyle.editorConfig
+                        "/r/sub/a.x"
+                        "    "
+                        8
+                        [ { dir = "/r/sub"
+                          , text = "root = true\n[*]\nindent_style = tab\n"
+                          }
+                        , { dir = "/r"
+                          , text =
+                              "[*]\nindent_style = space\nindent_size = 2\n"
+                          }
+                        ]
+                  ))
+    , Test.test
+          "no matching section gives nothing"
+          (\_ -> Test.equal Nothing (ec "/r/a.sky" "[*.md]\nindent_size = 2\n"))
+    , Test.test
+          "glob characters"
+          (\_ ->
+              Test.equal
+                  [ True, True, False, True, False ]
+                  [ IndentStyle.globMatch "a?c" "abc"
+                  , IndentStyle.globMatch "[ab]x" "bx"
+                  , IndentStyle.globMatch "[!ab]x" "bx"
+                  , IndentStyle.globMatch "**/*.sky" "src/Kite/Indent.sky"
+                  , IndentStyle.globMatch "*.sky" "src/a.sky"
+                  ])
+    ]
+
+
+tests : List Test
+tests =
+    [ Test.suite "indent detection" detectTests
+    , Test.suite "indent in the editor" editorTests
+    , Test.suite "editorconfig" editorConfigTests
+    ]

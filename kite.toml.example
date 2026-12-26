@@ -104,6 +104,12 @@ esac
 # changes it for a language name or a bare extension. One word is a line
 # token; two words are a pair written round each line.
 #
+# `indent` sets the indent unit of a language: "tab" or a number of spaces.
+# It wins over .editorconfig and the indent Kite detects in the file.
+#
+# [languages.sky]
+# indent = 4
+#
 # [languages.python]
 # comment = "#"
 #
