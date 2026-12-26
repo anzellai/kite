@@ -50,7 +50,7 @@ jobs:
           nix develop -c sky test tests/BufferTest.sky tests/ConfigTest.sky
           tests/MotionTest.sky tests/EditorTest.sky tests/LspTest.sky
           tests/EndOfFileTest.sky tests/HighlightTest.sky tests/RulesTest.sky
-          tests/UpgradeTest.sky
+          tests/IndentStyleTest.sky tests/UpgradeTest.sky
       - name: build
         run: nix develop -c ./scripts/build.sh
       - name: cross-compile and package

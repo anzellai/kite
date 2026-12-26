@@ -11,6 +11,8 @@
    `tests/RulesTest.sky` (auto-pairs on real Python, Go, JS, shell, Rust and
    Markdown snippets typed key by key, Enter indent, the explicit-selection
    rule of `d` `c` `y` (reproductions of earlier bugs: `wcclass`, `wdiprint`), every block operator and `.` on a block),
+   `tests/IndentStyleTest.sky` (the indent unit: detection from indent
+   increases, the language default, `.editorconfig`, kite.toml),
    `tests/ProfileTest.sky` (every key of the hybrid, helix and vim profiles
    names an existing command, none is bound twice, hybrid is the default and
    the table Kite always had, an unknown profile warns and falls back,

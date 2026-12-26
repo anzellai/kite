@@ -1664,6 +1664,14 @@ stateJson m =
                     else
                         String.fromInt (String.length d.indent) ++ " spaces")
               )
+            , ( "indentSource"
+              , Encode.string
+                    (if d.indentFrom == "" then
+                        "default"
+
+                    else
+                        d.indentFrom)
+              )
             , ( "readOnly", Encode.bool (E.readOnly d) )
             , ( "writable", Encode.bool d.writable )
             , ( "diskChanged", Encode.bool d.diskChanged )

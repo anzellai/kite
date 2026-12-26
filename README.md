@@ -199,7 +199,8 @@ A file with a NUL byte in its first 8 KB opens as binary: read-only, with a
 warning. `:w` still writes it, byte for byte.
 
 Files: CRLF files keep their line ending (the status line shows `CRLF`), the
-indent style comes from the file (tabs in Go and Makefiles), writes are atomic
+indent style comes from kite.toml, `.editorconfig` or the file (tabs in Go and
+Makefiles; `:set` shows which), writes are atomic
 (temporary file and rename, keeping the mode, symlinks and hard links), `:w`
 refuses a file another program changed (`:w!`, `:reload`; a buffer with no
 unsaved changes reloads by itself), and every unsaved buffer has a copy in a
@@ -282,6 +283,7 @@ cosign), `VERSION`, the SBOMs and their attestations.
 | `src/Kite/Buffer.sky` | chunked line buffer |
 | `src/Kite/Selection.sky`, `Motion.sky` | positions, ranges, motions, text objects |
 | `src/Kite/Indent.sky` | indent rules by language (Enter, `o`, `O`, closing words, comments, lists) |
+| `src/Kite/IndentStyle.sky` | the indent unit of a file: detection, language defaults, `.editorconfig` |
 | `src/Kite/Render.sky` | the screen as a pure function of the model |
 | `src/Kite/Config.sky`, `Toml.sky`, `Keymap.sky` | config, TOML subset, keys |
 | `src/Kite/Picker.sky`, `Tree.sky` | picker and file tree |

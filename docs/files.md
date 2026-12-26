@@ -44,15 +44,39 @@ A binary file keeps its bytes as they are, `\r` included.
 
 ## Indent style
 
-On open, Kite looks at the first 1000 lines. When most indented lines start
-with a tab, the buffer indents with tabs; else with the smallest run of
-leading spaces (2 to 8). A file with no indented line uses a tab for Go
-(`.go`) and Makefiles (`Makefile`, `makefile`, `GNUmakefile`, `.mk`), 2
-spaces for YAML, Ruby, JavaScript, TypeScript, JSON, Nix, Lua, CSS (SCSS, Less)
-and HTML (XML, SVG, Vue), 4 spaces for
-Python and Rust (each language's usual indent, as Helix and Neovim and the
-languages' formatters use), and `tab-width` spaces for the rest. The MCP state has `indent` (`"tab"` or
-`"4 spaces"`).
+Each buffer has an indent unit: a tab or a number of spaces. Kite takes the
+first of these that gives one:
+
+1. kite.toml: `[languages.<name>] indent = 4` (or `"tab"`), where `<name>` is a
+   language name (`sky`, `python`, `go`) or a bare extension (`txt`).
+2. `.editorconfig`: the files from the file's directory up to the one with
+   `root = true` or the repository root (the directory with `.git`). Kite
+   reads `indent_style` (`tab` / `space`), `indent_size` (a number or `tab`)
+   and `tab_width`; a nearer file and a later section win. Section globs:
+   `*`, `**`, `?`, `[abc]`, `[!abc]`, `{a,b}` (`[*]`, `[*.go]`,
+   `[*.{js,ts}]`, `[Makefile]`, `[lib/**.c]`).
+3. Detection, as Helix and vim-sleuth do it: in the first 1000 lines Kite
+   counts the indent increases from one code line to the next. More tab
+   increases than space increases give a tab; else the most common space
+   increase (2 to 8) is the unit, and a tie goes to the smaller one. Blank
+   lines, line comments and the lines inside block comments and multi-line
+   strings (`{- -}` and `"""` in Sky, Elm and Haskell, `/* */` in C, Python
+   docstrings) give no evidence, so the indented bullet lines of a doc
+   comment do not change the unit.
+4. The usual indent of the language, when the file gives no evidence: a tab
+   for Go (`.go`) and Makefiles (`Makefile`, `makefile`, `GNUmakefile`,
+   `.mk`), 2 spaces for YAML, Ruby, JavaScript, TypeScript, JSON, Nix, Lua, CSS
+   (SCSS, Less) and HTML (XML, SVG, Vue), 4 spaces for Python, Rust, Sky, Elm
+   and Haskell (each language's usual indent, as Helix and Neovim and the
+   languages' formatters use).
+5. `tab-width` spaces.
+
+`:set` shows the unit and where it came from (`indent=4 (detected)`,
+`indent=2 (editorconfig)`, `indent=tab (kite.toml)`, `(default)`).
+`:set shiftwidth=N` (`sw`), `:set expandtab` and `:set noexpandtab` change it
+for the buffer (`(:set)`). The MCP state has `indent` (`"tab"` or
+`"4 spaces"`) and `indentSource` (`"kite.toml"`, `"editorconfig"`,
+`"detected"`, `"default"` or `":set"`).
 
 - `>` (`>>` on the cursor line) keeps each line's own style: a line that starts with a tab gets one more
   tab, a line that starts with spaces gets the space unit, a line with no

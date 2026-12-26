@@ -90,6 +90,7 @@ import Kite.Comment as Comment
 import Kite.Config as Config exposing (Config)
 import Kite.Highlight as Hl
 import Kite.Indent as Indent
+import Kite.IndentStyle as IndentStyle
 import Kite.Keymap as Keymap
 import Kite.Lsp.Edit as LspEdit exposing (LspPos, TextEdit)
 import Kite.Lsp.Protocol as P
@@ -233,6 +234,7 @@ type alias Doc =
     , binary : Bool
     , crlf : Bool
     , indent : String
+    , indentFrom : String
     , disk : Maybe Stamp
     , diskCopy : Maybe DiskCopy
     , diskChanged : Bool
@@ -410,6 +412,7 @@ type Effect
     | Quit Int
     | Suspend
     | FindRoot { docId : Int, language : String, dir : String, markers : List String }
+    | ReadEditorConfig { docId : Int, path : String }
     | LspStart { key : String, candidates : List Servers.Candidate, root : String }
     | LspSend { key : String, body : String }
     | LspStop String
@@ -456,6 +459,7 @@ type Msg
     | ShellDone Purpose (Result Error Process.Completed)
     | DirListed String (Result Error (List Tree.Entry))
     | RootFound { docId : Int, language : String } String
+    | EditorConfigRead { docId : Int, path : String } (List IndentStyle.EditorConfigFile)
     | LspStarted String (Result String String)
     | LspIncoming String String
     | LspExited String String
@@ -766,6 +770,7 @@ newDoc id path buffer finalNewline isNew =
     , binary = False
     , crlf = False
     , indent = ""
+    , indentFrom = ""
     , disk = Nothing
     , diskCopy = Nothing
     , diskChanged = False
@@ -2157,6 +2162,26 @@ setCommand args m =
             in
                 case ( key, num ) of
 
+                    ( "shiftwidth", Just n ) ->
+                        withDoc
+                            (\x ->
+                                { x
+                                    | indent =
+                                        String.repeat (max 1 (min 16 n)) " "
+                                    , indentFrom = ":set"
+                                })
+                            mm
+
+                    ( "sw", Just n ) ->
+                        withDoc
+                            (\x ->
+                                { x
+                                    | indent =
+                                        String.repeat (max 1 (min 16 n)) " "
+                                    , indentFrom = ":set"
+                                })
+                            mm
+
                     ( "tabstop", Just n ) ->
                         set { e2 | tabWidth = max 1 (min 16 n) }
 
@@ -2226,6 +2251,7 @@ setCommand args m =
                                         { x
                                             | indent =
                                                 String.repeat e2.tabWidth " "
+                                            , indentFrom = ":set"
                                         })
                                     mm
 
@@ -2235,22 +2261,44 @@ setCommand args m =
                                         { x
                                             | indent =
                                                 String.repeat e2.tabWidth " "
+                                            , indentFrom = ":set"
                                         })
                                     mm
 
                             "noexpandtab" ->
-                                withDoc (\x -> { x | indent = "\t" }) mm
+                                withDoc
+                                    (\x ->
+                                        { x
+                                            | indent = "\t"
+                                            , indentFrom = ":set"
+                                        })
+                                    mm
 
                             "noet" ->
-                                withDoc (\x -> { x | indent = "\t" }) mm
+                                withDoc
+                                    (\x ->
+                                        { x
+                                            | indent = "\t"
+                                            , indentFrom = ":set"
+                                        })
+                                    mm
 
                             _ ->
                                 fail
                                     (":set: unknown option " ++ arg
-                                        ++ " (tabstop=N, scrolloff=N, number, relativenumber, nonumber, expandtab, noexpandtab, format-on-save, noformat-on-save, key-timeout=N, wrap, nowrap, auto-pairs, noauto-pairs)")
+                                        ++ " (shiftwidth=N, tabstop=N, scrolloff=N, number, relativenumber, nonumber, expandtab, noexpandtab, format-on-save, noformat-on-save, key-timeout=N, wrap, nowrap, auto-pairs, noauto-pairs)")
                                     mm
+        cur = currentDoc m
         shown =
-            "tabstop=" ++ String.fromInt ed.tabWidth ++ " scrolloff="
+            "indent=" ++ IndentStyle.unitName (indentUnit m cur) ++ " ("
+                ++ (if cur.indentFrom == "" then
+                       "default"
+
+                   else
+                       cur.indentFrom)
+                ++ ") tabstop="
+                ++ String.fromInt ed.tabWidth
+                ++ " scrolloff="
                 ++ String.fromInt ed.scrolloff
                 ++ " "
                 ++ (case ed.lineNumbers of
@@ -2522,6 +2570,9 @@ step msg m =
 
         RootFound info root ->
             onRootFound info root m
+
+        EditorConfigRead info files ->
+            ( onEditorConfig info files m, [] )
 
         LspStarted key result ->
             onLspStarted key result m
@@ -9007,7 +9058,8 @@ fileCommands =
 {-| The options `:set` knows, for Tab. -}
 setOptions : List String
 setOptions =
-    [ "tabstop="
+    [ "shiftwidth="
+    , "tabstop="
     , "scrolloff="
     , "number"
     , "relativenumber"
@@ -10566,12 +10618,9 @@ docFromText id path text m =
         let
             dec = Buffer.decode text
             fresh = newDoc id path dec.buffer dec.finalNewline False
+            ( unit, from ) = detectIndent m path dec.buffer
         in
-            ( { fresh
-                  | crlf = dec.crlf
-                  , indent =
-                      detectIndent path m.config.editor.tabWidth dec.buffer
-              }
+            ( { fresh | crlf = dec.crlf, indent = unit, indentFrom = from }
             , mixedNote dec
             )
 
@@ -10712,16 +10761,9 @@ fileLoaded t loaded bootFiles m =
                     let
                         fresh =
                             newDoc id t.path (Buffer.fromLines [ "" ]) True True
+                        ( unit, from ) = detectIndent m t.path fresh.buffer
                     in
-                        ( { fresh
-                              | indent =
-                                  detectIndent
-                                      t.path
-                                      m.config.editor.tabWidth
-                                      fresh.buffer
-                          }
-                        , ""
-                        )
+                        ( { fresh | indent = unit, indentFrom = from }, "" )
         own = recoverFileFor m t.path
         abs = absPath m t.path
         -- Other instances' files for this path (a key collision is skipped).
@@ -10883,7 +10925,9 @@ fileLoaded t loaded bootFiles m =
             else
                 [ WriteRecover { file = own, text = recoverText m doc False } ]
     in
-        ( m5, drops ++ marker ++ attach ++ hashEffects )
+        ( m5
+        , drops ++ marker ++ attach ++ hashEffects ++ editorConfigEffect m doc
+        )
 
 
 recoveryNote : String -> List Recovery -> String
@@ -10906,100 +10950,109 @@ recoveryNote path offers =
             ++ ": :recover loads them, :recover-discard deletes them"
 
 
-{-| The indent unit of a file: a tab when most indented lines (of the first
-1000) start with a tab, else the smallest run of leading spaces (2 to 8). A
-file with no indented lines uses a tab for Go and Makefiles, else `tab-width`
-spaces. -}
-detectIndent : String -> Int -> Buffer -> String
-detectIndent path tabWidth buf =
-    let
-        lines = Buffer.slice 0 1000 buf
-        tabs =
-            List.length (List.filter (\l -> String.startsWith "\t" l) lines)
-        spaceRuns =
-            List.filterMap
-                (\l ->
-                    if String.startsWith " " l then
-                        let
-                            n =
-                                String.length l
-                                    - String.length (String.trimStart l)
-                            rest = String.trimStart l
-                        in
-                            -- Skip blank lines and the " *" of block comments.
-                            if rest == "" || String.startsWith "*" rest then
-                                Nothing
+{-| The indent unit of a file and where it comes from: the kite.toml
+`[languages.<name>] indent` ("kite.toml"), else the indent increases of its
+first 1000 lines ("detected", see `Kite.IndentStyle.detect`), else the usual
+indent of its language ("default"). `.editorconfig` comes later
+(`onEditorConfig`), between kite.toml and the detection. -}
+detectIndent : Model -> String -> Buffer -> ( String, String )
+detectIndent m path buf =
+    case configIndent m path of
 
-                            else if String.startsWith "\t" (String.dropLeft n l) then
-                                Nothing
+        Just unit ->
+            ( unit, "kite.toml" )
 
-                            else
-                                Just n
-
-                    else
-                        Nothing)
-                lines
-        spaces = List.length spaceRuns
-        smallest =
-            Maybe.withDefault
-                tabWidth
-                (List.head (List.sort (List.filter (\n -> n >= 2) spaceRuns)))
-        name = baseName path
-    in
-        if tabs > 0 && tabs >= spaces then
-            "\t"
-
-        else if spaces > 0 then
-            String.repeat (max 2 (min 8 smallest)) " "
-
-        else if String.endsWith ".go" path || name == "Makefile" || name == "makefile"
-            || name == "GNUmakefile"
-            || String.endsWith ".mk" path then
-            "\t"
-
-        else
-            -- The usual indent of the language (Helix, Neovim and the
-            -- languages' own formatters agree), else `tab-width` spaces.
+        Nothing ->
             let
-                ext =
-                    String.toLower
-                        (Maybe.withDefault
-                            ""
-                            (List.head (List.reverse (String.split "." name))))
+                syntax =
+                    Hl.syntaxOf
+                        (Comment.languageOf path)
+                        (Comment.tokenFor m.config.comments path)
             in
-                if List.member
-                    ext
-                    [ "yaml"
-                    , "yml"
-                    , "rb"
-                    , "js"
-                    , "mjs"
-                    , "cjs"
-                    , "jsx"
-                    , "ts"
-                    , "mts"
-                    , "cts"
-                    , "tsx"
-                    , "json"
-                    , "jsonc"
-                    , "nix"
-                    , "lua"
-                    , "css"
-                    , "scss"
-                    , "less"
-                    , "html"
-                    , "htm"
-                    , "xml"
-                    , "svg"
-                    , "vue"
-                    ] then
-                    "  "
+                case IndentStyle.detect syntax (Buffer.slice 0 1000 buf) of
 
-                else if List.member ext [ "py", "pyi", "rs" ] then
-                    "    "
+                    Just unit ->
+                        ( unit, "detected" )
+
+                    Nothing ->
+                        ( IndentStyle.languageDefault
+                              path
+                              m.config.editor.tabWidth
+                        , "default"
+                        )
+
+
+{-| The kite.toml indent of a file: by language name, then by extension. -}
+configIndent : Model -> String -> Maybe String
+configIndent m path =
+    let
+        ext =
+            case List.reverse (String.split "." (baseName path)) of
+
+                e :: _ :: _ ->
+                    String.toLower e
+
+                _ ->
+                    ""
+        lang = Comment.languageOf path
+    in
+        case ( Dict.get lang m.config.indents, lang /= "" ) of
+
+            ( Just unit, True ) ->
+                Just unit
+
+            _ ->
+                if ext == "" then
+                    Nothing
 
                 else
-                    String.repeat tabWidth " "
+                    Dict.get ext m.config.indents
+
+
+{-| The `.editorconfig` files of a buffer were read (nearest first). They
+give the unit unless kite.toml or `:set` chose it. -}
+onEditorConfig : { docId : Int, path : String } -> List IndentStyle.EditorConfigFile -> Model -> Model
+onEditorConfig info files m =
+    case List.filter (\d -> d.id == info.docId) m.docs of
+
+        d :: _ ->
+            if d.indentFrom == "kite.toml" || d.indentFrom == ":set" then
+                m
+
+            else
+                let
+                    fallback = indentUnit m d
+                in
+                    case IndentStyle.editorConfig
+                             info.path
+                             fallback
+                             m.config.editor.tabWidth
+                             files of
+
+                        Just unit ->
+                            setDoc
+                                { d
+                                    | indent = unit
+                                    , indentFrom = "editorconfig"
+                                }
+                                m
+
+                        Nothing ->
+                            m
+
+        [] ->
+            m
+
+
+{-| The effect that reads a buffer's `.editorconfig` files, unless kite.toml
+chose its indent. -}
+editorConfigEffect : Model -> Doc -> List Effect
+editorConfigEffect m d =
+    if d.path == "" || d.indentFrom == "kite.toml" || d.binary then
+        []
+
+    else
+        [ ReadEditorConfig { docId = d.id, path = absPath m d.path } ]
 
 
 baseName : String -> String
@@ -11416,7 +11469,28 @@ onReloaded docId result m =
                                             | crlf = fresh.crlf
                                             , finalNewline = fresh.finalNewline
                                             , binary = fresh.binary
-                                            , indent = fresh.indent
+                                            , indent =
+                                                if List.member
+                                                    d1.indentFrom
+                                                    [ "kite.toml"
+                                                    , "editorconfig"
+                                                    , ":set"
+                                                    ] then
+                                                    d1.indent
+
+                                                else
+                                                    fresh.indent
+                                            , indentFrom =
+                                                if List.member
+                                                    d1.indentFrom
+                                                    [ "kite.toml"
+                                                    , "editorconfig"
+                                                    , ":set"
+                                                    ] then
+                                                    d1.indentFrom
+
+                                                else
+                                                    fresh.indentFrom
                                             , disk = loaded.stamp
                                             , writable = loaded.writable
                                             , diskChanged = False

@@ -5,6 +5,7 @@ module Kite.Highlight exposing
     , kindOf
     , lspKinds
     , shiftTokens
+    , syntaxOf
     , window
     )
 
@@ -1573,3 +1574,19 @@ fallback lang token line start text =
 
         Nothing ->
             []
+
+
+{-| The line comment tokens and the blocks (open, close) of a language, for
+the indent detection (`Kite.IndentStyle`). -}
+syntaxOf : String -> Comment.Token -> { line : List String, blocks : List ( String, String ) }
+syntaxOf lang token =
+    if lang == "" || lang == "text" then
+        { line = [], blocks = [] }
+
+    else
+        let
+            spec = specFor lang token
+        in
+            { line = spec.line
+            , blocks = List.map (\b -> ( b.openLit, b.closeLit )) spec.blocks
+            }
