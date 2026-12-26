@@ -13849,6 +13849,32 @@ pushMarksFresh key path m =
             True
 
 
+{-| A push for an older copy of an open document: its `version` is below the
+version Kite last sent for that document. It is dropped, as an old pull answer
+is: rust-analyzer computes its diagnostics in the background, so the push for
+the copy before an edit (or an undo) can arrive after the edit, and would put
+back a diagnostic the edit took away. A push with no version is kept. -}
+pushIsStale : String -> String -> Encode.Value -> Model -> Bool
+pushIsStale key uri params m =
+    case Result.withDefault
+             Nothing
+             (Decode.decodeValue P.publishVersionDecoder params) of
+
+        Just v ->
+            case Dict.get key m.lsp of
+
+                Just s ->
+                    List.any
+                        (\x -> x.uri == uri && v < x.lspVersion)
+                        (Dict.values s.docs)
+
+                Nothing ->
+                    False
+
+        Nothing ->
+            False
+
+
 {-| A file closed or its server went away: no diagnostics left for it. -}
 clearDiagnostics : String -> Model -> Model
 clearDiagnostics path m =
@@ -14112,16 +14138,20 @@ onNotification key method params m =
             case Decode.decodeValue P.diagnosticsDecoder params of
 
                 Ok ( uri, ds ) ->
-                    let
-                        ( path, diags ) = toDiagnostics key uri ds m
-                    in
-                        plain
-                            (setDiagnostics
-                                False
-                                (pushMarksFresh key path m)
-                                path
-                                diags
-                                m)
+                    if pushIsStale key uri params m then
+                        plain m
+
+                    else
+                        let
+                            ( path, diags ) = toDiagnostics key uri ds m
+                        in
+                            plain
+                                (setDiagnostics
+                                    False
+                                    (pushMarksFresh key path m)
+                                    path
+                                    diags
+                                    m)
 
                 Err _ ->
                     plain m

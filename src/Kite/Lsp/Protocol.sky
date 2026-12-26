@@ -17,6 +17,7 @@ module Kite.Lsp.Protocol exposing
     , decodeIncoming
     , defaultCaps
     , diagnosticsDecoder
+    , publishVersionDecoder
     , pullDiagnosticsDecoder
     , didChangeParams
     , didCloseParams
@@ -905,6 +906,13 @@ diagnosticsDecoder =
         (\u ds -> ( u, ds ))
         (Decode.field "uri" Decode.string)
         (Decode.field "diagnostics" (Decode.list lspDiagnosticDecoder))
+
+
+{-| The `version` of a `publishDiagnostics`: the document version the
+diagnostics are for, when the server says (rust-analyzer does). -}
+publishVersionDecoder : Decoder (Maybe Int)
+publishVersionDecoder =
+    Decode.maybe (Decode.field "version" Decode.int)
 
 
 {-| A `textDocument/diagnostic` answer (pull diagnostics): `Just` the items of

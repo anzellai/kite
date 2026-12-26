@@ -8,7 +8,7 @@ e2e` runs one group. CI runs every group on Linux and macOS
 The time budgets in `tests/bench` are set on the reference machine (Apple M1,
 idle). `tests/bench/budget_scale.py` measures how much slower the machine
 that runs them is, on a fixed single-thread workload, and multiplies each time
-budget by that number, between 1.0 and 3.0 (each run prints `budget scale`).
+budget by that number, between 1.0 and 2.0 (each run prints `budget scale`).
 A memory budget is not scaled. A run over its scaled budget still fails.
 `KITE_BUDGET_SCALE=1` checks the budgets as they are written.
 

@@ -192,3 +192,10 @@ FILE=...` (`tests/bench/bench.py`) gives Kite's latency for more keys (`j`,
 `o`, `u`, `U`, `x d`) on a large file. They measure to the end of Kite's
 frame, not to the first `z`, so their numbers are not the ones above. See
 [testing.md](testing.md).
+
+The time limits are set on the Apple M1 of this page. CI runs them on shared
+GitHub runners, which are slower, so each time limit is multiplied by the
+measured speed of the runner against the M1 (`tests/bench/budget_scale.py`),
+at most 2x. A memory limit is not scaled. Each CI run writes the scale and
+every budgeted time against its scaled limit to the job summary, so a slow
+change shows as a trend from run to run.

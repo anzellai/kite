@@ -51,7 +51,24 @@ jobs:
       - name: terminal UI in a pty and in tmux
         run: nix develop -c ./scripts/test.sh pty
       - name: budgets (a budget over its limit fails)
-        run: nix develop -c ./scripts/test.sh bench
+        shell: bash
+        run: |
+          set -euo pipefail
+          nix develop -c ./scripts/test.sh bench 2>&1 | tee "$RUNNER_TEMP/bench.log"
+      # The machine scale and each budgeted time against its scaled budget,
+      # in the job summary of every run (also of a failed one), so a slow
+      # change shows as a trend.
+      - name: budget report
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### Budgets on ${{ matrix.os }}"
+            echo
+            echo '```'
+            grep -E "budget scale|budget|FAIL" "$RUNNER_TEMP/bench.log" || echo "no bench output"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       # The release workflow cross-compiles four targets, packages them and
       # installs one with install.sh. Do the same here (with the version in
       # the source), so a tag never meets a step no PR has run (2026-12-26).

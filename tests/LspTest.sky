@@ -1271,6 +1271,40 @@ pullTests =
                       )
                       ( ( False, False ), ( True, 0 ) ))
     , Test.test
+          "a push for an older version that arrives after the edit is dropped; one for the current version is kept"
+          (\_ ->
+              let
+                  ( m1, e1 ) =
+                      feed
+                          [ RootFound { docId = docId, language = "go" } "/proj"
+                          , LspStarted key (Ok "gopls")
+                          , LspIncoming key initReplyPull
+                          ]
+                          openGo
+                  id1 = idOf "textDocument/diagnostic" e1
+                  ( m2, _ ) =
+                      feed [ LspIncoming key (pulledReply id1 "") ] m1
+                  push v =
+                      "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///proj/main.go\",\"version\":"
+                          ++ String.fromInt v
+                          ++ ",\"diagnostics\":["
+                          ++ missingField
+                          ++ "]}}"
+                  ( m3, e3 ) = keys "ggxd" m2
+                  id2 = idOf "textDocument/diagnostic" e3
+                  ( m4, _ ) =
+                      feed [ LspIncoming key (pulledReply id2 "") ] m3
+                  ( m5, _ ) = feed [ LspIncoming key (push 1) ] m4
+                  ( m6, _ ) = feed [ LspIncoming key (push 2) ] m5
+              in
+                  Test.equal
+                      ( ( E.diagnosticsFresh "main.go" m5
+                        , List.length (E.diagnosticsFor "main.go" m5)
+                        )
+                      , List.length (E.diagnosticsFor "main.go" m6)
+                      )
+                      ( ( True, 0 ), 1 ))
+    , Test.test
           "no pull request to a server that does not offer it"
           (\_ ->
               let

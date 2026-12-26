@@ -5,7 +5,7 @@ macOS, idle: the numbers in each budget's docstring). A slower machine, such
 as a shared CI runner, runs the same code more slowly. SCALE is how much
 slower this machine is on a fixed single-thread workload (string building,
 dict and list work, hashing: the kind of work an editor does), clamped to
-1.0 .. 3.0. Each time budget is multiplied by SCALE; a memory budget is not.
+1.0 .. 2.0. Each time budget is multiplied by SCALE; a memory budget is not.
 A budget over its scaled limit still fails.
 
 KITE_BUDGET_SCALE (a number) skips the measurement, for example to check the
@@ -17,7 +17,7 @@ import time
 
 # Best of 7 runs of workload() on the reference machine (Apple M1, idle).
 REFERENCE_S = 0.113
-MIN_SCALE, MAX_SCALE = 1.0, 3.0
+MIN_SCALE, MAX_SCALE = 1.0, 2.0
 
 
 def workload():
