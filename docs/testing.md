@@ -44,6 +44,14 @@
    server, no CPU when idle), a server that never answers (each call within
    its wait), a slow server on 40,000 lines (an edit, `u` and `type` wait for
    nothing, `:w` waits at most the wait); a missing server, a broken override.
+   `tests/e2e/test_lsp_servers.py`: one small project each for rust-analyzer
+   (a Cargo crate), typescript-language-server, clangd and pyright, with no
+   `kite.toml`, so the built-in server table picks the server. Each test
+   checks a diagnostic (an error appears on a typed line and goes with `u`),
+   `gd` to a definition in another file, `K` and semantic tokens. pyright
+   sends no semantic tokens, so its test checks that the built-in colouring
+   stays. The servers, cargo, rustc and the typescript package come from the
+   dev shell.
 4. `tests/e2e/test_files.py`: files on disk through `kite mcp`: CRLF line
    endings, recovery files, changes on disk (`:w!`, `:reload`), large
    counts, the indent style, read-only buffers, atomic writes with links

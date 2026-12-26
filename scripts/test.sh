@@ -2,7 +2,7 @@
 # Every test, one after the other (never in parallel):
 #   nix develop -c ./scripts/test.sh            # or: make test
 # 1. Sky unit tests  2. build  3. end-to-end tests through `kite mcp`
-# 4. files on disk end-to-end  5. LSP end-to-end tests with real servers
+# 4. files on disk end-to-end  5. LSP end-to-end tests with real servers (two files)
 # 6. pty smoke test of the terminal UI, and the one rule of d / c / y in a pty  7. open-time budget on a 200,000-line file
 # 8. key, write and memory budget on one 10 MB line
 # 9. scroll budget of the built-in colouring on a 200,000-line .c file
@@ -51,6 +51,8 @@ echo "== kite --health and :health"
 python3 -B -I tests/e2e/test_health.py kite-out/kite
 echo "== language servers end-to-end (kite mcp + gopls, sky lsp, pylsp)"
 python3 -B -I tests/e2e/test_lsp.py kite-out/kite
+echo "== more language servers end-to-end (kite mcp + rust-analyzer, typescript-language-server, clangd, pyright)"
+python3 -B -I tests/e2e/test_lsp_servers.py kite-out/kite
 echo "== terminal smoke test (pty)"
 python3 -B -I tests/tui/smoke.py kite-out/kite
 echo "== the one rule of d / c / y typed 0.25 s apart, then :wq (pty)"
