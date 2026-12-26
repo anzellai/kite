@@ -8,12 +8,14 @@ module Kite.Config exposing
     , fromText
     , isInsertPrefix
     , isPrefix
+    , isSelectPrefix
     , lookupInsert
     , lookupNormal
+    , lookupSelect
     )
 
-{-| kite.toml: `[theme]`, `[editor]`, `[keys.normal]`, `[keys.insert]` and
-`[commands]`. Every option has a default, so no file is needed. -}
+{-| kite.toml: `[theme]`, `[editor]`, `[keys.normal]`, `[keys.insert]`,
+`[keys.select]` and `[commands]`. Every option has a default, so no file is needed. -}
 
 import Sky.Core.Prelude exposing (..)
 import Sky.Core.Dict as Dict exposing (Dict)
@@ -38,6 +40,7 @@ type alias EditorOptions =
     , keyTimeout : Int
     , wrap : Bool
     , autoPairs : Bool
+    , keys : Keymap.Profile
     }
 
 {-| Colours are `#rrggbb` strings. -}
@@ -74,6 +77,8 @@ type alias Config =
     , normalPrefixes : Set String
     , insert : Dict String String
     , insertPrefixes : Set String
+    , select : Dict String String
+    , selectPrefixes : Set String
     , commands : Dict String String
     , lsp : Dict String Servers.Override
     , comments : Dict String String
@@ -142,6 +147,7 @@ defaultEditor =
     , keyTimeout = 300
     , wrap = False
     , autoPairs = True
+    , keys = Keymap.Hybrid
     }
 
 
@@ -160,16 +166,29 @@ fromText text =
             buildKeys "keys.normal" (Toml.table "keys.normal" parsed)
         ( insertUser, insertWarn ) =
             buildKeys "keys.insert" (Toml.table "keys.insert" parsed)
+        ( selectUser, selectWarn ) =
+            buildKeys "keys.select" (Toml.table "keys.select" parsed)
         normal =
             Dict.union
                 normalUser
-                (Dict.fromList (List.map normKey Keymap.defaultNormal))
+                (Dict.fromList (List.map normKey (Keymap.normalFor editor.keys)))
+        select =
+            Dict.union
+                selectUser
+                (Dict.fromList (List.map normKey (Keymap.selectFor editor.keys)))
         insert =
             Dict.union
                 insertUser
                 (Dict.fromList (List.map normKey Keymap.defaultInsert))
         known =
-            [ "", "theme", "editor", "keys.normal", "keys.insert", "commands" ]
+            [ ""
+            , "theme"
+            , "editor"
+            , "keys.normal"
+            , "keys.insert"
+            , "keys.select"
+            , "commands"
+            ]
         lspTables =
             List.filter
                 (\n -> String.startsWith "lsp." n)
@@ -202,6 +221,8 @@ fromText text =
         , normalPrefixes = prefixesOf normal
         , insert = insert
         , insertPrefixes = prefixesOf insert
+        , select = select
+        , selectPrefixes = prefixesOf select
         , commands = Toml.table "commands" parsed
         , lsp = lsp
         , comments = comments
@@ -209,6 +230,7 @@ fromText text =
             parsed.errors ++ tableWarn ++ topWarn ++ themeWarn ++ editorWarn
                 ++ normalWarn
                 ++ insertWarn
+                ++ selectWarn
                 ++ lspWarn
                 ++ langWarn
         }
@@ -299,6 +321,19 @@ isInsertPrefix seq config =
 lookupInsert : String -> Config -> Maybe String
 lookupInsert key config =
     Dict.get key config.insert
+
+
+{-| The key of a selection mode (extend mode, `V`, a block) that differs from
+Normal mode: the profile's select table (Vim's Visual mode) and
+`[keys.select]`. -}
+lookupSelect : String -> Config -> Maybe String
+lookupSelect seq config =
+    Dict.get seq config.select
+
+
+isSelectPrefix : String -> Config -> Bool
+isSelectPrefix seq config =
+    Set.member seq config.selectPrefixes
 
 
 buildKeys : String -> Dict String String -> ( Dict String String, List String )
@@ -546,6 +581,24 @@ buildEditor raw =
                     ( def, warns )
         ( wrap, w5 ) = boolOpt "wrap" d.wrap w4
         ( autoPairs, w6 ) = boolOpt "auto-pairs" d.autoPairs w5
+        ( keys, w7 ) =
+            case Dict.get "keys" raw of
+
+                Just v ->
+                    case Keymap.profileFromName v of
+
+                        Just p ->
+                            ( p, w6 )
+
+                        Nothing ->
+                            ( Keymap.Hybrid
+                            , ("[editor] keys = \"" ++ v
+                                  ++ "\": keys must be hybrid, helix or vim; using hybrid")
+                                  :: w6
+                            )
+
+                Nothing ->
+                    ( d.keys, w6 )
         unknown =
             List.filterMap
                 (\k ->
@@ -558,6 +611,7 @@ buildEditor raw =
                         , "key-timeout"
                         , "wrap"
                         , "auto-pairs"
+                        , "keys"
                         ] then
                         Nothing
 
@@ -572,8 +626,9 @@ buildEditor raw =
           , keyTimeout = keyTimeout
           , wrap = wrap
           , autoPairs = autoPairs
+          , keys = keys
           }
-        , List.reverse w6 ++ w0 ++ unknown
+        , List.reverse w7 ++ w0 ++ unknown
         )
 
 
