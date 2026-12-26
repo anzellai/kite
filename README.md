@@ -11,6 +11,8 @@ drive it over MCP.
 How it is made: [docs/media/show-and-tell.md](docs/media/show-and-tell.md).
 
 Status: early, before 1.0. Keys and options can still change between releases.
+What must work, and how it is checked, before Kite is announced:
+[docs/roadmap.md](docs/roadmap.md).
 
 ## Why Kite
 
@@ -26,6 +28,19 @@ something I did not want to give. Each point below has a dated source in
 | **New keys to learn.** A new editor often means new habits. | **Your habits keep working.** Kite selects then acts, as Helix does, and keeps the Vim motions: with nothing selected, `d` `c` `y` wait for a motion (`dd`, `dw`, `ciw`, `3yy`). Or pick a key profile, `hybrid`, `helix` or `vim`, with one line in `kite.toml` ([docs/keys.md](docs/keys.md#profiles-hybrid-helix-or-vim)). |
 | **AI agents work beside the editor, not in it.** | **A native MCP driver.** `kite mcp` runs the same editor core headless, so an agent sends keys and sees exactly what the terminal shows: the screen, the buffer, the diagnostics. |
 | **Editors crash and lose work.** | **Built in Sky, a language aimed at correctness.** Sky's goal is "if it compiles, it works": no nulls, exhaustive `case`, typed effects, so whole classes of crashes are ruled out when Kite compiles. And when the terminal closes, unsaved buffers go to a private recovery store first. |
+
+**One trade-off, on purpose: highlighting.** Kite has no grammar files and no
+tree-sitter. The colours come from the language server's semantic tokens.
+
+- The plus: there is nothing to install or keep up to date. A language has
+  full colour as soon as its server is on `PATH`.
+- The cost: a language with no server gets only the built-in colouring
+  (comments, strings, numbers, brackets, the keywords of common languages,
+  Markdown), and a file of an unknown language has no colour. With a server,
+  the built-in colours show first and the server's colours replace them when
+  it answers.
+
+Details: [docs/highlighting.md](docs/highlighting.md).
 
 ## What you get
 
