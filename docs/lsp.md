@@ -83,6 +83,10 @@ from a server that offers it (`diagnosticProvider`, as rust-analyzer does),
 pulled with `textDocument/diagnostic` after each change and open and on
 `workspace/diagnostic/refresh`. A file shows both sets. rust-analyzer gives
 its own diagnostics by pull and those of `cargo check` (after a write) by push.
+For such a file the `diagnostics` wait ends only when the pull for the
+current text has answered, not on a push. Kite also takes
+`workspace/semanticTokens/refresh`: it asks for the tokens again, so tokens
+that failed while a server loaded its workspace come once it is ready.
 
 A server can drop a request because the project or the document changed
 under it (ContentModified or ServerCancelled, which rust-analyzer sends while

@@ -633,6 +633,7 @@ tests =
     , Test.suite "settle is bounded" settleTests
     , Test.suite "server errors" errorTests
     , Test.suite "pull diagnostics" pullTests
+    , Test.suite "semantic tokens refresh" semanticTests
     , Test.suite
           "framing"
           [ Test.test
@@ -1239,6 +1240,37 @@ pullTests =
                       , ( [], True )
                       ))
     , Test.test
+          "a push after an edit does not end the wait: the pull for the new copy does"
+          (\_ ->
+              let
+                  ( m1, e1 ) =
+                      feed
+                          [ RootFound { docId = docId, language = "go" } "/proj"
+                          , LspStarted key (Ok "gopls")
+                          , LspIncoming key initReplyPull
+                          ]
+                          openGo
+                  id1 = idOf "textDocument/diagnostic" e1
+                  ( m2, _ ) =
+                      feed [ LspIncoming key (pulledReply id1 missingField) ] m1
+                  ( m3, e3 ) = keys "ggxd" m2
+                  id2 = idOf "textDocument/diagnostic" e3
+                  pushEmpty =
+                      "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///proj/main.go\",\"diagnostics\":[]}}"
+                  ( m4, _ ) = feed [ LspIncoming key pushEmpty ] m3
+                  ( m5, _ ) =
+                      feed [ LspIncoming key (pulledReply id2 "") ] m4
+              in
+                  Test.equal
+                      ( ( E.diagnosticsFresh "main.go" m3
+                        , E.diagnosticsFresh "main.go" m4
+                        )
+                      , ( E.diagnosticsFresh "main.go" m5
+                        , List.length (E.diagnosticsFor "main.go" m5)
+                        )
+                      )
+                      ( ( False, False ), ( True, 0 ) ))
+    , Test.test
           "no pull request to a server that does not offer it"
           (\_ ->
               let
@@ -1270,4 +1302,150 @@ pullTests =
                       ( List.any (String.contains "\"id\":99") (sent e2)
                       , List.member "textDocument/diagnostic" (methodsOf e2)
                       ))
+    ]
+
+
+{-| An initialize answer with full semantic tokens (one type, `keyword`). -}
+initReplySem : String
+initReplySem =
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"positionEncoding\":\"utf-32\",\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"keyword\"],\"tokenModifiers\":[]},\"full\":true}}}}"
+
+
+{-| Run every `Later` message among the effects (the timers fire at once),
+and keep the effects that were there. -}
+fireLater : ( E.Model, List Effect ) -> ( E.Model, List Effect )
+fireLater ( m, effs ) =
+    let
+        ( m2, later ) =
+            feed
+                (List.filterMap
+                    (\e ->
+                        case e of
+
+                            Later l ->
+                                Just l.msg
+
+                            _ ->
+                                Nothing)
+                    effs)
+                m
+    in
+        ( m2, effs ++ later )
+
+
+semanticLines : E.Model -> Int
+semanticLines m =
+    case (E.currentDoc m).semantic of
+
+        Just sem ->
+            Dict.size sem.lines
+
+        Nothing ->
+            -1
+
+
+semanticTests : List Test
+semanticTests =
+    [ Test.test
+          "the client says it takes semantic token and diagnostic refreshes"
+          (\_ ->
+              let
+                  ( _, effs ) =
+                      feed
+                          [ RootFound { docId = docId, language = "go" } "/proj"
+                          , LspStarted key (Ok "gopls")
+                          ]
+                          openGo
+                  initText =
+                      List.filter (String.contains "\"initialize\"") (sent effs)
+              in
+                  Test.equal
+                      ( True, True )
+                      ( List.any
+                            (String.contains
+                                "\"semanticTokens\":{\"refreshSupport\":true}")
+                            initText
+                      , List.any
+                            (String.contains
+                                "\"diagnostics\":{\"refreshSupport\":true}")
+                            initText
+                      ))
+    , Test.test
+          "tokens that failed while the server loaded are asked for again on workspace/semanticTokens/refresh"
+          (\_ ->
+              let
+                  ( m1, e1 ) =
+                      fireLater
+                          (feed
+                              [ RootFound
+                                    { docId = docId, language = "go" }
+                                    "/proj"
+                              , LspStarted key (Ok "gopls")
+                              , LspIncoming key initReplySem
+                              ]
+                              openGo)
+                  fail ( m, effs ) =
+                      feed
+                          [ LspIncoming
+                                key
+                                (modified
+                                    (idOf "textDocument/semanticTokens/full" effs)
+                                    (-32801))
+                          ]
+                          m
+                  ( m2, e2 ) = fail (fail ( m1, e1 ))
+                  ( m3, e3 ) = fail ( m2, e2 )
+                  refresh =
+                      "{\"jsonrpc\":\"2.0\",\"id\":77,\"method\":\"workspace/semanticTokens/refresh\"}"
+                  ( m4, e4 ) =
+                      fireLater (feed [ LspIncoming key refresh ] m3)
+                  id4 = idOf "textDocument/semanticTokens/full" e4
+                  answer =
+                      "{\"jsonrpc\":\"2.0\",\"id\":" ++ String.fromInt id4
+                          ++ ",\"result\":{\"data\":[0,0,7,0,0]}}"
+                  ( m5, _ ) = feed [ LspIncoming key answer ] m4
+              in
+                  Test.equal
+                      ( ( idOf "textDocument/semanticTokens/full" e1 > 0
+                        , methodsOf e3
+                        , semanticLines m3
+                        )
+                      , ( List.any (String.contains "\"id\":77") (sent e4)
+                        , id4 > 0
+                        )
+                      , semanticLines m5
+                      )
+                      ( ( True, [], 0 ), ( True, True ), 1 ))
+    , Test.test
+          "a refresh drops the answer still on the way and asks again"
+          (\_ ->
+              let
+                  ( m1, e1 ) =
+                      fireLater
+                          (feed
+                              [ RootFound
+                                    { docId = docId, language = "go" }
+                                    "/proj"
+                              , LspStarted key (Ok "gopls")
+                              , LspIncoming key initReplySem
+                              ]
+                              openGo)
+                  old = idOf "textDocument/semanticTokens/full" e1
+                  refresh =
+                      "{\"jsonrpc\":\"2.0\",\"id\":78,\"method\":\"workspace/semanticTokens/refresh\"}"
+                  ( m2, e2 ) =
+                      fireLater (feed [ LspIncoming key refresh ] m1)
+                  new = idOf "textDocument/semanticTokens/full" e2
+                  empty id =
+                      "{\"jsonrpc\":\"2.0\",\"id\":" ++ String.fromInt id
+                          ++ ",\"result\":{\"data\":[]}}"
+                  full =
+                      "{\"jsonrpc\":\"2.0\",\"id\":" ++ String.fromInt new
+                          ++ ",\"result\":{\"data\":[0,0,7,0,0]}}"
+                  ( m3, _ ) = feed [ LspIncoming key (empty old) ] m2
+                  ( m4, _ ) = feed [ LspIncoming key full ] m3
+              in
+                  Test.equal
+                      ( True, -1, 1 )
+                      ( new > old, semanticLines m3, semanticLines m4 ))
     ]

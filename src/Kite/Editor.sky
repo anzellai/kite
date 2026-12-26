@@ -1239,6 +1239,42 @@ requestSemantic m =
                 plain m
 
 
+{-| Every document of one server needs its tokens again: each keeps its
+colours until the new answer, an answer still on the way is no longer waited
+for (it may come from before the change), and the next check asks again. -}
+semanticRefresh : String -> Model -> Model
+semanticRefresh key m =
+    let
+        mine d = d.lspKey == key
+        ofMine p =
+            case p.req of
+
+                ReqSemantic _ ->
+                    p.key == key
+
+                _ ->
+                    False
+    in
+        { m
+            | docs =
+                List.map
+                    (\d ->
+                        if mine d then
+                            { d
+                                | semantic =
+                                    Maybe.map
+                                        (\sem -> { sem | version = -1 })
+                                        d.semantic
+                            }
+
+                        else
+                            d)
+                    m.docs
+            , lspPending = List.filter (\p -> not (ofMine p)) m.lspPending
+            , semFor = ( 0, -1, -1 )
+        }
+
+
 onSemantic : String -> SemReq -> Encode.Value -> Model -> Model
 onSemantic key r v m =
     case ( Dict.get key m.lsp, List.filter (\x -> x.id == r.docId) m.docs ) of
@@ -13755,9 +13791,10 @@ toDiagnostics key uri ds m =
 
 {-| Set one file's diagnostics from one source: pushed (publishDiagnostics)
 or pulled (`textDocument/diagnostic`). The file shows both: rust-analyzer
-pulls its own diagnostics and pushes those of `cargo check`. -}
-setDiagnostics : Bool -> String -> List Diagnostic -> Model -> Model
-setDiagnostics pulled path diags m =
+pulls its own diagnostics and pushes those of `cargo check`. `fresh` says
+whether the file now counts as up to date (see `pushMarksFresh`). -}
+setDiagnostics : Bool -> Bool -> String -> List Diagnostic -> Model -> Model
+setDiagnostics pulled fresh path diags m =
     let
         push =
             if pulled then
@@ -13785,8 +13822,31 @@ setDiagnostics pulled path diags m =
                 store
                     (List.sortBy (\x -> ( x.line, x.col )) (push ++ pull))
                     m.diagnostics
-            , diagFresh = Set.insert path m.diagFresh
+            , diagFresh =
+                if fresh then
+                    Set.insert path m.diagFresh
+
+                else
+                    m.diagFresh
         }
+
+
+{-| A push makes a file up to date unless its server pulls diagnostics and
+the file is open on it: then the file is up to date only once the pull for the
+current copy has answered. Else a push (rust-analyzer's `cargo check` list,
+often empty) right after an edit would end a `diagnostics` wait with the pulled
+list of the copy before the edit. -}
+pushMarksFresh : String -> String -> Model -> Bool
+pushMarksFresh key path m =
+    case Dict.get key m.lsp of
+
+        Just s ->
+            not
+                (s.caps.pullDiagnostics
+                    && List.any (\x -> x.path == path) (Dict.values s.docs))
+
+        Nothing ->
+            True
 
 
 {-| A file closed or its server went away: no diagnostics left for it. -}
@@ -13892,7 +13952,7 @@ onPulled key r v m =
                                     ( path, diags ) =
                                         toDiagnostics key sync.uri ds m
                                 in
-                                    setDiagnostics True path diags m
+                                    setDiagnostics True True path diags m
 
                             Ok Nothing ->
                                 { m
@@ -13973,6 +14033,15 @@ onServerRequest key id method params m =
         "window/workDoneProgress/create" ->
             reply key (P.response id Encode.null) m
 
+        "workspace/semanticTokens/refresh" ->
+            -- The server's tokens changed (rust-analyzer sends this once its
+            -- workspace has loaded): ask again.
+            let
+                ( m2, e1 ) = reply key (P.response id Encode.null) m
+                ( m3, e2 ) = requestSemantic (semanticRefresh key m2)
+            in
+                ( m3, e1 ++ e2 )
+
         "workspace/diagnostic/refresh" ->
             -- Pull diagnostics: the server's answers changed, ask again for
             -- every open document.
@@ -14046,7 +14115,13 @@ onNotification key method params m =
                     let
                         ( path, diags ) = toDiagnostics key uri ds m
                     in
-                        plain (setDiagnostics False path diags m)
+                        plain
+                            (setDiagnostics
+                                False
+                                (pushMarksFresh key path m)
+                                path
+                                diags
+                                m)
 
                 Err _ ->
                     plain m

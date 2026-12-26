@@ -388,6 +388,14 @@ initializeParams rootUri rootName command =
                               )
                             , ( "configuration", Encode.bool True )
                             , ( "workspaceFolders", Encode.bool True )
+                            , ( "semanticTokens"
+                              , Encode.object
+                                    [ ( "refreshSupport", Encode.bool True ) ]
+                              )
+                            , ( "diagnostics"
+                              , Encode.object
+                                    [ ( "refreshSupport", Encode.bool True ) ]
+                              )
                             , ( "executeCommand", dyn )
                             ]
                       )

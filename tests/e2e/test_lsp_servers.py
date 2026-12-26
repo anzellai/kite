@@ -39,7 +39,13 @@ class Project:
     def __init__(self, name, files):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="kite-lsp-"))
         shutil.copytree(os.path.join(FIXTURES, name), self.dir, dirs_exist_ok=True)
-        self.k = Kite(BINARY, self.dir, files=files, size="30x100")
+        # A call may take up to $KITE_MCP_CALL_MS (default 15 s), and a
+        # `diagnostics` wait ends there too. A cold rust-analyzer on a loaded
+        # host takes longer than 15 s to load the crate (18 s measured with 8
+        # busy CPU loops on an M-series Mac), so the call limit is set to the
+        # wait this file states, which makes WAIT the real bound.
+        self.k = Kite(BINARY, self.dir, files=files, size="30x100",
+                      env={"KITE_MCP_CALL_MS": str(WAIT + 5000)})
 
     def __enter__(self):
         return self
