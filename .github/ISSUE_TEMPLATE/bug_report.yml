@@ -1,0 +1,69 @@
+name: Bug report
+description: Kite did something wrong, crashed, hung or lost a change.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. A security problem goes to the private
+        report form instead (see SECURITY.md), not to a public issue.
+  - type: input
+    id: version
+    attributes:
+      label: Kite version
+      description: The output of `kite --version`.
+      placeholder: kite 0.1.2
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: For example macOS 15.2 arm64, Ubuntu 24.04 amd64, or WSL 2 (Ubuntu) on Windows 11 with its build number.
+    validations:
+      required: true
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal
+      description: The terminal and its version, and tmux or screen if you use one. For example Ghostty 1.1.0, iTerm2 3.5, kitty 0.39 in tmux 3.5a.
+    validations:
+      required: true
+  - type: textarea
+    id: health
+    attributes:
+      label: kite --health
+      description: The output of `kite --health` (or `:health` in the editor).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The file (or a small one that shows the bug), the keys you typed, and your kite.toml if you have one.
+      placeholder: |
+        1. kite a.py
+        2. type: ggdw
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what happened
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - Wrong behaviour
+        - Crash or hang
+        - Lost or changed text (data loss)
+        - Slow
+        - Install or upgrade
+        - Docs
+    validations:
+      required: true

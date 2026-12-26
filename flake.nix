@@ -167,10 +167,15 @@
               pkgs.sd
               pkgs.gopls
               pkgs.git
+              # tests/tui/tmux.py runs kite inside tmux.
+              pkgs.tmux
               # python3 with pylsp (and pyflakes for its diagnostics), so the LSP tests use the pinned server,
               # never one from the host PATH.
               (pkgs.python3.withPackages (ps: [ ps.python-lsp-server ps.pyflakes ]))
-            ];
+            ]
+            # tests/e2e/test_save_crash.py checks the fsync order of a save
+            # with strace (Linux only).
+            ++ pkgs.lib.optional pkgs.stdenv.isLinux pkgs.strace;
             # The pinned Go only: never download another toolchain.
             GOTOOLCHAIN = "local";
             shellHook = ''

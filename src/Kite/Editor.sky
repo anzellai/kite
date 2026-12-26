@@ -9170,6 +9170,7 @@ commandNames =
     , "lsp-restart"
     , "format"
     , "health"
+    , "tools"
     ]
 
 
@@ -9968,6 +9969,12 @@ builtinCommand name args restText m =
             plain (lspInfo m)
 
         "health" ->
+            ( say "health…" m
+            , [ FindCommands (Health.commandsToFind m.config) ]
+            )
+
+        -- `:tools` is another name for `:health` (the roadmap name).
+        "tools" ->
             ( say "health…" m
             , [ FindCommands (Health.commandsToFind m.config) ]
             )

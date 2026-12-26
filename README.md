@@ -68,7 +68,8 @@ Details: [docs/highlighting.md](docs/highlighting.md).
 curl -fsSL https://raw.githubusercontent.com/anzellai/kite/main/install.sh | sh
 ```
 
-macOS and Linux on amd64 and arm64 (on Windows, run it inside WSL). The
+macOS and Linux on amd64 and arm64, glibc or musl (the binary is static). On
+Windows, run it inside WSL 2: WSL is Linux to the script and to Kite. The
 script downloads the latest release, checks its SHA-256 against the
 release's `SHA256SUMS`, and installs `~/.local/bin/kite` (or
 `$KITE_INSTALL_DIR/kite`). When the GitHub CLI is installed it also checks the
@@ -81,12 +82,12 @@ the new version and leaves no temporary files. When it cannot write the
 running binary's folder it says so and names the path: re-run the installer
 then. `kite upgrade --check` only reports.
 
-`kite --health` (`:health` in the editor) lists what Kite found: the program
+`kite --health` (`:health` or `:tools` in the editor) lists what Kite found: the program
 for each tool job (files, grep, replace, tags), the language server for each
 language, the config file and its warnings, the key profile and the indent
 defaults.
-`kite --version` prints the version of the release (`0.1.0-dev` for a build
-from a checkout).
+`kite --version` prints the version of the release (the last release and
+`-dev`, for example `0.1.2-dev`, for a build from a checkout).
 
 With Nix, no install is needed:
 
@@ -289,15 +290,19 @@ Without a terminal (stdin a pipe or a file) `kite FILE` says to use
 tests, `kite mcp` end-to-end tests, language servers, the terminal UI in a
 pty, and time and memory budgets. The list: [docs/testing.md](docs/testing.md).
 
-CI (`.github/workflows/ci.yml`) runs the build, the unit tests and the
-`kite mcp` end-to-end tests on Linux and macOS for each push to `main` and each
-pull request, and the security checks (`sky audit` with govulncheck and OSV,
-`sky audit --licences`, gitleaks, actionlint; `scripts/ci/security.sh`). A
-`v*` tag runs `.github/workflows/release.yml`: the same checks, one build with
-the pinned tools, the emitted Go cross-compiled for darwin-arm64,
-darwin-amd64, linux-amd64 and linux-arm64, `install.sh` tested on Linux and
-macOS, then the release with the tarballs, `SHA256SUMS` (signed with keyless
-cosign), `VERSION`, the SBOMs and their attestations.
+CI (`.github/workflows/ci.yml`) runs every group of `make test` (unit, build,
+e2e, pty, bench) on Linux and macOS for each push to `main` and each pull
+request. A budget over its limit fails the run. It also runs `install.sh` in
+clean Ubuntu and Alpine containers on amd64 and arm64, and the security checks
+(`sky audit` with govulncheck and OSV, `sky audit --licences`, gitleaks,
+actionlint; `scripts/ci/security.sh`). A `v*` tag runs
+`.github/workflows/release.yml`: the same checks, one build with the pinned
+tools, the emitted Go cross-compiled for darwin-arm64, darwin-amd64,
+linux-amd64 and linux-arm64, `install.sh` tested on Linux and macOS, then the
+release with the tarballs, `SHA256SUMS` (signed with keyless cosign),
+`VERSION`, the SBOMs and their attestations.
+
+To send a change, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Layout
 
@@ -327,8 +332,9 @@ cosign), `VERSION`, the SBOMs and their attestations.
   grapheme rules (Hangul jamo, regional-indicator flags, Indic scripts) are not
   applied. Wide characters use the usual East Asian Wide ranges, not the full
   Unicode table.
-- No fsync: the Sky runtime has none, so a write is atomic (rename) but not
-  forced to disk ([docs/files.md](docs/files.md#writes)).
+- A file with more than one hard link is written in place, so that write is
+  not atomic ([docs/files.md](docs/files.md#writes)). Every other write is
+  atomic and flushed to disk.
 - A scratch buffer (no file name) has no recovery file while you edit (a
   SIGHUP, SIGTERM or outside SIGINT still saves it to the store).
 - The terminal loop waits 10 ms after Esc before it acts on it (the Sky
@@ -343,6 +349,17 @@ cosign), `VERSION`, the SBOMs and their attestations.
 - Highlighting has no grammar files ([docs/highlighting.md](docs/highlighting.md)):
   semantic tokens from the language server, else a built-in colouring of
   each line on its own (comments, strings, numbers, brackets).
+
+## Questions, bugs and versions
+
+- Questions and bug reports: [GitHub issues](https://github.com/anzellai/kite/issues/new/choose).
+  The bug form asks for `kite --version`, `kite --health`, the OS and the
+  terminal.
+- Security problems: report them privately ([SECURITY.md](SECURITY.md)).
+- What a version number promises: [docs/versions.md](docs/versions.md).
+  Before 1.0, a minor release can change keys and options, and the CHANGELOG
+  says how.
+- Terminals checked so far: [docs/terminal-checklist.md](docs/terminal-checklist.md).
 
 ## Licence
 

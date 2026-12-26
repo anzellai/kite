@@ -219,7 +219,7 @@ register named; a delete or change of text with a line break in it moves
 smaller delete with no register named goes to `"-`. `"_` writes none of
 them.
 | `ZZ` / `ZQ` | write if changed and quit (`:x`) / quit and drop changes (`:q!`) |
-| `C-z` | not supported yet: the Sky terminal runtime cannot give the terminal back and take it again, so Kite says so and stays |
+| `C-z` | suspend Kite to the shell, `fg` brings it back (see [Ctrl-C and quitting](#ctrl-c-and-quitting)) |
 | `.` | repeat the last change; when the change acted on a selection made just before it (`wd`, `xd`, `miwc`), the selection keys repeat too |
 | `C-c` | toggle the line comment of the selected lines (or the cursor line) |
 | `gcc` | toggle the comment of the cursor line (Vim style) |
@@ -464,7 +464,7 @@ Tab gives the focus back to the editor, `q` or Esc closes the tree. `SPC` and
 | `:buffers`, `:help` | the buffer picker, the key list |
 | `:keys` | the key list of the profile in use (`[editor] keys`), Visual-mode keys marked `(select)` |
 | `:lsp-info` | the language servers: language, command, state, root |
-| `:health` | what Kite found (as `kite --health`): the program of each tool job, the language server of each language, the config file and its warnings, the key profile, the indent defaults |
+| `:health`, `:tools` | what Kite found (as `kite --health`): the program of each tool job, the language server of each language, the config file and its warnings, the key profile, the indent defaults |
 | `:lsp-restart` | stop the current buffer's server (or all) and start it again |
 | `:format` | format the buffer (LSP), as `SPC =` |
 | `:sd find replace` | run `sd` on the selection, or on the whole buffer with no selection; quote words with spaces; flags such as `-F` pass through |

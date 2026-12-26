@@ -87,23 +87,28 @@ for the buffer (`(:set)`). The MCP state has `indent` (`"tab"` or
 
 ## Writes
 
-A write is atomic: Kite writes the text to a temporary file in the same
-directory (`.<name>.kite-save-<time>`), gives it the file's mode, and renames
-it over the file. A crash or a full disk during a write never leaves half a
-file.
+A write is atomic and durable. Kite writes the text to a temporary file in
+the same directory (`.<name>.kite-save-<time>`), created with the file's mode,
+flushes it to disk (`fsync`), renames it over the file, and then flushes the
+directory, so the rename is on disk too. A crash, a kill, a full disk or a
+power loss during a write leaves the old text or the new, never half a file.
+A kill at the wrong moment can leave the temporary file beside the file. It
+is safe to delete.
 
 - A symlink stays a symlink: the write goes to the file it points to.
-- A file with more than one hard link is written in place, so every link sees
-  the new text.
+- A file with more than one hard link is written in place (and flushed), so
+  every link sees the new text. Such a write is not atomic.
 - A file in a directory Kite cannot write (but with write permission itself)
-  is written in place.
+  is written in place (and flushed).
 - A file without owner write permission is not replaced: the write fails with
   "permission denied". Such a file opens with the note `read-only file` and
   `[RO]` in the status line; you can still edit it and write it to another
   path.
-- The Sky runtime has no fsync, so the temporary file is not forced to disk
-  before the rename (a crash of the whole machine just after a save can lose
-  the save, as with most editors without fsync).
+
+`tests/e2e/test_save_crash.py` checks this: it kills Kite at 24 points during
+the save of a 33 MB file and checks that the file is the old text or the new
+each time, and (on Linux, with `strace`) that the order of the system calls is
+fsync of the temporary file, rename, fsync of the directory.
 
 A binary file (a NUL byte in its first 8 KB) opens read-only, with `[RO]` in
 the status line. Every edit key says `read-only buffer`; `:w` still writes it

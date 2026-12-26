@@ -1,7 +1,8 @@
-# Build, unit tests and the kite mcp end-to-end tests on Linux and macOS,
-# with the tools pinned in flake.nix (Sky 0.35.0, Go 1.27.5, rg, fd, sd).
-# The language-server, terminal (pty) and budget steps of `make test` run
-# locally (scripts/test.sh).
+# Every group of `make test` (scripts/test.sh: unit, build, e2e, pty, bench)
+# on Linux and macOS, with the tools pinned in flake.nix (Sky 0.35.0, Go
+# 1.27.5, rg, fd, sd, the language servers, tmux). A budget over its limit
+# fails the job. tests/e2e/test_lists.py fails when a test is in no group or
+# CI skips a group.
 name: ci
 
 on:
@@ -23,7 +24,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,23 +40,18 @@ jobs:
           while IFS= read -r f; do files+=("$f"); done < <(git ls-files '*.sky')
           nix develop -c sky fmt --check "${files[@]}"
       - name: unit tests (every tests/*Test.sky)
-        shell: bash
-        run: |
-          set -euo pipefail
-          suites=(tests/*Test.sky)
-          printf '%s\n' "${suites[@]}"
-          nix develop -c sky test "${suites[@]}"
+        run: nix develop -c ./scripts/test.sh unit
       - name: build
-        run: nix develop -c ./scripts/build.sh
-      - name: end-to-end (kite mcp)
+        run: nix develop -c ./scripts/test.sh build
+      - name: end-to-end (kite mcp, files, language servers, a kill during a save)
         env:
-          PYTHONDONTWRITEBYTECODE: "1"
-        run: |
-          for t in test_kite test_files test_more test_highlight test_editing \
-                   test_rules test_vim test_indent test_upgrade test_paste test_health; do
-            echo "== $t"
-            nix develop -c python3 -B -I "tests/e2e/$t.py" kite-out/kite
-          done
+          # The fsync order of a save is checked with strace on Linux.
+          KITE_REQUIRE_STRACE: ${{ runner.os == 'Linux' && '1' || '0' }}
+        run: nix develop -c ./scripts/test.sh e2e
+      - name: terminal UI in a pty and in tmux
+        run: nix develop -c ./scripts/test.sh pty
+      - name: budgets (a budget over its limit fails)
+        run: nix develop -c ./scripts/test.sh bench
       # The release workflow cross-compiles four targets, packages them and
       # installs one with install.sh. Do the same here (with the version in
       # the source), so a tag never meets a step no PR has run (2026-12-26).
@@ -82,6 +80,27 @@ jobs:
         run: |
           nix develop -c sky doc --evidence sbom --format cyclonedx --out "$RUNNER_TEMP/kite.sbom.cdx.json"
           nix develop -c sky doc --evidence sbom --format spdx --out "$RUNNER_TEMP/kite.sbom.spdx.json"
+
+  # install.sh from this branch, run as a user would (curl the latest release
+  # from GitHub) in a clean container: Ubuntu (glibc) and Alpine (musl) on
+  # amd64 and arm64. WSL 2 runs the Linux build, so this is also the WSL
+  # install path (no WSL runner is available on GitHub-hosted Linux).
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        image: ["ubuntu:24.04", "alpine:3.21"]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install.sh in ${{ matrix.image }}, then kite --version, --health, a save
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: docker run --rm -v "$PWD:/src:ro" "$IMAGE" sh /src/scripts/ci/install-check.sh
 
   # Secrets in the new commits (the whole history on main), the workflows
   # linted, and the app's Go checked for known vulnerabilities and licences.

@@ -9,4 +9,4 @@ import Sky.Core.Prelude exposing (..)
 
 version : String
 version =
-    "0.1.0-dev"
+    "0.1.2-dev"

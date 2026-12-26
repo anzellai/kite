@@ -40,6 +40,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: the tag has its CHANGELOG heading
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          grep -qx "## v$v" CHANGELOG.md || { echo "CHANGELOG.md has no heading ## v$v"; exit 1; }
       - name: stamp the version
         run: |
           v="${GITHUB_REF_NAME#v}"
