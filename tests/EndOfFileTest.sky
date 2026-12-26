@@ -268,56 +268,95 @@ replaceTests =
 fixed : List ( String, String, ( String, String ) )
 fixed =
     [ -- c: a whole-line selection keeps its line break, on every line.
-      ( "c on the last line", "a foo\nb foo\n", ( "Gxcnew<esc>", "a foo\nnew\n" ) )
+      ( "c on the last line"
+      , "a foo\nb foo\n"
+      , ( "Gxcnew<esc>", "a foo\nnew\n" )
+      )
     , ( "c on the last line, no final newline"
       , "a foo\nb foo"
       , ( "Gxcnew<esc>", "a foo\nnew" )
       )
     , ( "c on the only line", "a foo\n", ( "xcnew<esc>", "new\n" ) )
-    , ( "c on the only line, no final newline", "a foo", ( "xcnew<esc>", "new" ) )
-    , ( "c in an empty file (it gets a final newline)", "", ( "xcnew<esc>", "new\n" ) )
+    , ( "c on the only line, no final newline"
+      , "a foo"
+      , ( "xcnew<esc>", "new" )
+      )
+    , ( "c in an empty file (it gets a final newline)"
+      , ""
+      , ( "xcnew<esc>", "new\n" )
+      )
     , ( "c on the whole buffer", "a foo\nb foo\n", ( "%cnew<esc>", "new\n" ) )
     , ( "c on the whole buffer, no final newline"
       , "a foo\nb foo"
       , ( "%cnew<esc>", "new" )
       )
-    , ( "c on the first line", "a foo\nb foo\n", ( "ggxcnew<esc>", "new\nb foo\n" ) )
+    , ( "c on the first line"
+      , "a foo\nb foo\n"
+      , ( "ggxcnew<esc>", "new\nb foo\n" )
+      )
     , ( "c on lines that end in an empty line"
       , "a\n\nb\n"
       , ( "ggxxcnew<esc>", "new\nb\n" )
       )
-    , ( "c on an empty last line", "a foo\n\n", ( "Gxcnew<esc>", "a foo\nnew\n" ) )
-    , ( "c on the last word", "a foo\nb foo\n", ( "G$vbcnew<esc>", "a foo\nb new\n" ) )
-    , ( "c on the last two lines"
-      , "a\nb\nc\n"
-      , ( "jxxcnew<esc>", "a\nnew\n" )
+    , ( "c on an empty last line"
+      , "a foo\n\n"
+      , ( "Gxcnew<esc>", "a foo\nnew\n" )
       )
+    , ( "c on the last word"
+      , "a foo\nb foo\n"
+      , ( "G$vbcnew<esc>", "a foo\nb new\n" )
+      )
+    , ( "c on the last two lines", "a\nb\nc\n", ( "jxxcnew<esc>", "a\nnew\n" ) )
     , ( "c then Enter on the last line"
       , "a foo\nb foo\n"
       , ( "Gxcone<ret>two<esc>", "a foo\none\ntwo\n" )
       )
     , -- d: whole lines go with their line break.
       ( "d on the last line", "a foo\nb foo\n", ( "Gxd", "a foo\n" ) )
-    , ( "d on the last line, no final newline", "a foo\nb foo", ( "Gxd", "a foo" ) )
+    , ( "d on the last line, no final newline"
+      , "a foo\nb foo"
+      , ( "Gxd", "a foo" )
+      )
     , ( "d on the first line", "a foo\nb foo\n", ( "ggxd", "b foo\n" ) )
     , ( "d on the whole buffer leaves one empty line"
       , "a foo\nb foo\n"
       , ( "%d", "\n" )
       )
     , ( "d on the last word", "a foo\nb foo\n", ( "G$vbd", "a foo\nb \n" ) )
-    , ( "d then u on the last line", "a foo\nb foo\n", ( "Gxdu", "a foo\nb foo\n" ) )
+    , ( "d then u on the last line"
+      , "a foo\nb foo\n"
+      , ( "Gxdu", "a foo\nb foo\n" )
+      )
     , -- r Enter: the selected characters become one line break.
-      ( "r Enter on the last line", "a foo\nb foo\n", ( "Gxr<ret>", "a foo\n\n" ) )
-    , ( "r Enter on the first line", "a foo\nb foo\n", ( "ggxr<ret>", "\nb foo\n" ) )
-    , ( "r Enter on the last word", "a foo\nb foo\n", ( "G$vbr<ret>", "a foo\nb \n\n" ) )
+      ( "r Enter on the last line"
+      , "a foo\nb foo\n"
+      , ( "Gxr<ret>", "a foo\n\n" )
+      )
+    , ( "r Enter on the first line"
+      , "a foo\nb foo\n"
+      , ( "ggxr<ret>", "\nb foo\n" )
+      )
+    , ( "r Enter on the last word"
+      , "a foo\nb foo\n"
+      , ( "G$vbr<ret>", "a foo\nb \n\n" )
+      )
     , -- ms: the pair goes round the text, not round the line break.
-      ( "ms( on the last line", "a foo\nb foo\n", ( "Gxms(", "a foo\n(b foo)\n" ) )
+      ( "ms( on the last line"
+      , "a foo\nb foo\n"
+      , ( "Gxms(", "a foo\n(b foo)\n" )
+      )
     , ( "ms( on the last line, no final newline"
       , "a foo\nb foo"
       , ( "Gxms(", "a foo\n(b foo)" )
       )
-    , ( "ms( on the whole buffer", "a foo\nb foo\n", ( "%ms(", "(a foo\nb foo)\n" ) )
-    , ( "ms( on the first line", "a foo\nb foo\n", ( "ggxms(", "(a foo)\nb foo\n" ) )
+    , ( "ms( on the whole buffer"
+      , "a foo\nb foo\n"
+      , ( "%ms(", "(a foo\nb foo)\n" )
+      )
+    , ( "ms( on the first line"
+      , "a foo\nb foo\n"
+      , ( "ggxms(", "(a foo)\nb foo\n" )
+      )
     , -- p / P with a whole-line yank.
       ( "p of the first line after the last"
       , "a foo\nb foo\n"
@@ -341,11 +380,20 @@ fixed =
       )
     , -- J, >, comments: whole lines, no line added or lost.
       ( "J on the whole buffer", "a foo\nb foo\n", ( "%J", "a foo b foo\n" ) )
-    , ( "J on the last line does nothing", "a foo\nb foo\n", ( "GJ", "a foo\nb foo\n" ) )
-    , ( "> on the last line", "a foo\nb foo\n", ( "Gx>", "a foo\n    b foo\n" ) )
+    , ( "J on the last line does nothing"
+      , "a foo\nb foo\n"
+      , ( "GJ", "a foo\nb foo\n" )
+      )
+    , ( "> on the last line"
+      , "a foo\nb foo\n"
+      , ( "Gx>", "a foo\n    b foo\n" )
+      )
     , ( "> on the whole buffer", "a\nb", ( "%>", "    a\n    b" ) )
     , -- Insert at the end of the file.
-      ( "o on the last line", "a foo\nb foo\n", ( "Gox<esc>", "a foo\nb foo\nx\n" ) )
+      ( "o on the last line"
+      , "a foo\nb foo\n"
+      , ( "Gox<esc>", "a foo\nb foo\nx\n" )
+      )
     , ( "A on the last line, no final newline"
       , "a foo\nb foo"
       , ( "GA!<esc>", "a foo\nb foo!" )

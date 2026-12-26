@@ -45,12 +45,13 @@ jobs:
           v="${GITHUB_REF_NAME#v}"
           sed -i "s/^    \"[^\"]*\"\$/    \"$v\"/" src/Kite/Version.sky
           grep -q "\"$v\"" src/Kite/Version.sky || { echo "could not stamp $v"; exit 1; }
-      - name: unit tests
-        run: >
-          nix develop -c sky test tests/BufferTest.sky tests/ConfigTest.sky
-          tests/MotionTest.sky tests/EditorTest.sky tests/LspTest.sky
-          tests/EndOfFileTest.sky tests/HighlightTest.sky tests/RulesTest.sky
-          tests/IndentStyleTest.sky tests/UpgradeTest.sky
+      - name: unit tests (every tests/*Test.sky)
+        shell: bash
+        run: |
+          set -euo pipefail
+          suites=(tests/*Test.sky)
+          printf '%s\n' "${suites[@]}"
+          nix develop -c sky test "${suites[@]}"
       - name: build
         run: nix develop -c ./scripts/build.sh
       - name: cross-compile and package
