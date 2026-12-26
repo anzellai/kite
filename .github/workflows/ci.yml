@@ -1,5 +1,5 @@
 # Build, unit tests and the kite mcp end-to-end tests on Linux and macOS,
-# with the tools pinned in flake.nix (Sky 0.34.4, Go 1.27.5, rg, fd, sd).
+# with the tools pinned in flake.nix (Sky 0.34.5, Go 1.27.5, rg, fd, sd).
 # The language-server, terminal (pty) and budget steps of `make test` run
 # locally (scripts/test.sh).
 name: ci
