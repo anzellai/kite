@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- LSP: Kite pulls diagnostics from a server that offers them
+  (`textDocument/diagnostic`, rust-analyzer gives its own only that way), after
+  each open and change and on `workspace/diagnostic/refresh`, and shows them
+  with the pushed ones. A push no longer ends a `diagnostics` wait on such a
+  server: the pull for the current copy does.
+- LSP: Kite takes `workspace/semanticTokens/refresh`, so tokens that failed
+  while the server loaded its workspace come once it is ready.
+- LSP: a "content modified" or "server cancelled" answer is sent again (three
+  tries in all) and is not shown as an error.
 - A save is durable: the temporary file is flushed to disk (`fsync`) before
   the rename, and the directory after it, so a power loss leaves the old text
   or the new. A file written in place (more than one hard link, a directory
