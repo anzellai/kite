@@ -94,6 +94,9 @@ kite src/main.go:42    # a file at a line
 kite .                 # the file tree of a directory
 ```
 
+These are the default keys (the `hybrid` profile). For Helix's or Vim's own
+keys, see [Keys: hybrid, helix or vim](#keys-hybrid-helix-or-vim).
+
 - `SPC ?` lists every key. `i` `a` `o` enter Insert mode, Esc leaves it.
 - `w` `b` `e`, `f` `t`, `gg` `G`, `/` and `n` move as in Vim. `x` selects a
   line, `d` `c` `y` act on the selection, or wait for a Vim motion with
@@ -134,7 +137,8 @@ has no command for: [docs/keys.md](docs/keys.md#profiles-hybrid-helix-or-vim).
 
 Ctrl-C never quits and never drops changes. In Insert mode it leaves Insert,
 like Esc (the Vim habit). In Normal mode it toggles the line comment of the
-selected lines (the Helix habit; `gcc` and `gc` do the same, Vim style).
+selected lines (the Helix habit; `gcc` and `gc` do the same, Vim style). In
+the `vim` profile it is Esc in Normal mode too, and `gcc` comments.
 Quitting is `:q`, `:q!`, `:qa`, `:qa!`, `:wq`, `:x`, or `:wqa` / `:xa`
 (write every buffer, then quit). `:wa` writes every buffer and `:ls` lists
 them.
