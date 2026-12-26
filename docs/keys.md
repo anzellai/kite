@@ -218,8 +218,11 @@ register named; a delete or change of text with a line break in it moves
 `"1`-`"8` to `"2`-`"9` and goes to `"1` (also when a register was named); a
 smaller delete with no register named goes to `"-`. `"_` writes none of
 them.
+
+| Key | Action |
+|---|---|
 | `ZZ` / `ZQ` | write if changed and quit (`:x`) / quit and drop changes (`:q!`) |
-| `C-z` | not supported yet: the Sky terminal runtime cannot give the terminal back and take it again, so Kite says so and stays |
+| `C-z` | suspend Kite to the shell; `fg` brings it back, and a file changed meanwhile is read again |
 | `.` | repeat the last change; when the change acted on a selection made just before it (`wd`, `xd`, `miwc`), the selection keys repeat too |
 | `C-c` | toggle the line comment of the selected lines (or the cursor line) |
 | `gcc` | toggle the comment of the cursor line (Vim style) |
@@ -523,6 +526,10 @@ for `vim`, the operator rule and Visual mode. `[keys.normal]`,
 other value is a warning at start-up (`:messages` shows it), and Kite uses
 `hybrid`. `:keys` (or the help key, `SPC ?`) lists the keys of the profile in
 use; its title names the profile (`keys and commands (vim)`).
+
+For a guide to each profile, with what is the same, what differs and what is
+missing, see [from-helix.md](from-helix.md) and [from-vim.md](from-vim.md).
+New to Kite: [tutorial.md](tutorial.md).
 
 - **hybrid** is Kite's own keys, described in the rest of this page: Helix's
   select-then-act, with Vim operators on a plain cursor (the one rule above).

@@ -132,6 +132,12 @@ keys, see [Keys: hybrid, helix or vim](#keys-hybrid-helix-or-vim).
 
 The full table: [docs/keys.md](docs/keys.md).
 
+More docs: a first session in [docs/tutorial.md](docs/tutorial.md), notes for
+[Helix users](docs/from-helix.md) and [Vim users](docs/from-vim.md), how Kite
+compares with Helix, Neovim and Kakoune ([docs/comparison.md](docs/comparison.md)),
+and measured start-up, key latency and memory
+([docs/benchmarks.md](docs/benchmarks.md)).
+
 ## Keys: hybrid, helix or vim
 
 Keep the keys your hands know. One line in `kite.toml` picks the profile:
