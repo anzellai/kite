@@ -15,6 +15,7 @@ import Sky.Core.Task as Task
 import Sky.Core.Time as Time
 import Kite.Buffer as Buffer
 import Kite.Editor as E exposing (Effect(..), Expect(..), Msg(..), WriteResult(..))
+import Kite.Health as Health
 import Kite.IndentStyle as IndentStyle
 import Kite.Lsp.Edit as LspEdit
 import Kite.Tree as Tree
@@ -95,6 +96,9 @@ perform effect =
 
         ReadLines r ->
             Just (readLines r.lines |> Task.map (LinesRead r.token))
+
+        FindCommands names ->
+            Just (Health.findCommands names |> Task.map CommandsFound)
 
         HashText h ->
             -- Lazy: the hash runs when the front end runs the task, after the

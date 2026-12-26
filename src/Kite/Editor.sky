@@ -87,6 +87,7 @@ import Sky.Core.Tuple as Tuple
 import Kite.Block as Block
 import Kite.Buffer as Buffer exposing (Buffer)
 import Kite.Comment as Comment
+import Kite.Health as Health
 import Kite.Config as Config exposing (Config)
 import Kite.Highlight as Hl
 import Kite.Indent as Indent
@@ -428,6 +429,7 @@ type Effect
     | WriteHistory { file : String, text : String, entry : String, tag : String }
     | ListCompletion { token : Int, dir : String, prefix : String, lead : String }
     | ReadLines { token : Int, lines : List { path : String, line : Int } }
+    | FindCommands (List String)
 
 {-| What a write expects to find on disk: anything (`:w!`, another path), the
 file as Kite last read or wrote it, or no file (a new buffer). -}
@@ -467,6 +469,8 @@ type Msg
     | CompletionTick Int
     | FormatTimeout Int Int
     | InsertKeyTimeout Int
+    | PasteTimeout Int
+    | PasteEnd
     | FileLoaded { path : String, line : Int, col : Int } (Result Error Loaded)
     | FileSaved { docId : Int, path : String, version : Int, quitAfter : Bool } (Result Error WriteResult)
     | RecoverTick Int
@@ -484,6 +488,7 @@ type Msg
     | HistoryRead String
     | CompletionListed Int (List { name : String, isDir : Bool })
     | LinesRead Int (List { path : String, line : Int, text : String })
+    | CommandsFound (Dict String String)
 
 type alias Model =
     { docs : List Doc
@@ -530,7 +535,10 @@ type alias Model =
     , choices : List P.CodeAction
     , insertPending : List String
     , insertStamp : Int
+    , pasteHeld : List String
+    , pasteStamp : Int
     , recoverDir : String
+    , configPath : String
     , recoverToken : Int
     , instance : Instance
     , instanceKnown : Bool
@@ -849,7 +857,10 @@ init boot =
             , choices = []
             , insertPending = []
             , insertStamp = 0
+            , pasteHeld = []
+            , pasteStamp = 0
             , recoverDir = boot.recoverDir
+            , configPath = boot.configPath
             , recoverToken = 0
             , instance = boot.instance
             , instanceKnown = boot.instance.pid > 0
@@ -2365,7 +2376,9 @@ update msg model0 =
 
                 _ ->
                     model0
-        ( mStep, effects ) = step msg model
+        ( mHeld, heldEffects ) = flushHeldBefore msg model
+        ( mStep, stepEffects ) = step msg mHeld
+        effects = heldEffects ++ stepEffects
         m = alignSemantics mStep
         ( m2, syncEffects ) = syncDocsWith False m
         ( m3, recoverEffects ) =
@@ -2432,8 +2445,24 @@ step msg m =
                 { m | noPairs = not m.replaying }
                 |> Tuple.mapFirst (\x -> { x | noPairs = False })
 
+        PasteTimeout stamp ->
+            if stamp == m.pasteStamp then
+                flushHeldPaste m
+
+            else
+                plain m
+
+        PasteEnd ->
+            flushHeldPaste m
+
         Pasted text ->
-            if m.mode == Insert && not (List.isEmpty m.insertPending) then
+            if not (List.isEmpty m.pasteHeld) then
+                holdOrFinish text m
+
+            else if m.mode == Normal && isPasteChunk text then
+                holdOrFinish text m
+
+            else if m.mode == Insert && not (List.isEmpty m.insertPending) then
                 -- A key that waits for a sequence goes in before the paste.
                 let
                     ( m2, e1 ) = flushInsertPending m
@@ -2549,6 +2578,17 @@ step msg m =
 
         LinesRead _ lines ->
             plain (onLinesRead lines m)
+
+        CommandsFound found ->
+            plain
+                (openPicker
+                    "health"
+                    (List.map
+                        (\l -> { label = l, action = Picker.NoAction })
+                        (String.lines
+                            (String.trimEnd
+                                (Health.report m.config m.configPath found))))
+                    m)
 
         FileReloaded docId result ->
             onReloaded docId result m
@@ -8725,6 +8765,89 @@ takeWhileList p xs =
             []
 
 
+{-| The terminal hands a bracketed paste over 1 MiB to Kite in pieces of at
+most 1 MiB (cut on a character boundary, CR LF made one line break), one
+message each, with nothing between them. A Normal-mode paste must still be
+one paste: one undo step, and line-wise or not by its whole text. So a piece
+that could be a full chunk is held, the pieces after it join it, and the
+paste goes in when a shorter piece comes (the last one), when the user
+presses a key or clicks, or after `pasteHoldMs` with no new piece (a paste
+of an exact number of chunks has no shorter last piece). The MCP `paste`
+tool sends its text in the same pieces, then `PasteEnd`.
+
+A full chunk is 1,048,576 bytes less at most 4; its text is at least a
+quarter of that in characters (4-byte characters), so any piece of at least
+`pasteChunkChars` characters may be a chunk. -}
+pasteChunkChars : Int
+pasteChunkChars =
+    262000
+
+
+pasteHoldMs : Int
+pasteHoldMs =
+    1500
+
+
+isPasteChunk : String -> Bool
+isPasteChunk text =
+    String.length text >= pasteChunkChars
+
+
+{-| Add a piece to the held paste; a shorter piece ends it. -}
+holdOrFinish : String -> Model -> ( Model, List Effect )
+holdOrFinish text m =
+    let
+        held = { m | pasteHeld = text :: m.pasteHeld }
+    in
+        if isPasteChunk text then
+            let
+                stamp = m.pasteStamp + 1
+            in
+                ( { held | pasteStamp = stamp }
+                , [ Later { ms = pasteHoldMs, msg = PasteTimeout stamp } ]
+                )
+
+        else
+            flushHeldPaste held
+
+
+{-| Put the held pieces in as one paste. -}
+flushHeldPaste : Model -> ( Model, List Effect )
+flushHeldPaste m =
+    if List.isEmpty m.pasteHeld then
+        plain m
+
+    else
+        onPaste
+            (String.concat (List.reverse m.pasteHeld))
+            { m | pasteHeld = [], pasteStamp = m.pasteStamp + 1 }
+
+
+{-| A key, a click or an open ends a held paste before it runs. -}
+flushHeldBefore : Msg -> Model -> ( Model, List Effect )
+flushHeldBefore msg m =
+    if List.isEmpty m.pasteHeld then
+        ( m, [] )
+
+    else
+        case msg of
+
+            KeyPress _ ->
+                flushHeldPaste m
+
+            TypedKey _ ->
+                flushHeldPaste m
+
+            Mouse _ ->
+                flushHeldPaste m
+
+            OpenPath _ ->
+                flushHeldPaste m
+
+            _ ->
+                ( m, [] )
+
+
 onPaste : String -> Model -> ( Model, List Effect )
 onPaste raw m =
     let
@@ -9046,6 +9169,7 @@ commandNames =
     , "lsp-info"
     , "lsp-restart"
     , "format"
+    , "health"
     ]
 
 
@@ -9842,6 +9966,11 @@ builtinCommand name args restText m =
 
         "lsp-info" ->
             plain (lspInfo m)
+
+        "health" ->
+            ( say "health…" m
+            , [ FindCommands (Health.commandsToFind m.config) ]
+            )
 
         "lsp-restart" ->
             lspRestart m

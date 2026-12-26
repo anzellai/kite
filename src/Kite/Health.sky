@@ -1,0 +1,264 @@
+module Kite.Health exposing (commandsToFind, findCommands, report)
+
+{-| `kite --health` and `:health`: what Kite found on this machine. Each tool
+job (files, grep, replace, tags) with the program it uses, the language
+server of each language, the config file and its warnings, the key profile
+and the indent defaults. Plain text with a fixed layout, so a script or a
+test can read it.
+
+The report itself is pure (`report`); the front ends look the programs up
+on `PATH` first (`findCommands`). -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Dict as Dict exposing (Dict)
+import Sky.Core.File as File
+import Sky.Core.List as List
+import Sky.Core.String as String
+import Sky.Core.System as System
+import Sky.Core.Task as Task
+import Kite.Config as Config exposing (Config)
+import Kite.IndentStyle as IndentStyle
+import Kite.Keymap as Keymap
+import Kite.Lsp.Servers as Servers
+import Kite.Version as Version
+
+{-| A tool job: its name, the programs it tries in order, what it is for. -}
+type alias Job =
+    { name : String
+    , programs : List String
+    , use : String
+    }
+
+
+jobs : List Job
+jobs =
+    [ { name = "files"
+      , programs = [ "fd", "git", "find" ]
+      , use = "file picker (fd, else git ls-files in a repository, else find)"
+      }
+    , { name = "grep"
+      , programs = [ "rg", "grep" ]
+      , use = "project search (rg, else grep -rn)"
+      }
+    , { name = "replace", programs = [ "sd" ], use = ":sd <find> <replace>" }
+    , { name = "tags"
+      , programs = []
+      , use = "no tags program: symbols come from the language server"
+      }
+    ]
+
+
+{-| Every program the report asks about, for `config`. -}
+commandsToFind : Config -> List String
+commandsToFind config =
+    let
+        servers =
+            List.concatMap
+                (\l ->
+                    case Servers.resolve config.lsp l of
+
+                        Servers.Disabled ->
+                            []
+
+                        Servers.Defaults cands ->
+                            List.map .command cands
+
+                        Servers.Custom c ->
+                            [ c.command ])
+                Servers.languages
+    in
+        List.concatMap .programs jobs ++ servers
+
+
+{-| Where each program is on `PATH` ("" when it is not there). A name with a
+`/` is checked as it is. -}
+findCommands : List String -> Task Error (Dict String String)
+findCommands names =
+    let
+        dirs =
+            List.filter
+                (\d -> d /= "")
+                (String.split ":" (System.getenvOr "PATH" ""))
+        one name =
+            let
+                candidates =
+                    if String.contains "/" name then
+                        [ name ]
+
+                    else
+                        List.map (\d -> d ++ "/" ++ name) dirs
+                found <- firstFile candidates
+            in
+                Task.succeed ( name, found )
+        pairs <- Task.sequence (List.map one names)
+    in
+        Task.succeed (Dict.fromList pairs)
+
+
+firstFile : List String -> Task Error String
+firstFile paths =
+    case paths of
+
+        [] ->
+            Task.succeed ""
+
+        p :: rest ->
+            let
+                isFile <-
+                    File.stat p |> Task.map (\i -> i.kind /= File.Directory)
+                        |> Task.onError (\_ -> Task.succeed False)
+            in
+                if isFile then
+                    Task.succeed p
+
+                else
+                    firstFile rest
+
+
+pad : Int -> String -> String
+pad n s =
+    String.padRight n ' ' s
+
+
+lookup : Dict String String -> String -> String
+lookup found name =
+    Maybe.withDefault "" (Dict.get name found)
+
+
+jobLine : Dict String String -> Job -> String
+jobLine found job =
+    let
+        hit =
+            List.head (List.filter (\p -> lookup found p /= "") job.programs)
+        what =
+            case ( job.programs, hit ) of
+
+                ( [], _ ) ->
+                    "-"
+
+                ( _, Just p ) ->
+                    p ++ " " ++ lookup found p
+
+                ( _, Nothing ) ->
+                    "not found (tried " ++ String.join ", " job.programs ++ ")"
+    in
+        "  " ++ pad 9 job.name ++ what ++ "  [" ++ job.use ++ "]"
+
+
+serverLine : Config -> Dict String String -> Servers.Language -> String
+serverLine config found l =
+    let
+        what =
+            case Servers.resolve config.lsp l of
+
+                Servers.Disabled ->
+                    "off (kite.toml)"
+
+                Servers.Custom c ->
+                    if lookup found c.command == "" then
+                        c.command ++ " not found (kite.toml)"
+
+                    else
+                        c.command ++ " " ++ lookup found c.command
+                            ++ " (kite.toml)"
+
+                Servers.Defaults cands ->
+                    case List.head
+                             (List.filter
+                                 (\c -> lookup found c.command /= "")
+                                 cands) of
+
+                        Just c ->
+                            c.command ++ " " ++ lookup found c.command
+
+                        Nothing ->
+                            if List.isEmpty cands then
+                                "none known"
+
+                            else
+                                "not found (tried "
+                                    ++ String.join
+                                           ", "
+                                           (List.map .command cands)
+                                    ++ ")"
+    in
+        "  " ++ pad 12 l.name ++ what
+
+
+indentLines : Config -> List String
+indentLines config =
+    let
+        tw = config.editor.tabWidth
+        defaults =
+            List.filterMap
+                (\l ->
+                    case l.extensions of
+
+                        e :: _ ->
+                            Just
+                                (l.name ++ " "
+                                    ++ IndentStyle.unitName
+                                           (IndentStyle.languageDefault
+                                               ("x." ++ e)
+                                               tw))
+
+                        [] ->
+                            Nothing)
+                Servers.languages
+        overrides =
+            List.map
+                (\( k, v ) -> k ++ " " ++ IndentStyle.unitName v)
+                (Dict.toList config.indents)
+    in
+        [ "  " ++ pad 12 "tab-width" ++ String.fromInt tw
+        , "  " ++ pad 12 "kite.toml"
+              ++ (if List.isEmpty overrides then
+                     "none"
+
+                 else
+                     String.join ", " overrides)
+        , "  " ++ pad 12 "defaults" ++ String.join ", " defaults
+        , "  " ++ pad 12 "order"
+              ++ "kite.toml indent, then .editorconfig, then the file's own indent, then the default"
+        ]
+
+
+{-| The report for a config read from `configPath` ("" for none), with the
+programs `findCommands` found. -}
+report : Config -> String -> Dict String String -> String
+report config configPath found =
+    let
+        warnings =
+            if List.isEmpty config.warnings then
+                [ "  none" ]
+
+            else
+                List.map (\w -> "  " ++ w) config.warnings
+    in
+        String.join
+            "\n"
+            ([ "kite " ++ Version.version ++ " health"
+            , ""
+            , "config"
+            , "  "
+                  ++ (if configPath == "" then
+                         "none (defaults)"
+
+                     else
+                         configPath)
+            , ""
+            , "config warnings"
+            ]
+                ++ warnings
+                ++ [ ""
+                   , "keys"
+                   , "  " ++ Keymap.profileName config.editor.keys
+                   , ""
+                   , "indent"
+                   ]
+                ++ indentLines config
+                ++ [ "", "tools" ]
+                ++ List.map (jobLine found) jobs
+                ++ [ "", "language servers" ]
+                ++ List.map (serverLine config found) Servers.languages)
+            ++ "\n"

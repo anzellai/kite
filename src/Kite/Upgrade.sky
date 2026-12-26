@@ -10,8 +10,12 @@ module Kite.Upgrade exposing
 
 {-| `kite upgrade` (also `kite update`): fetch the latest release, check its
 SHA-256 against the release's `SHA256SUMS`, and put the binary in place of
-`$KITE_INSTALL_DIR/kite` (default `~/.local/bin/kite`), as `install.sh` does.
-`kite upgrade --check` only reports.
+the one that is running (`System.executable`, symlinks resolved): a new file
+`kite.new` beside it, then a rename. A running binary in a folder Kite cannot
+write is an error that names it; re-run the installer then. The temporary
+folder of the download is removed on success and on failure.
+`$KITE_INSTALL_DIR` is for `install.sh` only. `kite upgrade --check` only
+reports.
 
 Where the release comes from, in order:
 
@@ -286,14 +290,51 @@ fetch source dir name =
             download (publicBase ++ name) (dir ++ "/" ++ name)
 
 
+{-| Remove `path` and, for a folder, everything in it. A link is removed,
+never followed. -}
+removeTree : String -> Task Error ()
+removeTree path =
+    let
+        info <- File.lstat path
+    in
+        case info.kind of
+
+            File.Directory ->
+                let
+                    names <- File.readDir path
+                    _ <-
+                        Task.sequence
+                            (List.map (\n -> removeTree (path ++ "/" ++ n)) names)
+                in
+                    File.remove path
+
+            _ ->
+                File.remove path
+
+
 {-| `kite upgrade [--check]`. -}
 run : List String -> Task Error ()
 run args =
     let
-        checkOnly = List.member "--check" args
-        current = Version.version
         source <- pickSource ()
         tmp <- File.tempDir "kite-upgrade"
+        result <-
+            upgradeIn source tmp (List.member "--check" args) |> Task.toResult
+        _ <- removeTree tmp |> Task.toResult
+    in
+        case result of
+
+            Ok () ->
+                Task.succeed ()
+
+            Err e ->
+                Task.fail e
+
+
+upgradeIn : Source -> String -> Bool -> Task Error ()
+upgradeIn source tmp checkOnly =
+    let
+        current = Version.version
         latestText <- latestVersion source tmp
         latest = normalVersion latestText
     in
@@ -307,6 +348,49 @@ run args =
 
         else
             install source tmp current latest
+
+
+installerHint : String
+installerHint =
+    "curl -fsSL https://raw.githubusercontent.com/anzellai/kite/main/install.sh | sh"
+
+
+{-| Put the new binary at `target`, the running one: a copy to `target.new`
+beside it, then a rename over it (macOS kills a binary overwritten in place).
+A folder Kite cannot write fails with a message that names `target`. -}
+replaceRunning : String -> String -> Task Error ()
+replaceRunning newBinary target =
+    let
+        staged = target ++ ".new"
+        cannot reason =
+            let
+                _ <- File.remove staged |> Task.toResult
+            in
+                fail
+                    ("kite upgrade cannot replace " ++ target ++ " (" ++ reason
+                        ++ "); re-run the installer for the folder you want, or upgrade it as the user who owns it: "
+                        ++ installerHint)
+        copied <- File.copy newBinary staged |> Task.toResult
+    in
+        case copied of
+
+            Err e ->
+                cannot (Error.toString e)
+
+            Ok () ->
+                let
+                    moded <-
+                        File.chmod 493 staged
+                            |> Task.andThen (\_ -> File.rename staged target)
+                            |> Task.toResult
+                in
+                    case moded of
+
+                        Ok () ->
+                            Task.succeed ()
+
+                        Err e ->
+                            cannot (Error.toString e)
 
 
 install : Source -> String -> String -> String -> Task Error ()
@@ -335,20 +419,18 @@ install source tmp current latest =
                         Ok () ->
                             let
                                 _ <- provenance source (tmp ++ "/" ++ asset)
+                                unpacked = tmp ++ "/unpacked"
+                                _ <- File.mkdirAll unpacked
                                 tar <-
                                     runOut
                                         "tar"
                                         [ "-xzf"
                                         , tmp ++ "/" ++ asset
                                         , "-C"
-                                        , tmp
+                                        , unpacked
+                                        , "kite"
                                         ]
-                                home = System.getenvOr "HOME" ""
-                                dest =
-                                    System.getenvOr
-                                        "KITE_INSTALL_DIR"
-                                        (home ++ "/.local/bin")
-                                target = dest ++ "/kite"
+                                target <- System.executable ()
                             in
                                 if tar.code /= 0 then
                                     fail
@@ -357,18 +439,9 @@ install source tmp current latest =
 
                                 else
                                     let
-                                        _ <- File.mkdirAll dest
-                                        -- A new name, then a rename: macOS
-                                        -- kills a binary overwritten in place.
                                         _ <-
-                                            File.copy
-                                                (tmp ++ "/kite")
-                                                (target ++ ".new")
-                                        _ <-
-                                            File.chmod 493 (target ++ ".new")
-                                        _ <-
-                                            File.rename
-                                                (target ++ ".new")
+                                            replaceRunning
+                                                (unpacked ++ "/kite")
                                                 target
                                     in
                                         Io.writeStdout

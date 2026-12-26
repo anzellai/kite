@@ -59,8 +59,17 @@ release's `SHA256SUMS`, and installs `~/.local/bin/kite` (or
 `$KITE_INSTALL_DIR/kite`). When the GitHub CLI is installed it also checks the
 build provenance (`gh attestation verify`); it does not need it.
 
-`kite upgrade` (or `kite update`) installs the latest release the same way and
-prints the old and the new version; `kite upgrade --check` only reports.
+`kite upgrade` (or `kite update`) fetches the latest release, checks it the
+same way and replaces the `kite` that is running (wherever it is, symlinks
+resolved; `$KITE_INSTALL_DIR` is for `install.sh` only). It prints the old and
+the new version and leaves no temporary files. When it cannot write the
+running binary's folder it says so and names the path: re-run the installer
+then. `kite upgrade --check` only reports.
+
+`kite --health` (`:health` in the editor) lists what Kite found: the program
+for each tool job (files, grep, replace, tags), the language server for each
+language, the config file and its warnings, the key profile and the indent
+defaults.
 `kite --version` prints the version of the release (`0.1.0-dev` for a build
 from a checkout).
 
@@ -223,8 +232,8 @@ else lines of `open path[:line]` and `message text`. Details:
 
 `kite mcp [--config FILE] [FILES...]` runs the same editor core headless and
 speaks MCP on stdin and stdout, so an agent or a script can drive it and see
-exactly what the terminal shows. Tools: `open`, `keys`, `type`, `state`,
-`buffer`, `screen`, `command`, `close`, `diagnostics`. To use it from an MCP
+exactly what the terminal shows. Tools: `open`, `keys`, `type`, `paste`,
+`state`, `buffer`, `screen`, `command`, `close`, `diagnostics`. To use it from an MCP
 client, register the command `kite mcp` as a stdio server. From a script:
 
 ```sh
@@ -291,6 +300,7 @@ cosign), `VERSION`, the SBOMs and their attestations.
 | `src/Kite/Lsp/*.sky` | LSP: framing, the server table, messages, edits, spawning |
 | `src/Kite/Mcp.sky`, `src/Main.sky` | the MCP front end and the terminal front end |
 | `src/Kite/Upgrade.sky`, `src/Kite/Version.sky`, `install.sh` | `kite upgrade`, the version a release stamps, the install script |
+| `src/Kite/Health.sky` | `kite --health` and `:health`: the tools, servers, config and keys Kite found |
 
 ## Known limits
 

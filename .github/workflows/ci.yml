@@ -50,7 +50,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           for t in test_kite test_files test_more test_highlight test_editing \
-                   test_rules test_vim test_indent test_upgrade; do
+                   test_rules test_vim test_indent test_upgrade test_paste test_health; do
             echo "== $t"
             nix develop -c python3 -B -I "tests/e2e/$t.py" kite-out/kite
           done

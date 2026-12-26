@@ -23,7 +23,15 @@
    `tests/UpgradeTest.sky` (the release asset for each OS and CPU, the
    `SHA256SUMS` check). `tests/e2e/test_upgrade.py`: `kite upgrade`,
    `kite update`, `--check` and `install.sh` against a local release directory
-   (`$KITE_RELEASE_DIR`, no network), a wrong checksum refused.
+   (`$KITE_RELEASE_DIR`, no network), a wrong checksum refused: a copy of
+   kite run from a temporary folder (and one through a symlink) is the file
+   replaced, `~/.local/bin/kite` and `$KITE_INSTALL_DIR` are not touched, a
+   folder Kite cannot write is an error naming it, and no temporary folder
+   is left after a success or a failure. `tests/e2e/test_paste.py`: a 3 MiB
+   and an exact 2 MiB paste in Normal mode, sent in 1 MiB pieces as a
+   terminal does, is one paste and one undo step. `tests/e2e/test_health.py`:
+   `kite --health` and `:health` (the tool jobs, servers, config, warnings,
+   key profile and indent, the same layout every run).
 2. `tests/e2e/test_kite.py`: end-to-end through `kite mcp`, every key in
    docs/keys.md, the pickers, grep, the tree, `:sd`, user commands, save and
    reopen, the screen.
