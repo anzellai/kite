@@ -1,39 +1,51 @@
 # Kite
 
 Kite is a modal text editor for the terminal, written in
-[Sky](https://github.com/anzellai/sky). It selects then acts, as Helix does,
-and keeps the Vim motions that read better. It has no plugin runtime and no
-init script: a plugin is a shell command, the config is one small
-`kite.toml`, and language servers come from your `PATH`.
+[Sky](https://github.com/anzellai/sky). It needs no config, its plugins are
+shell commands, it finds your language servers on `PATH`, and an AI agent can
+drive it over MCP.
 
-Status: early, before 1.0. Keys and
-options can still change between releases.
+[![Kite in 85 seconds: zero config, LSP from PATH, a shell plugin, Vim and Helix habits, and an agent over MCP](docs/media/show-and-tell.gif)](docs/media/show-and-tell.mp4)
 
-- Keys: Helix-style select-then-act, with the Vim motions that read better.
-  With nothing selected, `d` `c` `y` wait for a Vim motion (`dd`, `dw`,
-  `ciw`, `3yy`); with a selection they act on it at once. Counts, macros
-  (`3@a`), block select (`C-v`), soft wrap, auto-pairs, and a `:` and `/`
-  history with Tab completion. The full table is in
+85 seconds, captions on screen. [Full-size MP4](docs/media/show-and-tell.mp4).
+How it is made: [docs/media/show-and-tell.md](docs/media/show-and-tell.md).
+
+Status: early, before 1.0. Keys and options can still change between releases.
+
+## Why Kite
+
+I use Kite every day. It exists because the editors I used each asked for
+something I did not want to give. Each point below has a dated source in
+[docs/media/claims.md](docs/media/claims.md).
+
+| The pain | What Kite does |
+|---|---|
+| **Neovim: a config to maintain.** The reference starter config is a 1,000-line `init.lua`, and plugin managers change (packer.nvim is unmaintained since 2023; Neovim 0.12 added its own, `vim.pack`). | **Zero config.** Every option has a default, so no file is needed. When you want one, it is one small `kite.toml`: colours, a few options, keys and commands. There is no init script to debug after an update. |
+| **Helix: no plugins yet.** Helix's plugin system is still an open pull request (since 2023), and the last release is July 2025. | **Plugins are shell commands, as in Kakoune.** A plugin is one line in `[commands]`; it gets the file, cursor and selection, and its output opens a picker, replaces text or opens a file. Use `rg`, `fd`, `sd`, `jq`, or any script you already have. Nothing to install, nothing to keep up. |
+| **Heavy IDEs.** VS Code is a desktop app of up to 500 MB on disk, outside the terminal. | **One terminal binary.** It also works over SSH. Language servers just work: Kite starts the usual server for the file's language when it is on `PATH` (gopls, rust-analyzer, pyright, clangd, `sky lsp` and more). |
+| **New keys to learn.** A new editor often means new habits. | **Your habits keep working.** Kite selects then acts, as Helix does, and keeps the Vim motions: with nothing selected, `d` `c` `y` wait for a motion (`dd`, `dw`, `ciw`, `3yy`). Or pick a key profile, `hybrid`, `helix` or `vim`, with one line in `kite.toml` ([docs/keys.md](docs/keys.md#profiles-hybrid-helix-or-vim)). |
+| **AI agents work beside the editor, not in it.** | **A native MCP driver.** `kite mcp` runs the same editor core headless, so an agent sends keys and sees exactly what the terminal shows: the screen, the buffer, the diagnostics. |
+| **Editors crash and lose work.** | **Built in Sky, a language aimed at correctness.** Sky's goal is "if it compiles, it works": no nulls, exhaustive `case`, typed effects, so whole classes of crashes are ruled out when Kite compiles. And when the terminal closes, unsaved buffers go to a private recovery store first. |
+
+## What you get
+
+- Keys: Helix-style select-then-act, with the Vim motions that read better,
+  or a `helix` or `vim` profile for the keys your hands already know.
+  Counts, macros (`3@a`), block select (`C-v`), soft wrap, auto-pairs, and a
+  `:` and `/` history with Tab completion. The full table is in
   [docs/keys.md](docs/keys.md).
-- No plugin runtime and no init script. Search, file finding and replace go to
-  fast system tools (`fd`, `rg`, `sd`). A plugin is a shell line in
-  `kite.toml` ([docs/commands.md](docs/commands.md)).
-- One config file, only colours, a few editor options, keys and commands.
-  Everything has a default, so no file is needed.
-- An MCP driver (`kite mcp`) runs the same editor core headless, so an agent or
-  a script can drive it and see exactly what the terminal shows.
-
-- Language servers just work, as in Helix: Kite starts the usual server for
-  the file's language when it is on `PATH` (gopls, rust-analyzer, pyright,
-  `sky lsp`, clangd and more). Diagnostics, go to definition, references,
-  hover, rename, code actions, symbols, completion, signature help and format
-  on save. Details: [docs/lsp.md](docs/lsp.md).
+- Search, file finding and replace go to fast system tools (`fd`, `rg`, `sd`).
+  A plugin is a shell line in `kite.toml` ([docs/commands.md](docs/commands.md)).
+- Language servers: diagnostics, go to definition, references, hover, rename,
+  code actions, symbols, completion, signature help and format on save
+  ([docs/lsp.md](docs/lsp.md)).
 - Highlighting with no grammar files: colours from the language server's
   semantic tokens, else a small built-in colouring
   ([docs/highlighting.md](docs/highlighting.md)).
 - Long lines stay fast: a line of megabytes (a minified file, a one-line JSON
   dump) is held in pieces, so a key reads and copies only the part it needs
   ([docs/files.md](docs/files.md#long-lines)).
+- An MCP driver for agents and scripts ([docs/mcp.md](docs/mcp.md)).
 
 ## Install
 
@@ -82,6 +94,9 @@ kite src/main.go:42    # a file at a line
 kite .                 # the file tree of a directory
 ```
 
+These are the default keys (the `hybrid` profile). For Helix's or Vim's own
+keys, see [Keys: hybrid, helix or vim](#keys-hybrid-helix-or-vim).
+
 - `SPC ?` lists every key. `i` `a` `o` enter Insert mode, Esc leaves it.
 - `w` `b` `e`, `f` `t`, `gg` `G`, `/` and `n` move as in Vim. `x` selects a
   line, `d` `c` `y` act on the selection, or wait for a Vim motion with
@@ -93,11 +108,37 @@ kite .                 # the file tree of a directory
 
 The full table: [docs/keys.md](docs/keys.md).
 
+## Keys: hybrid, helix or vim
+
+Keep the keys your hands know. One line in `kite.toml` picks the profile:
+
+```toml
+[editor]
+keys = "vim"   # hybrid (the default), helix or vim
+```
+
+- `hybrid`: Kite's own keys, as above. Helix's select-then-act, and Vim
+  operators when nothing is selected.
+- `helix`: Helix's default keymap. `w` selects, `d` `c` `y` act on the
+  selection, no `dd` / `dw` grammar, the `g` `m` `z` and space menus.
+- `vim`: Vim's Normal mode. Motions move the cursor, `d` `c` `y` wait for a
+  motion or a text object (`dw`, `ciw`, `3dd`), `x` `s` `D` `C`, Visual
+  (`v`), Visual Line (`V`) and Visual Block (`C-v`), `u` and `C-r`. Kite's
+  pickers, file tree and language server keys are on the space leader
+  (`SPC f f`, `SPC f g`, `SPC e`, `SPC r n`, `SPC c a`) and Neovim's `gd`,
+  `grr`, `K`, `[d`.
+
+The commands, registers, counts, undo and `.` are the same in all three. Your
+`[keys.normal]` lines apply on top of the profile. `:keys` lists the keys of
+the profile in use. The three tables, and the keys of Helix and Vim that Kite
+has no command for: [docs/keys.md](docs/keys.md#profiles-hybrid-helix-or-vim).
+
 ## Ctrl-C and signals
 
 Ctrl-C never quits and never drops changes. In Insert mode it leaves Insert,
 like Esc (the Vim habit). In Normal mode it toggles the line comment of the
-selected lines (the Helix habit; `gcc` and `gc` do the same, Vim style).
+selected lines (the Helix habit; `gcc` and `gc` do the same, Vim style). In
+the `vim` profile it is Esc in Normal mode too, and `gcc` comments.
 Quitting is `:q`, `:q!`, `:qa`, `:qa!`, `:wq`, `:x`, or `:wqa` / `:xa`
 (write every buffer, then quit). `:wa` writes every buffer and `:ls` lists
 them.
@@ -131,6 +172,7 @@ line-numbers = "relative"   # relative, absolute or off
 scrolloff = 3
 format-on-save = true
 key-timeout = 300           # ms an Insert-mode sequence waits for its next key
+keys = "hybrid"             # key profile: hybrid, helix or vim
 
 [lsp.python]                # only to change the built-in servers
 command = "pylsp"

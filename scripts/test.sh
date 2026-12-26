@@ -20,7 +20,7 @@ set -eu
 export PYTHONDONTWRITEBYTECODE=1
 cd "$(dirname "$0")/.."
 echo "== sky unit tests"
-sky test tests/BufferTest.sky tests/ConfigTest.sky tests/MotionTest.sky tests/EditorTest.sky tests/LspTest.sky tests/EndOfFileTest.sky tests/HighlightTest.sky tests/RulesTest.sky tests/IndentStyleTest.sky tests/UpgradeTest.sky
+sky test tests/BufferTest.sky tests/ConfigTest.sky tests/MotionTest.sky tests/EditorTest.sky tests/LspTest.sky tests/EndOfFileTest.sky tests/HighlightTest.sky tests/RulesTest.sky tests/IndentStyleTest.sky tests/UpgradeTest.sky tests/ProfileTest.sky tests/HelixKeysTest.sky tests/VimKeysTest.sky
 echo "== build"
 ./scripts/build.sh
 echo "== end-to-end (kite mcp)"
@@ -37,6 +37,10 @@ echo "== rules: waiting operator, explicit selections, pairs, blocks, shared his
 python3 -B -I tests/e2e/test_rules.py kite-out/kite
 echo "== Vim keys: dd / yy after a selection keep the register and count, case operators, S, >>, ==, numbered registers (kite mcp)"
 python3 -B -I tests/e2e/test_vim.py kite-out/kite
+echo "== key profile helix: select then act, Helix menus, an unknown profile (kite mcp)"
+python3 -B -I tests/e2e/test_profile_helix.py kite-out/kite
+echo "== key profile vim: operators, counts, registers, Visual modes, leader keys (kite mcp)"
+python3 -B -I tests/e2e/test_profile_vim.py kite-out/kite
 echo "== typing code: nested closers, blank lines, indent rules, continuation (kite mcp)"
 python3 -B -I tests/e2e/test_indent.py kite-out/kite
 echo "== kite upgrade against a local fake release (no network)"

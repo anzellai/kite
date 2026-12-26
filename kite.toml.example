@@ -58,6 +58,7 @@ scrolloff = 3             # lines kept above and below the cursor
 format-on-save = true     # format with the language server before a write
 key-timeout = 300         # ms an Insert-mode sequence ("j k") waits for its next key
 wrap = false              # soft wrap long lines (:set wrap); j/k then move by screen line, gj/gk by buffer line
+keys = "hybrid"           # key profile: hybrid (Kite's own), helix (Helix's defaults) or vim (Vim's Normal and Visual modes); [keys.*] below apply on top (docs/keys.md)
 auto-pairs = true         # type ( [ { " ' ` with their closer; a typed closer steps over it; a quote that closes a string never pairs (docs/keys.md)
 
 [keys.normal]
@@ -68,6 +69,12 @@ auto-pairs = true         # type ( [ { " ' ` with their closer; a typed closer s
 "C-s" = ":w"
 "space u" = ":upper"
 "space t" = ":todo"
+
+[keys.select]
+# Keys that differ while a selection mode is on (extend mode v, V, a block
+# C-v): looked up before [keys.normal]. The vim profile puts Visual mode here
+# (x deletes, i/a take a text object, o goes to the other end).
+# "x" = "delete"
 
 [keys.insert]
 # A key, or a sequence of keys. "normal_mode" leaves Insert mode.

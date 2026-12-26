@@ -4,6 +4,10 @@ Kite is select-then-act, like Helix: a motion makes a selection, and an action
 works on it. A collapsed selection is the cursor (one cell). Some motions come
 from Vim where they read better (`0`, `^`, `$`, `G`, `C-d`, `{ }`, `;`).
 
+These are the keys of the `hybrid` profile, the default. To keep your Helix or
+Vim habits, set `[editor] keys = "helix"` or `"vim"`: see
+[Profiles](#profiles-hybrid-helix-or-vim), with the three tables.
+
 ## The one rule for `d`, `c` and `y`
 
 Every selection carries a flag: it is **explicit** when a selecting command
@@ -458,6 +462,7 @@ Tab gives the focus back to the editor, `q` or Esc closes the tree. `SPC` and
 | `:bn` / `:bp` | next / previous buffer |
 | `:bc` / `:bc!` | close the buffer (`:bd` works too) |
 | `:buffers`, `:help` | the buffer picker, the key list |
+| `:keys` | the key list of the profile in use (`[editor] keys`), Visual-mode keys marked `(select)` |
 | `:lsp-info` | the language servers: language, command, state, root |
 | `:lsp-restart` | stop the current buffer's server (or all) and start it again |
 | `:format` | format the buffer (LSP), as `SPC =` |
@@ -499,3 +504,498 @@ outside, Kite saves every unsaved buffer to its copy in the recovery store
 also keeps that copy while you edit (1 second after the last change). The
 next `kite` on the file offers `:recover`. See
 [files.md](files.md#recovery-files).
+
+## Profiles: hybrid, helix or vim
+
+One setting picks the key table:
+
+```toml
+[editor]
+keys = "hybrid"   # hybrid (the default), helix or vim
+```
+
+The editor core is the same in all three: the commands, selections,
+registers, counts, undo, `.`, macros, the pickers, the file tree and the
+language server. A profile changes only which key runs which command, and,
+for `vim`, the operator rule and Visual mode. `[keys.normal]`,
+`[keys.insert]` and `[keys.select]` apply on top of the chosen profile. Any
+other value is a warning at start-up (`:messages` shows it), and Kite uses
+`hybrid`. `:keys` (or the help key, `SPC ?`) lists the keys of the profile in
+use; its title names the profile (`keys and commands (vim)`).
+
+- **hybrid** is Kite's own keys, described in the rest of this page: Helix's
+  select-then-act, with Vim operators on a plain cursor (the one rule above).
+- **helix** is Helix's select-then-act and nothing else. `d` `c` `y` act on
+  the selection at once (on a plain cursor, the one character under it), and
+  there is no Vim operator grammar: `dd` deletes two characters, `dw` deletes
+  one character and then selects a word. `x` selects the line (again: the
+  next), `w` `b` `e` select, `v` is select mode, `;` collapses, `A-;` flips.
+  The `g`, `m`, `z`, `[`, `]` and space menus follow Helix's default keymap
+  (docs.helix-editor.com/keymap.html).
+- **vim** is Vim's cursor-first Normal mode. `w` `b` `e`, a search, `n`, `*`,
+  a paste and `u` move the cursor and leave no selection. `d` `c` `y` `>` `<`
+  `=` `gU` `gu` `g~` always wait for a motion or a text object (`dw`, `d2w`,
+  `ciw`, `da(`, `dd`, `3yy`, `gUU`), with counts, registers (`"ayiw`) and `.`.
+  `x` `X` `s` `S` `D` `C` `Y` work as in Vim. `v`, `V` and `C-v` are Visual,
+  Visual Line and Visual Block mode: motions extend, and `d` `x` `c` `s` `y`
+  `>` `<` `u` `U` `~` `J` `r` act on the selection, `i` / `a` take a text
+  object (`viw`), `o` goes to the other end. Kite's own features are on the
+  space leader, as with the usual Neovim plugins, and the language server keys
+  are Neovim's defaults.
+
+### Leader keys of the vim profile
+
+| Key | Command |
+|---|---|
+| `SPC f f`, `C-p` | file picker (`fd`) |
+| `SPC f d` | file picker in the current file's directory |
+| `SPC f g` | search the project (`rg`) |
+| `SPC f b` | buffer picker |
+| `SPC f s`, `gO` | symbols of this file (LSP) |
+| `SPC e` | file tree |
+| `SPC x x` / `SPC x X` | diagnostics of this file / of every file |
+| `SPC r n`, `grn` | rename (LSP) |
+| `SPC c a`, `gra` | code action (LSP) |
+| `SPC c f` | format (LSP) |
+| `gd`, `gD`, `grr`, `gri`, `K` | definition, type definition, references, implementation, hover |
+| `[d` / `]d` | previous / next diagnostic |
+| `SPC y` / `SPC p` | system clipboard yank / paste |
+| `SPC w` | write |
+| `SPC ?` | this list (also `:keys`) |
+
+### What each profile lacks
+
+Kite has one selection (no multiple cursors) and no tree-sitter, so these
+keys are not bound.
+
+- **helix**: multiple-selection keys (`C`, `A-C`, `,`, `A-,`, `(` `)`, `K`,
+  `A-K`, `S`, `A-s`, `&`, `_`, `A-minus`), tree-sitter keys (`A-o` `A-i`
+  `A-p` `A-n` `A-a` `A-e` `A-b`, `]f` `]t` `]a` `]c` `]T` and their `[`
+  keys), shell keys (`|` `A-|` `!` `A-!` `$`), `X` and `A-x` (line bounds),
+  `R` (replace with yank), `A-d` `A-c` (no yank), `A-u` `A-U` (history),
+  `A-.` (repeat motion), `A-*`, `C-s` (save selection), `gt` `gc` `gb` `ga`
+  `gm` `g.` `gw` `g|`, `zj` `zk`, `]D` `[D` `]g` `[g` `]G` `[G`,
+  `]space` `[space`, and the space keys `j` `g` `S` `h` `'` `w` `C` `A-c`
+  `R`. `=` formats the whole buffer (Helix formats the selection). `Q` and
+  `q` take a register name (`Qa` ... `Q`, then `qa`). `space P` and
+  `space Y` do the same as `space p` and `space y`.
+- **vim**: marks (`m`, `'`, `` ` ``), `H` `M` `L`, `C-e` `C-y`, `#`, `g*`,
+  `gJ`, `gv`, `gi`, `U` (line undo), `+` `-` `_`, `C-w` windows, `ys` `cs`
+  `ds` (surround; use `:` or `[keys.normal]` with `surround_add`), `C-]`,
+  `gx`, ex ranges such as `:'<,'>`, and Visual `p` (it pastes after the
+  selection; Vim replaces it). `~` toggles one character and does not move.
+  `p` leaves the cursor at the start of the pasted text.
+
+### The hybrid table
+
+| Key | Command |
+|---|---|
+| `h` | `move_left` |
+| `j` | `move_down` |
+| `k` | `move_up` |
+| `l` | `move_right` |
+| `left` | `move_left` |
+| `down` | `move_down` |
+| `up` | `move_up` |
+| `right` | `move_right` |
+| `w` | `word_next` |
+| `b` | `word_prev` |
+| `e` | `word_end` |
+| `W` | `long_word_next` |
+| `B` | `long_word_prev` |
+| `E` | `long_word_end` |
+| `0` | `line_start` |
+| `^` | `line_first_non_blank` |
+| `$` | `line_end` |
+| `home` | `line_start` |
+| `end` | `line_end` |
+| `g h` | `line_start` |
+| `g l` | `line_end` |
+| `g s` | `line_first_non_blank` |
+| `g g` | `goto_top` |
+| `g j` | `move_line_down` |
+| `g k` | `move_line_up` |
+| `G` | `goto_bottom` |
+| `g e` | `goto_bottom` |
+| `g n` | `buffer_next` |
+| `g p` | `buffer_prev` |
+| `C-d` | `half_page_down` |
+| `C-u` | `half_page_up` |
+| `C-f` | `page_down` |
+| `C-b` | `page_up` |
+| `pagedown` | `page_down` |
+| `pageup` | `page_up` |
+| `f` | `find_next_char` |
+| `t` | `till_next_char` |
+| `F` | `find_prev_char` |
+| `T` | `till_prev_char` |
+| `;` | `repeat_find_or_collapse` |
+| `,` | `repeat_find_reverse` |
+| `}` | `paragraph_next` |
+| `{` | `paragraph_prev` |
+| `m m` | `match_bracket` |
+| `C-o` | `jump_back` |
+| `C-i` | `jump_forward` |
+| `tab` | `jump_forward` |
+| `v` | `extend_mode` |
+| `C-v` | `block_select` |
+| `x` | `select_line` |
+| `X` | `extend_line_up` |
+| `%` | `select_all` |
+| `esc` | `normal_escape` |
+| `m i` | `select_inside` |
+| `m a` | `select_around` |
+| `d` | `delete` |
+| `c` | `change` |
+| `y` | `yank` |
+| `p` | `paste_after` |
+| `P` | `paste_before` |
+| `r` | `replace_char` |
+| `D` | `delete_to_line_end` |
+| `C` | `change_to_line_end` |
+| `Y` | `yank_line` |
+| `J` | `join_lines` |
+| `~` | `toggle_case` |
+| `g ~` | `swap_case` |
+| `g u` | `lowercase` |
+| `g U` | `uppercase` |
+| `>` | `indent` |
+| `<` | `unindent` |
+| `=` | `reindent` |
+| `S` | `change_lines` |
+| `u` | `undo` |
+| `U` | `redo` |
+| `.` | `repeat_change` |
+| `C-c` | `toggle_comment` |
+| `g c` | `comment` |
+| `m s` | `surround_add` |
+| `m d` | `surround_delete` |
+| `m r` | `surround_replace` |
+| `i` | `insert` |
+| `a` | `append` |
+| `I` | `insert_line_start` |
+| `A` | `append_line_end` |
+| `o` | `open_below` |
+| `O` | `open_above` |
+| `/` | `search_forward` |
+| `?` | `search_backward` |
+| `n` | `search_next` |
+| `N` | `search_prev` |
+| `*` | `search_word` |
+| `:` | `command_mode` |
+| `space f` | `file_picker` |
+| `space F` | `file_picker_dir` |
+| `space /` | `grep` |
+| `space b` | `buffer_picker` |
+| `space e` | `file_tree` |
+| `space y` | `clipboard_yank` |
+| `space p` | `clipboard_paste` |
+| `space ?` | `help` |
+| `space w` | `save` |
+| `g d` | `goto_definition` |
+| `g y` | `goto_type_definition` |
+| `g i` | `goto_implementation` |
+| `g r` | `goto_references` |
+| `K` | `hover` |
+| `] d` | `next_diagnostic` |
+| `[ d` | `prev_diagnostic` |
+| `space d` | `diagnostics_picker` |
+| `space D` | `workspace_diagnostics` |
+| `space r` | `rename_symbol` |
+| `space a` | `code_action` |
+| `space s` | `document_symbols` |
+| `space =` | `format` |
+| `V` | `select_line_mode` |
+| `C-r` | `redo` |
+| `z z` | `center_cursor` |
+| `z t` | `cursor_top` |
+| `z b` | `cursor_bottom` |
+| `Z Z` | `write_quit` |
+| `Z Q` | `quit_force` |
+| `g f` | `goto_file` |
+| `C-a` | `line_start` |
+| `C-e` | `line_end` |
+| `+` | `increment` |
+| `-` | `decrement` |
+| `C-x` | `decrement` |
+| `R` | `replace_mode` |
+| `&` | `repeat_substitute` |
+| `s` | `select_regex` |
+| `q` | `macro_record` |
+| `@` | `macro_play` |
+| `"` | `select_register` |
+| `C-z` | `suspend` |
+### The helix table
+
+| Key | Command |
+|---|---|
+| `h` | `move_left` |
+| `j` | `move_down` |
+| `k` | `move_up` |
+| `l` | `move_right` |
+| `left` | `move_left` |
+| `down` | `move_down` |
+| `up` | `move_up` |
+| `right` | `move_right` |
+| `w` | `word_next` |
+| `b` | `word_prev` |
+| `e` | `word_end` |
+| `W` | `long_word_next` |
+| `B` | `long_word_prev` |
+| `E` | `long_word_end` |
+| `t` | `till_next_char` |
+| `f` | `find_next_char` |
+| `T` | `till_prev_char` |
+| `F` | `find_prev_char` |
+| `G` | `goto_bottom` |
+| `home` | `line_start` |
+| `end` | `line_end` |
+| `C-b` | `page_up` |
+| `pageup` | `page_up` |
+| `C-f` | `page_down` |
+| `pagedown` | `page_down` |
+| `C-u` | `half_page_up` |
+| `C-d` | `half_page_down` |
+| `C-i` | `jump_forward` |
+| `tab` | `jump_forward` |
+| `C-o` | `jump_back` |
+| `r` | `replace_char` |
+| `~` | `toggle_case` |
+| `` ` `` | `lowercase` |
+| `` A-` `` | `uppercase` |
+| `i` | `insert` |
+| `a` | `append` |
+| `I` | `insert_line_start` |
+| `A` | `append_line_end` |
+| `o` | `open_below` |
+| `O` | `open_above` |
+| `.` | `repeat_change` |
+| `u` | `undo` |
+| `U` | `redo` |
+| `y` | `yank` |
+| `p` | `paste_after` |
+| `P` | `paste_before` |
+| `"` | `select_register` |
+| `>` | `indent` |
+| `<` | `unindent` |
+| `=` | `format` |
+| `d` | `delete` |
+| `c` | `change` |
+| `C-a` | `increment` |
+| `C-x` | `decrement` |
+| `Q` | `macro_record` |
+| `q` | `macro_play` |
+| `s` | `select_regex` |
+| `;` | `collapse_selection` |
+| `A-;` | `flip_selection` |
+| `%` | `select_all` |
+| `x` | `select_line` |
+| `J` | `join_lines` |
+| `C-c` | `toggle_comment` |
+| `/` | `search_forward` |
+| `?` | `search_backward` |
+| `n` | `search_next` |
+| `N` | `search_prev` |
+| `*` | `search_word` |
+| `v` | `extend_mode` |
+| `esc` | `normal_escape` |
+| `:` | `command_mode` |
+| `C-z` | `suspend` |
+| `z z` | `center_cursor` |
+| `z c` | `center_cursor` |
+| `z m` | `center_cursor` |
+| `z t` | `cursor_top` |
+| `z b` | `cursor_bottom` |
+| `z C-f` | `page_down` |
+| `z pagedown` | `page_down` |
+| `z C-b` | `page_up` |
+| `z pageup` | `page_up` |
+| `z C-u` | `half_page_up` |
+| `z C-d` | `half_page_down` |
+| `g g` | `goto_top` |
+| `g e` | `goto_bottom` |
+| `g f` | `goto_file` |
+| `g h` | `line_start` |
+| `g l` | `line_end` |
+| `g s` | `line_first_non_blank` |
+| `g d` | `goto_definition` |
+| `g y` | `goto_type_definition` |
+| `g r` | `goto_references` |
+| `g i` | `goto_implementation` |
+| `g n` | `buffer_next` |
+| `g p` | `buffer_prev` |
+| `g j` | `move_line_down` |
+| `g k` | `move_line_up` |
+| `m m` | `match_bracket` |
+| `m s` | `surround_add` |
+| `m r` | `surround_replace` |
+| `m d` | `surround_delete` |
+| `m a` | `select_around` |
+| `m i` | `select_inside` |
+| `space f` | `file_picker` |
+| `space F` | `file_picker_dir` |
+| `space b` | `buffer_picker` |
+| `space e` | `file_tree` |
+| `space k` | `hover` |
+| `space s` | `document_symbols` |
+| `space d` | `diagnostics_picker` |
+| `space D` | `workspace_diagnostics` |
+| `space r` | `rename_symbol` |
+| `space a` | `code_action` |
+| `space c` | `toggle_comment` |
+| `space p` | `clipboard_paste` |
+| `space P` | `clipboard_paste` |
+| `space y` | `clipboard_yank` |
+| `space Y` | `clipboard_yank` |
+| `space /` | `grep` |
+| `space ?` | `help` |
+| `] d` | `next_diagnostic` |
+| `[ d` | `prev_diagnostic` |
+| `] p` | `paragraph_next` |
+| `[ p` | `paragraph_prev` |
+### The vim table
+
+Normal mode:
+
+| Key | Command |
+|---|---|
+| `h` | `move_left` |
+| `j` | `move_down` |
+| `k` | `move_up` |
+| `l` | `move_right` |
+| `left` | `move_left` |
+| `down` | `move_down` |
+| `up` | `move_up` |
+| `right` | `move_right` |
+| `bs` | `move_left` |
+| `w` | `word_next` |
+| `b` | `word_prev` |
+| `e` | `word_end` |
+| `W` | `long_word_next` |
+| `B` | `long_word_prev` |
+| `E` | `long_word_end` |
+| `0` | `line_start` |
+| `^` | `line_first_non_blank` |
+| `$` | `line_end` |
+| `home` | `line_start` |
+| `end` | `line_end` |
+| `g g` | `goto_top` |
+| `G` | `goto_bottom` |
+| `g j` | `move_line_down` |
+| `g k` | `move_line_up` |
+| `C-d` | `half_page_down` |
+| `C-u` | `half_page_up` |
+| `C-f` | `page_down` |
+| `C-b` | `page_up` |
+| `pagedown` | `page_down` |
+| `pageup` | `page_up` |
+| `f` | `find_next_char` |
+| `t` | `till_next_char` |
+| `F` | `find_prev_char` |
+| `T` | `till_prev_char` |
+| `;` | `repeat_find_or_collapse` |
+| `,` | `repeat_find_reverse` |
+| `}` | `paragraph_next` |
+| `{` | `paragraph_prev` |
+| `%` | `match_bracket` |
+| `C-o` | `jump_back` |
+| `C-i` | `jump_forward` |
+| `tab` | `jump_forward` |
+| `v` | `extend_mode` |
+| `V` | `select_line_mode` |
+| `C-v` | `block_select` |
+| `esc` | `normal_escape` |
+| `C-c` | `normal_escape` |
+| `d` | `delete` |
+| `c` | `change` |
+| `y` | `yank` |
+| `p` | `paste_after` |
+| `P` | `paste_before` |
+| `x` | `delete_char` |
+| `del` | `delete_char` |
+| `X` | `delete_char_before` |
+| `s` | `substitute_char` |
+| `S` | `change_lines` |
+| `r` | `replace_char` |
+| `R` | `replace_mode` |
+| `D` | `delete_to_line_end` |
+| `C` | `change_to_line_end` |
+| `Y` | `yank_line` |
+| `J` | `join_lines` |
+| `~` | `toggle_case` |
+| `g ~` | `swap_case` |
+| `g u` | `lowercase` |
+| `g U` | `uppercase` |
+| `>` | `indent` |
+| `<` | `unindent` |
+| `=` | `reindent` |
+| `u` | `undo` |
+| `C-r` | `redo` |
+| `.` | `repeat_change` |
+| `g c` | `comment` |
+| `i` | `insert` |
+| `a` | `append` |
+| `I` | `insert_line_start` |
+| `A` | `append_line_end` |
+| `o` | `open_below` |
+| `O` | `open_above` |
+| `/` | `search_forward` |
+| `?` | `search_backward` |
+| `n` | `search_next` |
+| `N` | `search_prev` |
+| `*` | `search_word` |
+| `:` | `command_mode` |
+| `C-a` | `increment` |
+| `C-x` | `decrement` |
+| `&` | `repeat_substitute` |
+| `q` | `macro_record` |
+| `@` | `macro_play` |
+| `"` | `select_register` |
+| `z z` | `center_cursor` |
+| `z t` | `cursor_top` |
+| `z b` | `cursor_bottom` |
+| `Z Z` | `write_quit` |
+| `Z Q` | `quit_force` |
+| `g f` | `goto_file` |
+| `C-z` | `suspend` |
+| `g d` | `goto_definition` |
+| `g D` | `goto_type_definition` |
+| `K` | `hover` |
+| `g r r` | `goto_references` |
+| `g r i` | `goto_implementation` |
+| `g r n` | `rename_symbol` |
+| `g r a` | `code_action` |
+| `g O` | `document_symbols` |
+| `] d` | `next_diagnostic` |
+| `[ d` | `prev_diagnostic` |
+| `C-p` | `file_picker` |
+| `space f f` | `file_picker` |
+| `space f d` | `file_picker_dir` |
+| `space f g` | `grep` |
+| `space f b` | `buffer_picker` |
+| `space f s` | `document_symbols` |
+| `space e` | `file_tree` |
+| `space x x` | `diagnostics_picker` |
+| `space x X` | `workspace_diagnostics` |
+| `space r n` | `rename_symbol` |
+| `space c a` | `code_action` |
+| `space c f` | `format` |
+| `space y` | `clipboard_yank` |
+| `space p` | `clipboard_paste` |
+| `space w` | `save` |
+| `space ?` | `help` |
+Visual mode (`v`, `V`, `C-v`): these keys differ, every other key is as in Normal mode (motions extend the selection).
+
+| Key | Command |
+|---|---|
+| `x` | `delete` |
+| `del` | `delete` |
+| `s` | `change` |
+| `i` | `select_inside` |
+| `a` | `select_around` |
+| `o` | `flip_selection` |
+| `u` | `lowercase` |
+| `U` | `uppercase` |
+| `~` | `toggle_case` |
+| `g c` | `toggle_comment` |
+| `v` | `normal_escape` |

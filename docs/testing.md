@@ -13,6 +13,13 @@
    rule of `d` `c` `y` (reproductions of earlier bugs: `wcclass`, `wdiprint`), every block operator and `.` on a block),
    `tests/IndentStyleTest.sky` (the indent unit: detection from indent
    increases, the language default, `.editorconfig`, kite.toml),
+   `tests/ProfileTest.sky` (every key of the hybrid, helix and vim profiles
+   names an existing command, none is bound twice, hybrid is the default and
+   the table Kite always had, an unknown profile warns and falls back,
+   `[keys.normal]` and `[keys.select]` on top of a profile),
+   `tests/HelixKeysTest.sky` and `tests/VimKeysTest.sky` (each profile typed
+   key by key: select then act for helix; motions, operators, counts,
+   registers, `.`, Visual, Visual Line and Visual Block for vim),
    `tests/UpgradeTest.sky` (the release asset for each OS and CPU, the
    `SHA256SUMS` check). `tests/e2e/test_upgrade.py`: `kite upgrade`,
    `kite update`, `--check` and `install.sh` against a local release directory
@@ -52,7 +59,12 @@
    Python, YAML, shell, Lua, Ruby, comments, Markdown lists), the screen
    column of vertical moves, block operators (`o` `O` `x` on a block), and
    the history of two Kites running at once (merged,
-   0600, never written through a link). `tests/e2e/test_vim.py`: `dd` `yy`
+   0600, never written through a link). `tests/e2e/test_profile_helix.py`
+   and `tests/e2e/test_profile_vim.py`: the helix and vim key profiles
+   through `kite mcp` (edits checked in the buffer and on disk after `:w`,
+   the cursor and selection after a motion, the waiting operator, the space
+   menus and leader keys, `:keys`), an unknown profile, `[keys.normal]` on
+   top of a profile. `tests/e2e/test_vim.py`: `dd` `yy`
    after an explicit selection keeps the register (`w"ayy`, `"A`, `"_`) and the count
    (`w2dd`, `w2d3d`), when it applies (one line, not `x` `X` `%`), counted
    word objects (`2diw`), the numbered registers (`"0`, `"1`-`"9`, `"-`),

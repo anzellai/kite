@@ -1,5 +1,6 @@
 module Kite.Keymap exposing
     ( Binding
+    , Profile(..)
     , actionNames
     , defaultInsert
     , defaultNormal
@@ -8,6 +9,10 @@ module Kite.Keymap exposing
     , fromKitty
     , isKnownAction
     , keyChar
+    , normalFor
+    , profileFromName
+    , profileName
+    , selectFor
     , parseInput
     , parseInputChecked
     , parseSeq
@@ -688,6 +693,15 @@ actionNames =
     , ( "select_register"
       , "\"<reg> names the register of the next yank, delete or paste"
       )
+    , ( "suspend", "suspend Kite to the shell (fg brings it back)" )
+    , ( "delete_char", "delete the character under the cursor (Vim x, 3x)" )
+    , ( "delete_char_before", "delete the character before the cursor (Vim X)" )
+    , ( "substitute_char"
+      , "delete the character under the cursor and insert (Vim s)"
+      )
+    , ( "flip_selection"
+      , "swap the selection's ends (Helix A-;, Vim Visual o)"
+      )
     ]
 
 
@@ -709,3 +723,356 @@ describe action =
 
             [] ->
                 action
+
+-- ── Profiles ───────────────────────────────────────────────────────
+{-| The key profile, `[editor] keys` in kite.toml. `Hybrid` is Kite's own
+keys (the default); `Helix` is Helix's select-then-act defaults; `Vim` is
+Vim's cursor-first Normal mode with operators. The editor commands are the
+same in all three: a profile is only a table of keys (and, for Vim, the
+operator rule and Visual mode). docs/keys.md. -}
+type Profile
+    = Hybrid
+    | Helix
+    | Vim
+
+
+profileName : Profile -> String
+profileName p =
+    case p of
+
+        Hybrid ->
+            "hybrid"
+
+        Helix ->
+            "helix"
+
+        Vim ->
+            "vim"
+
+
+profileFromName : String -> Maybe Profile
+profileFromName name =
+    case String.toLower (String.trim name) of
+
+        "hybrid" ->
+            Just Hybrid
+
+        "helix" ->
+            Just Helix
+
+        "vim" ->
+            Just Vim
+
+        _ ->
+            Nothing
+
+
+{-| The Normal-mode table of a profile. -}
+normalFor : Profile -> List Binding
+normalFor p =
+    case p of
+
+        Hybrid ->
+            defaultNormal
+
+        Helix ->
+            helixNormal
+
+        Vim ->
+            vimNormal
+
+
+{-| The keys that differ while a selection is on (extend mode `v`, `V`, a
+block): looked up before the Normal table. Only Vim has any (Visual mode:
+`x` deletes, `i` / `a` take a text object, `o` goes to the other end). -}
+selectFor : Profile -> List Binding
+selectFor p =
+    case p of
+
+        Vim ->
+            vimVisual
+
+        _ ->
+            []
+
+
+{-| Helix's default keymap (docs.helix-editor.com/keymap.html), for the keys
+Kite has a command for. -}
+helixNormal : List Binding
+helixNormal =
+    [ ( "h", "move_left" )
+    , ( "j", "move_down" )
+    , ( "k", "move_up" )
+    , ( "l", "move_right" )
+    , ( "left", "move_left" )
+    , ( "down", "move_down" )
+    , ( "up", "move_up" )
+    , ( "right", "move_right" )
+    , ( "w", "word_next" )
+    , ( "b", "word_prev" )
+    , ( "e", "word_end" )
+    , ( "W", "long_word_next" )
+    , ( "B", "long_word_prev" )
+    , ( "E", "long_word_end" )
+    , ( "t", "till_next_char" )
+    , ( "f", "find_next_char" )
+    , ( "T", "till_prev_char" )
+    , ( "F", "find_prev_char" )
+    , ( "G", "goto_bottom" )
+    , ( "home", "line_start" )
+    , ( "end", "line_end" )
+    , ( "C-b", "page_up" )
+    , ( "pageup", "page_up" )
+    , ( "C-f", "page_down" )
+    , ( "pagedown", "page_down" )
+    , ( "C-u", "half_page_up" )
+    , ( "C-d", "half_page_down" )
+    , ( "C-i", "jump_forward" )
+    , ( "tab", "jump_forward" )
+    , ( "C-o", "jump_back" )
+    , ( "r", "replace_char" )
+    , ( "~", "toggle_case" )
+    , ( "`", "lowercase" )
+    , ( "A-`", "uppercase" )
+    , ( "i", "insert" )
+    , ( "a", "append" )
+    , ( "I", "insert_line_start" )
+    , ( "A", "append_line_end" )
+    , ( "o", "open_below" )
+    , ( "O", "open_above" )
+    , ( ".", "repeat_change" )
+    , ( "u", "undo" )
+    , ( "U", "redo" )
+    , ( "y", "yank" )
+    , ( "p", "paste_after" )
+    , ( "P", "paste_before" )
+    , ( "\"", "select_register" )
+    , ( ">", "indent" )
+    , ( "<", "unindent" )
+    , ( "=", "format" )
+    , ( "d", "delete" )
+    , ( "c", "change" )
+    , ( "C-a", "increment" )
+    , ( "C-x", "decrement" )
+    , ( "Q", "macro_record" )
+    , ( "q", "macro_play" )
+    , ( "s", "select_regex" )
+    , ( ";", "collapse_selection" )
+    , ( "A-;", "flip_selection" )
+    , ( "%", "select_all" )
+    , ( "x", "select_line" )
+    , ( "J", "join_lines" )
+    , ( "C-c", "toggle_comment" )
+    , ( "/", "search_forward" )
+    , ( "?", "search_backward" )
+    , ( "n", "search_next" )
+    , ( "N", "search_prev" )
+    , ( "*", "search_word" )
+    , ( "v", "extend_mode" )
+    , ( "esc", "normal_escape" )
+    , ( ":", "command_mode" )
+    , ( "C-z", "suspend" )
+    , ( "z z", "center_cursor" )
+    , ( "z c", "center_cursor" )
+    , ( "z m", "center_cursor" )
+    , ( "z t", "cursor_top" )
+    , ( "z b", "cursor_bottom" )
+    , ( "z C-f", "page_down" )
+    , ( "z pagedown", "page_down" )
+    , ( "z C-b", "page_up" )
+    , ( "z pageup", "page_up" )
+    , ( "z C-u", "half_page_up" )
+    , ( "z C-d", "half_page_down" )
+    , ( "g g", "goto_top" )
+    , ( "g e", "goto_bottom" )
+    , ( "g f", "goto_file" )
+    , ( "g h", "line_start" )
+    , ( "g l", "line_end" )
+    , ( "g s", "line_first_non_blank" )
+    , ( "g d", "goto_definition" )
+    , ( "g y", "goto_type_definition" )
+    , ( "g r", "goto_references" )
+    , ( "g i", "goto_implementation" )
+    , ( "g n", "buffer_next" )
+    , ( "g p", "buffer_prev" )
+    , ( "g j", "move_line_down" )
+    , ( "g k", "move_line_up" )
+    , ( "m m", "match_bracket" )
+    , ( "m s", "surround_add" )
+    , ( "m r", "surround_replace" )
+    , ( "m d", "surround_delete" )
+    , ( "m a", "select_around" )
+    , ( "m i", "select_inside" )
+    , ( "space f", "file_picker" )
+    , ( "space F", "file_picker_dir" )
+    , ( "space b", "buffer_picker" )
+    , ( "space e", "file_tree" )
+    , ( "space k", "hover" )
+    , ( "space s", "document_symbols" )
+    , ( "space d", "diagnostics_picker" )
+    , ( "space D", "workspace_diagnostics" )
+    , ( "space r", "rename_symbol" )
+    , ( "space a", "code_action" )
+    , ( "space c", "toggle_comment" )
+    , ( "space p", "clipboard_paste" )
+    , ( "space P", "clipboard_paste" )
+    , ( "space y", "clipboard_yank" )
+    , ( "space Y", "clipboard_yank" )
+    , ( "space /", "grep" )
+    , ( "space ?", "help" )
+    , ( "] d", "next_diagnostic" )
+    , ( "[ d", "prev_diagnostic" )
+    , ( "] p", "paragraph_next" )
+    , ( "[ p", "paragraph_prev" )
+    ]
+
+
+{-| Vim's Normal mode, with Kite's own features on space-leader keys of the
+usual Neovim plugins (Telescope `space f f`, a tree on `space e`) and the
+Neovim 0.11 LSP defaults (`grn`, `gra`, `grr`, `gri`, `gO`, `K`, `[d`). -}
+vimNormal : List Binding
+vimNormal =
+    [ ( "h", "move_left" )
+    , ( "j", "move_down" )
+    , ( "k", "move_up" )
+    , ( "l", "move_right" )
+    , ( "left", "move_left" )
+    , ( "down", "move_down" )
+    , ( "up", "move_up" )
+    , ( "right", "move_right" )
+    , ( "bs", "move_left" )
+    , ( "w", "word_next" )
+    , ( "b", "word_prev" )
+    , ( "e", "word_end" )
+    , ( "W", "long_word_next" )
+    , ( "B", "long_word_prev" )
+    , ( "E", "long_word_end" )
+    , ( "0", "line_start" )
+    , ( "^", "line_first_non_blank" )
+    , ( "$", "line_end" )
+    , ( "home", "line_start" )
+    , ( "end", "line_end" )
+    , ( "g g", "goto_top" )
+    , ( "G", "goto_bottom" )
+    , ( "g j", "move_line_down" )
+    , ( "g k", "move_line_up" )
+    , ( "C-d", "half_page_down" )
+    , ( "C-u", "half_page_up" )
+    , ( "C-f", "page_down" )
+    , ( "C-b", "page_up" )
+    , ( "pagedown", "page_down" )
+    , ( "pageup", "page_up" )
+    , ( "f", "find_next_char" )
+    , ( "t", "till_next_char" )
+    , ( "F", "find_prev_char" )
+    , ( "T", "till_prev_char" )
+    , ( ";", "repeat_find_or_collapse" )
+    , ( ",", "repeat_find_reverse" )
+    , ( "}", "paragraph_next" )
+    , ( "{", "paragraph_prev" )
+    , ( "%", "match_bracket" )
+    , ( "C-o", "jump_back" )
+    , ( "C-i", "jump_forward" )
+    , ( "tab", "jump_forward" )
+    , ( "v", "extend_mode" )
+    , ( "V", "select_line_mode" )
+    , ( "C-v", "block_select" )
+    , ( "esc", "normal_escape" )
+    , ( "C-c", "normal_escape" )
+    , ( "d", "delete" )
+    , ( "c", "change" )
+    , ( "y", "yank" )
+    , ( "p", "paste_after" )
+    , ( "P", "paste_before" )
+    , ( "x", "delete_char" )
+    , ( "del", "delete_char" )
+    , ( "X", "delete_char_before" )
+    , ( "s", "substitute_char" )
+    , ( "S", "change_lines" )
+    , ( "r", "replace_char" )
+    , ( "R", "replace_mode" )
+    , ( "D", "delete_to_line_end" )
+    , ( "C", "change_to_line_end" )
+    , ( "Y", "yank_line" )
+    , ( "J", "join_lines" )
+    , ( "~", "toggle_case" )
+    , ( "g ~", "swap_case" )
+    , ( "g u", "lowercase" )
+    , ( "g U", "uppercase" )
+    , ( ">", "indent" )
+    , ( "<", "unindent" )
+    , ( "=", "reindent" )
+    , ( "u", "undo" )
+    , ( "C-r", "redo" )
+    , ( ".", "repeat_change" )
+    , ( "g c", "comment" )
+    , ( "i", "insert" )
+    , ( "a", "append" )
+    , ( "I", "insert_line_start" )
+    , ( "A", "append_line_end" )
+    , ( "o", "open_below" )
+    , ( "O", "open_above" )
+    , ( "/", "search_forward" )
+    , ( "?", "search_backward" )
+    , ( "n", "search_next" )
+    , ( "N", "search_prev" )
+    , ( "*", "search_word" )
+    , ( ":", "command_mode" )
+    , ( "C-a", "increment" )
+    , ( "C-x", "decrement" )
+    , ( "&", "repeat_substitute" )
+    , ( "q", "macro_record" )
+    , ( "@", "macro_play" )
+    , ( "\"", "select_register" )
+    , ( "z z", "center_cursor" )
+    , ( "z t", "cursor_top" )
+    , ( "z b", "cursor_bottom" )
+    , ( "Z Z", "write_quit" )
+    , ( "Z Q", "quit_force" )
+    , ( "g f", "goto_file" )
+    , ( "C-z", "suspend" )
+    , ( "g d", "goto_definition" )
+    , ( "g D", "goto_type_definition" )
+    , ( "K", "hover" )
+    , ( "g r r", "goto_references" )
+    , ( "g r i", "goto_implementation" )
+    , ( "g r n", "rename_symbol" )
+    , ( "g r a", "code_action" )
+    , ( "g O", "document_symbols" )
+    , ( "] d", "next_diagnostic" )
+    , ( "[ d", "prev_diagnostic" )
+    , ( "C-p", "file_picker" )
+    , ( "space f f", "file_picker" )
+    , ( "space f d", "file_picker_dir" )
+    , ( "space f g", "grep" )
+    , ( "space f b", "buffer_picker" )
+    , ( "space f s", "document_symbols" )
+    , ( "space e", "file_tree" )
+    , ( "space x x", "diagnostics_picker" )
+    , ( "space x X", "workspace_diagnostics" )
+    , ( "space r n", "rename_symbol" )
+    , ( "space c a", "code_action" )
+    , ( "space c f", "format" )
+    , ( "space y", "clipboard_yank" )
+    , ( "space p", "clipboard_paste" )
+    , ( "space w", "save" )
+    , ( "space ?", "help" )
+    ]
+
+
+{-| Vim's Visual mode keys (after `v`, `V` or `C-v`) that differ from Normal
+mode. Motions extend the selection; these act on it. -}
+vimVisual : List Binding
+vimVisual =
+    [ ( "x", "delete" )
+    , ( "del", "delete" )
+    , ( "s", "change" )
+    , ( "i", "select_inside" )
+    , ( "a", "select_around" )
+    , ( "o", "flip_selection" )
+    , ( "u", "lowercase" )
+    , ( "U", "uppercase" )
+    , ( "~", "toggle_case" )
+    , ( "g c", "toggle_comment" )
+    , ( "v", "normal_escape" )
+    ]

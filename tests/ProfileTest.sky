@@ -1,0 +1,194 @@
+module ProfileTest exposing (tests)
+
+{-| The key profiles as data: every entry of every profile names an existing
+command, `hybrid` is the default and is the table Kite always had, an unknown
+profile warns and falls back to hybrid, and `[keys]` overrides apply on top
+of the chosen profile. -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Dict as Dict
+import Sky.Core.List as List
+import Sky.Core.String as String
+import Sky.Test as Test exposing (Test)
+import Kite.Config as Config
+import Kite.Keymap as Keymap exposing (Profile(..))
+
+
+profiles : List Profile
+profiles =
+    [ Hybrid, Helix, Vim ]
+
+
+unknownActions : Profile -> List String
+unknownActions p =
+    List.filterMap
+        (\( k, a ) ->
+            if Keymap.isKnownAction a then
+                Nothing
+
+            else
+                Just (k ++ " = " ++ a))
+        (Keymap.normalFor p ++ Keymap.selectFor p)
+
+
+duplicateKeys : Profile -> List String
+duplicateKeys p =
+    let
+        keys =
+            List.map
+                (\( k, _ ) -> Keymap.seqString (Keymap.parseSeq k))
+                (Keymap.normalFor p)
+    in
+        List.filter
+            (\k -> List.length (List.filter (\x -> x == k) keys) > 1)
+            keys
+
+
+withKeys : String -> Config.Config
+withKeys name =
+    Config.fromText ("[editor]\nkeys = \"" ++ name ++ "\"\n")
+
+
+tableTests : List Test
+tableTests =
+    List.concatMap
+        (\p ->
+            [ Test.test
+                  (Keymap.profileName p
+                      ++ ": every key names an existing command")
+                  (\_ -> Test.equal [] (unknownActions p))
+            , Test.test
+                  (Keymap.profileName p ++ ": no key is bound twice")
+                  (\_ -> Test.equal [] (duplicateKeys p))
+            , Test.test
+                  (Keymap.profileName p ++ ": the name reads back")
+                  (\_ ->
+                      Test.equal
+                          (Just p)
+                          (Keymap.profileFromName (Keymap.profileName p)))
+            , Test.test
+                  (Keymap.profileName p
+                      ++ ": kite.toml selects it with no warning")
+                  (\_ ->
+                      let
+                          c = withKeys (Keymap.profileName p)
+                      in
+                          Test.equal ( p, [] ) ( c.editor.keys, c.warnings ))
+            ])
+        profiles
+
+
+hybridTests : List Test
+hybridTests =
+    [ Test.test
+          "hybrid is the default"
+          (\_ -> Test.equal Hybrid Config.defaultConfig.editor.keys)
+    , Test.test
+          "the hybrid table is the default Normal table"
+          (\_ -> Test.equal Keymap.defaultNormal (Keymap.normalFor Hybrid))
+    , Test.test
+          "keys = \"hybrid\" gives the same keys as no setting"
+          (\_ ->
+              Test.equal
+                  ( Dict.toList Config.defaultConfig.normal
+                  , Dict.toList Config.defaultConfig.select
+                  )
+                  ( Dict.toList (withKeys "hybrid").normal
+                  , Dict.toList (withKeys "hybrid").select
+                  ))
+    , Test.test
+          "hybrid has no select table"
+          (\_ -> Test.equal [] (Keymap.selectFor Hybrid))
+    , Test.test
+          "helix has no select table"
+          (\_ -> Test.equal [] (Keymap.selectFor Helix))
+    ]
+
+
+configTests : List Test
+configTests =
+    [ Test.test
+          "an unknown profile warns, names the line and uses hybrid"
+          (\_ ->
+              let
+                  c = withKeys "emacs"
+              in
+                  Test.equal
+                      ( Hybrid
+                      , [ "[editor] keys = \"emacs\": keys must be hybrid, helix or vim; using hybrid"
+                        ]
+                      , Dict.toList Config.defaultConfig.normal
+                            == Dict.toList c.normal
+                      )
+                      ( c.editor.keys, c.warnings, True ))
+    , Test.test
+          "the profile name ignores case"
+          (\_ -> Test.equal Vim (withKeys "Vim").editor.keys)
+    , Test.test
+          "[keys.normal] applies on top of the vim profile"
+          (\_ ->
+              let
+                  c =
+                      Config.fromText
+                          "[editor]\nkeys = \"vim\"\n[keys.normal]\n\"x\" = \"undo\"\n\"space t\" = \":w\"\n"
+              in
+                  Test.equal
+                      ( Just "undo", Just ":w", Just "delete_char_before" )
+                      ( Config.lookupNormal "x" c
+                      , Config.lookupNormal "space t" c
+                      , Config.lookupNormal "X" c
+                      ))
+    , Test.test
+          "[keys.select] applies on top of the vim Visual table"
+          (\_ ->
+              let
+                  c =
+                      Config.fromText
+                          "[editor]\nkeys = \"vim\"\n[keys.select]\n\"x\" = \"yank\"\n"
+              in
+                  Test.equal
+                      ( Just "yank", Just "flip_selection" )
+                      ( Config.lookupSelect "x" c, Config.lookupSelect "o" c ))
+    , Test.test
+          "the helix profile binds Helix keys"
+          (\_ ->
+              let
+                  c = withKeys "helix"
+              in
+                  Test.equal
+                      ( Just "collapse_selection"
+                      , Just "redo"
+                      , Just "hover"
+                      , Nothing
+                      )
+                      ( Config.lookupNormal ";" c
+                      , Config.lookupNormal "U" c
+                      , Config.lookupNormal "space k" c
+                      , Config.lookupNormal "0" c
+                      ))
+    , Test.test
+          "the vim profile binds Vim keys"
+          (\_ ->
+              let
+                  c = withKeys "vim"
+              in
+                  Test.equal
+                      ( Just "delete_char"
+                      , Just "match_bracket"
+                      , Just "redo"
+                      , Just "file_picker"
+                      )
+                      ( Config.lookupNormal "x" c
+                      , Config.lookupNormal "%" c
+                      , Config.lookupNormal "C-r" c
+                      , Config.lookupNormal "space f f" c
+                      ))
+    ]
+
+
+tests : List Test
+tests =
+    [ Test.suite "profile tables" tableTests
+    , Test.suite "hybrid unchanged" hybridTests
+    , Test.suite "kite.toml keys" configTests
+    ]

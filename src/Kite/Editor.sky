@@ -1605,6 +1605,9 @@ registerWriters =
     , "yank_line"
     , "delete"
     , "change"
+    , "delete_char"
+    , "delete_char_before"
+    , "substitute_char"
     , "delete_to_line_end"
     , "change_to_line_end"
     ]
@@ -2897,6 +2900,11 @@ handleKeyBy dispatch k model =
 
 dispatchKey : String -> Model -> ( Model, List Effect )
 dispatchKey k m =
+    Tuple.mapFirst (vimSettle m) (dispatchKeyOperator k m)
+
+
+dispatchKeyOperator : String -> Model -> ( Model, List Effect )
+dispatchKeyOperator k m =
     let
         ( m2, effects ) = dispatchKeyBase k m
     in
@@ -2919,6 +2927,81 @@ dispatchKey k m =
                 ( m2, effects )
 
 
+{-| The `vim` profile is cursor-first: in Normal mode (no Visual mode, nothing
+waiting) a selection that a motion, a search, a paste or an undo made becomes
+the cursor where Vim puts it (after `w` the next word's start, after a search
+or a paste the start of what it selected, else the head). The other profiles
+keep the selection. `before` is the model before the key. -}
+vimSettle : Model -> Model -> Model
+vimSettle before m =
+    if m.config.editor.keys /= Keymap.Vim || m.mode /= Normal || selecting m
+        || m.operator /= Nothing
+        || not (List.isEmpty m.pending)
+        || m.await /= NoAwait
+        || m.count /= 0
+        || m.tree.focused then
+        m
+
+    else
+        let
+            d = currentDoc m
+        in
+            if S.isCollapsed d.sel && not d.sel.explicit then
+                m
+
+            else
+                let
+                    fromPrompt =
+                        case before.mode of
+
+                            Prompt _ ->
+                                True
+
+                            _ ->
+                                False
+                    c =
+                        S.clampNormal
+                            d.buffer
+                            (if fromPrompt then
+                                S.selFrom d.sel
+
+                            else
+                                vimCursor m)
+                in
+                    setDoc { d | sel = S.single c, wantCol = c.col } m
+
+
+{-| Extend mode, `V` or a block is on: the keys of `[keys.select]` (and Vim's
+Visual mode table) come first. -}
+selecting : Model -> Bool
+selecting m =
+    m.extend || m.lineSelect || m.block
+
+
+{-| The action of a key sequence in Normal mode: the select table first while
+a selection mode is on and no operator waits, then the Normal table. -}
+lookupKey : String -> Model -> Maybe String
+lookupKey seq m =
+    if selecting m && m.operator == Nothing then
+        case Config.lookupSelect seq m.config of
+
+            Just a ->
+                Just a
+
+            Nothing ->
+                Config.lookupNormal seq m.config
+
+    else
+        Config.lookupNormal seq m.config
+
+
+keyIsPrefix : String -> Model -> Bool
+keyIsPrefix seq m =
+    Config.isPrefix seq m.config
+        || (selecting m && m.operator == Nothing
+               && Config.isSelectPrefix seq m.config)
+
+
 {-| A terminal sends Esc then `:` typed fast as one read, and the runtime
 reads it as Alt-`:`. In Insert mode (and Normal mode) an Alt key with no
 binding is that Esc and then the key, so `<Esc>:w<Enter>` typed at speed
@@ -2934,8 +3017,7 @@ splitAlt k m =
                         Config.lookupInsert k m.config /= Nothing
 
                     Normal ->
-                        Config.lookupNormal k m.config /= Nothing
-                            || not (List.isEmpty m.pending)
+                        lookupKey k m /= Nothing || not (List.isEmpty m.pending)
                             || m.await /= NoAwait
 
                     _ ->
@@ -3045,7 +3127,7 @@ normalKey k m =
                             plain { m | count = next }
 
                 else
-                    case Config.lookupNormal seq m.config of
+                    case lookupKey seq m of
 
                         Just action ->
                             case m.operator of
@@ -3087,8 +3169,19 @@ normalKey k m =
                                         normalAction action m
 
                         Nothing ->
-                            if Config.isPrefix seq m.config then
+                            if keyIsPrefix seq m then
                                 plain { m | pending = m.pending ++ [ k ] }
+
+                            else if doubledOperatorKey k m then
+                                -- `gUU`, `guu`, `g~~` with no binding for the
+                                -- last key (the vim profile leaves `U` free).
+                                case m.operator of
+
+                                    Just o ->
+                                        operatorKey o "" k m
+
+                                    Nothing ->
+                                        plain m
 
                             else
                                 plain
@@ -3151,7 +3244,9 @@ normalAction action m =
                     (runCounted m.count action)
                     { m | pending = [], count = 0 }
             retry =
-                if List.member action [ "delete", "yank" ] && m.operator == Nothing
+                if m.config.editor.keys == Keymap.Hybrid
+                    && List.member action [ "delete", "yank" ]
+                    && m.operator == Nothing
                     && not m.extend
                     && not m.lineSelect
                     && not m.block
@@ -3254,6 +3349,73 @@ vimCursor m =
 
         else
             h
+
+
+{-| Vim's `x`, `X` and `s`: they work on characters of the cursor line. -}
+charActions : List String
+charActions =
+    [ "delete_char", "delete_char_before", "substitute_char" ]
+
+
+{-| `x` / `3x` delete `n` characters from the cursor (not past the line end),
+`X` the `n` before it, `s` deletes like `x` and goes to Insert mode. The text
+goes to the register as a delete does. On an empty line `x` and `X` do
+nothing and `s` inserts. -}
+charAction : String -> Int -> Model -> ( Model, List Effect )
+charAction action n m =
+    let
+        d = currentDoc m
+        buf = d.buffer
+        h = d.sel.head
+        len = S.lineLen h.line buf
+        right p =
+            let
+                q = S.nextPos buf p
+            in
+                if q.line /= p.line || q.col >= len then
+                    Just p
+
+                else
+                    Just q
+        left p =
+            if p.col <= 0 then
+                Just p
+
+            else
+                Just (S.prevPos buf p)
+        over sel act = runAction act (setDoc { d | sel = sel } m)
+    in
+        if action == "delete_char_before" then
+            if h.col <= 0 then
+                plain m
+
+            else
+                let
+                    start =
+                        Maybe.withDefault
+                            h
+                            (walkSteps left (max 1 n - 1) (S.prevPos buf h))
+                in
+                    over (S.range start (S.prevPos buf h)) "delete"
+
+        else if len == 0 || h.col >= len then
+            if action == "substitute_char" then
+                runAction "insert" (setDoc { d | sel = S.single h } m)
+
+            else
+                plain m
+
+        else
+            let
+                last = Maybe.withDefault h (walkSteps right (max 1 n - 1) h)
+            in
+                over
+                    (S.range h last)
+                    (if action == "substitute_char" then
+                        "change"
+
+                    else
+                        "delete")
 
 
 -- ── Block (column) selection ───────────────────────────────────────
@@ -3754,13 +3916,25 @@ startsOperator : String -> Model -> Bool
 startsOperator action m =
     let
         d = currentDoc m
+        modeless =
+            not m.extend && not m.lineSelect && not m.block && not d.binary
     in
-        List.member action operatorActions && S.isCollapsed d.sel
-            && not d.sel.explicit
-            && not m.extend
-            && not m.lineSelect
-            && not m.block
-            && not d.binary
+        case m.config.editor.keys of
+
+            Keymap.Helix ->
+                -- Helix has no operator-pending grammar: d c y act on the
+                -- selection, which is at least the cell under the cursor.
+                False
+
+            Keymap.Vim ->
+                -- Vim: in Normal mode an operator always waits for its
+                -- motion; Visual mode acts on the selection.
+                List.member action operatorActions && modeless
+
+            Keymap.Hybrid ->
+                List.member action operatorActions && S.isCollapsed d.sel
+                    && not d.sel.explicit
+                    && modeless
 
 
 {-| The actions that are Vim operators: after a plain cursor move they wait
@@ -3784,6 +3958,18 @@ doubledKey : String -> String -> Bool
 doubledKey op k =
     (op == "uppercase" && k == "U") || (op == "lowercase" && k == "u")
         || (op == "swap_case" && k == "~")
+
+
+doubledOperatorKey : String -> Model -> Bool
+doubledOperatorKey k m =
+    List.isEmpty m.pending
+        && (case m.operator of
+
+               Just o ->
+                   doubledKey o.op k
+
+               Nothing ->
+                   False)
 
 
 {-| The motions an operator takes. -}
@@ -4310,6 +4496,9 @@ selectingActions =
 editingActions : List String
 editingActions =
     [ "delete"
+    , "delete_char"
+    , "delete_char_before"
+    , "substitute_char"
     , "change"
     , "paste_after"
     , "paste_before"
@@ -4474,6 +4663,9 @@ runCounted : Int -> String -> Model -> ( Model, List Effect )
 runCounted n action m =
     if n <= 0 then
         runAction action m
+
+    else if List.member action charActions then
+        charAction action n m
 
     else if action == "move_down" then
         plain (verticalBy n m)
@@ -5726,6 +5918,25 @@ runAction action m =
 
                 "collapse_selection" ->
                     plain (withDoc (\x -> { x | sel = S.collapse x.sel }) m)
+
+                "flip_selection" ->
+                    plain
+                        (withDoc
+                            (\x ->
+                                { x
+                                    | sel =
+                                        S.withEnds x.sel.head x.sel.anchor x.sel
+                                })
+                            m)
+
+                "delete_char" ->
+                    charAction action 1 m
+
+                "delete_char_before" ->
+                    charAction action 1 m
+
+                "substitute_char" ->
+                    charAction action 1 m
 
                 "normal_escape" ->
                     plain
@@ -8823,6 +9034,7 @@ commandNames =
     , "bd!"
     , "buffers"
     , "help"
+    , "keys"
     , "sd"
     , "noh"
     , "nohlsearch"
@@ -9586,6 +9798,9 @@ builtinCommand name args restText m =
             plain (bufferPicker m)
 
         "help" ->
+            plain (helpPicker m)
+
+        "keys" ->
             plain (helpPicker m)
 
         "sd" ->
@@ -12076,6 +12291,23 @@ helpPicker m =
                     , action = Picker.RunAction a
                     })
                 (List.sortBy Tuple.first (Dict.toList m.config.normal))
+        selectKeys =
+            List.map
+                (\( k, a ) ->
+                    { label =
+                        String.padRight 12 ' ' k ++ " " ++ "(select) "
+                            ++ Keymap.describe a
+                    , action = Picker.NoAction
+                    })
+                (List.sortBy Tuple.first (Dict.toList m.config.select))
+        title =
+            case m.config.editor.keys of
+
+                Keymap.Hybrid ->
+                    "keys and commands"
+
+                p ->
+                    "keys and commands (" ++ Keymap.profileName p ++ ")"
         builtins =
             List.map
                 (\c ->
@@ -12089,6 +12321,7 @@ helpPicker m =
                 , ( "q / :qa", "quit (refuses with unsaved changes)" )
                 , ( "q! / :qa!", "quit, dropping changes" )
                 , ( "messages", "every kite.toml warning" )
+                , ( "keys", "this list: the keys of the profile in use" )
                 , ( "e path[:l]", "open a file" )
                 , ( "bn / :bp", "next / previous buffer" )
                 , ( "bc / :bc!", "close the buffer" )
@@ -12110,7 +12343,7 @@ helpPicker m =
                     })
                 (Dict.toList m.config.commands)
     in
-        openPicker "keys and commands" (keys ++ builtins ++ user) m
+        openPicker title (keys ++ selectKeys ++ builtins ++ user) m
 
 
 {-| Every kite.toml warning (start-up shows only the first). -}
