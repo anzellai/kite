@@ -16,9 +16,11 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "e2e"))
 from kite_mcp import Kite  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from budget_scale import SCALE  # noqa: E402
 
 LINES = 500000
-BUDGET_S = 8.0
+BUDGET_S = round(8.0 * SCALE, 2)
 
 
 def main():

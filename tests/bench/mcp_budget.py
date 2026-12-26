@@ -21,8 +21,10 @@ sys.path.insert(0, os.path.join(HERE, "..", "e2e"))
 sys.path.insert(0, HERE)
 from kite_mcp import Kite  # noqa: E402
 from bench import make  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from budget_scale import SCALE  # noqa: E402
 
-CALL_BUDGET_MS = 100
+CALL_BUDGET_MS = round(100 * SCALE, 2)
 LINES = 1000000
 
 # (label, tool, arguments). Run in order: each call sees the state the one

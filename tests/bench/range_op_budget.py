@@ -17,9 +17,11 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "e2e"))
 from kite_mcp import Kite  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from budget_scale import SCALE  # noqa: E402
 
 LINES = 1000000
-BUDGETS = {"gg=G": 3.0, "gg>G": 1.5, "gggUG": 1.5}
+BUDGETS = {k: round(v * SCALE, 2) for k, v in {"gg=G": 3.0, "gg>G": 1.5, "gggUG": 1.5}.items()}
 
 
 def c_source(n):
@@ -84,7 +86,7 @@ def main():
                         bad.append(f"= gave {got}")
                 took, _ = timed(k, "u")
                 print(f"  u: {took:.2f} s", flush=True)
-                if took > 3.0:
+                if took > 3.0 * SCALE:
                     bad.append(f"{name} u after {keys} took {took:.1f} s")
             k.close()
             k = None

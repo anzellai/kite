@@ -21,8 +21,10 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "e2e"))
 from kite_mcp import Kite  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from budget_scale import SCALE  # noqa: E402
 
-TYPE_BUDGET_S = 5.0
+TYPE_BUDGET_S = round(5.0 * SCALE, 2)
 LIMIT_MS = 2000
 # The limit, plus the one key that runs when it passes, plus the answer.
 LIMIT_SLACK_S = 2.0

@@ -3,8 +3,16 @@
 `nix develop -c make test` runs `scripts/test.sh`: the groups `unit`,
 `build`, `e2e`, `pty` and `bench`, one after the other. `./scripts/test.sh
 e2e` runs one group. CI runs every group on Linux and macOS
-(`.github/workflows/ci.yml`), and a budget over its limit fails the run. The
-tests, by what they check:
+(`.github/workflows/ci.yml`), and a budget over its limit fails the run.
+
+The time budgets in `tests/bench` are set on the reference machine (Apple M1,
+idle). `tests/bench/budget_scale.py` measures how much slower the machine
+that runs them is, on a fixed single-thread workload, and multiplies each time
+budget by that number, between 1.0 and 3.0 (each run prints `budget scale`).
+A memory budget is not scaled. A run over its scaled budget still fails.
+`KITE_BUDGET_SCALE=1` checks the budgets as they are written.
+
+The tests, by what they check:
 
 1. Sky unit tests: `tests/BufferTest.sky` (chunked buffer, split and merge,
    undo sharing), `tests/ConfigTest.sky` (TOML subset, key parser, config),

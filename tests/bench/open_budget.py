@@ -22,10 +22,12 @@ sys.path.insert(0, os.path.join(HERE, "..", "tui"))
 sys.path.insert(0, HERE)
 from ptykite import PtyKite, reap_all, rss_kb, watchdog  # noqa: E402
 from bench import make  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from budget_scale import SCALE  # noqa: E402
 
-OPEN_BUDGET_MS = 150
+OPEN_BUDGET_MS = round(150 * SCALE, 2)
 RSS_BUDGET_MB = 260
-KEY_BUDGET_MS = 10
+KEY_BUDGET_MS = round(10 * SCALE, 2)
 LINES = 200000
 
 
