@@ -53,6 +53,7 @@ module Kite.Editor exposing
     , relPath
     , treeWidth
     , update
+    , withCommandWarnings
     , wrapRows
     )
 
@@ -564,6 +565,8 @@ type alias Model =
     , macros : Dict String (List String)
     , lastMacro : String
     , macroDepth : Int
+    , macroBudget : Int
+    , heldNote : String
     , lineSelect : Bool
     , overwrite : Maybe { line : Int, col : Int, original : String }
     , lastSub : Maybe Substitute
@@ -886,6 +889,8 @@ init boot =
             , macros = Dict.empty
             , lastMacro = ""
             , macroDepth = 0
+            , macroBudget = 0
+            , heldNote = ""
             , lineSelect = False
             , overwrite = Nothing
             , lastSub = Nothing
@@ -1747,8 +1752,20 @@ withNamedRegister action run m =
             run m0
 
 
-{-| `@x`: the keys of macro `x`, `n` times. A macro that plays itself stops
-after 10 levels. -}
+{-| The most keys one `@` plays, nested macros and counts included. Past it
+the play stops with an error, so a macro that grows (`qaj@a@aq`, a large
+count) never hangs the editor. -}
+macroKeyLimit : Int
+macroKeyLimit =
+    100000
+
+
+{-| `@x`: the keys of macro `x`, `n` times. As in Vim, a key that fails (a
+search with no match, `u` at the oldest change, the 10th level of a macro
+that plays itself) stops the whole play, nested levels included. A count
+stops early when a play changes nothing (no edit, no move, no mode change),
+and the play stops after `macroKeyLimit` keys. The repeats are played one
+after the other, never built as one list (`10000000@a`). -}
 playMacro : String -> List String -> Int -> Model -> ( Model, List Effect )
 playMacro name keys n m =
     if m.macroDepth >= 10 then
@@ -1756,20 +1773,81 @@ playMacro name keys n m =
 
     else
         let
-            step k ( acc, effs ) =
-                let
-                    ( next, e ) = handleKey k acc
-                in
-                    ( next, effs ++ e )
+            budget =
+                if m.macroDepth == 0 then
+                    macroKeyLimit
+
+                else
+                    m.macroBudget
             ( m2, effects ) =
-                List.foldl
-                    step
-                    ( { m | macroDepth = m.macroDepth + 1, lastMacro = name }
-                    , []
-                    )
-                    (List.concat (List.repeat n keys))
+                playRepeats
+                    keys
+                    n
+                    { m
+                        | macroDepth = m.macroDepth + 1
+                        , lastMacro = name
+                        , macroBudget = budget
+                        , isError = False
+                    }
+                    []
         in
-            ( { m2 | macroDepth = m.macroDepth }, effects )
+            ( { m2 | macroDepth = m.macroDepth }
+            , List.concat (List.reverse effects)
+            )
+
+
+{-| What a play of a macro can change: the buffer, the selection, the mode
+and the waiting keys. Two equal marks mean the play changed nothing. -}
+playMark : Model -> ( ( Int, Int ), Sel, ( Mode, Int ) )
+playMark m =
+    ( docStamp m, (currentDoc m).sel, ( m.mode, List.length m.pending ) )
+
+
+playRepeats : List String -> Int -> Model -> List (List Effect) -> ( Model, List (List Effect) )
+playRepeats keys n m effects =
+    if n <= 0 then
+        ( m, effects )
+
+    else
+        let
+            before = playMark m
+            ( m2, effects2 ) = playKeys keys m effects
+        in
+            if m2.isError || playMark m2 == before then
+                ( m2, effects2 )
+
+            else
+                playRepeats keys (n - 1) m2 effects2
+
+
+{-| The keys of one play, stopping at the first key that fails or when the
+key budget is spent. The effects are kept newest first. -}
+playKeys : List String -> Model -> List (List Effect) -> ( Model, List (List Effect) )
+playKeys keys m effects =
+    case keys of
+
+        [] ->
+            ( m, effects )
+
+        k :: rest ->
+            if m.macroBudget <= 0 then
+                ( fail
+                      ("macro: stopped after " ++ String.fromInt macroKeyLimit
+                          ++ " keys")
+                      m
+                , effects
+                )
+
+            else
+                let
+                    ( m2, e ) =
+                        handleKey k { m | macroBudget = m.macroBudget - 1 }
+                in
+                    if m2.isError then
+                        ( m2, e :: effects )
+
+                    else
+                        playKeys rest m2 (e :: effects)
 
 
 {-| `V`: the selection is whole lines, from the anchor's line to the head's,
@@ -2873,7 +2951,7 @@ handleKeyBy dispatch k model =
                 { model | recording = model.recording ++ [ Key k ] }
         m2 =
             if starting then
-                { m1 | message = "", isError = False }
+                { m1 | message = "", isError = False, heldNote = "" }
 
             else
                 m1
@@ -9173,6 +9251,30 @@ commandNames =
     ]
 
 
+{-| A `[commands]` entry with the name of a built-in command never runs: the
+built-in wins (`:format` is the LSP format). The config gets a warning that
+names it, so the start-up message, `:messages`, `kite --health` and the MCP
+`warnings` say so. -}
+withCommandWarnings : Config -> Config
+withCommandWarnings c =
+    { c
+        | warnings =
+            c.warnings
+                ++ List.filterMap
+                       (\name ->
+                           if List.member name commandNames then
+                               Just
+                                   ("[commands] " ++ name
+                                       ++ ": a built-in command has this name, so :"
+                                       ++ name
+                                       ++ " runs the built-in (rename it)")
+
+                           else
+                               Nothing)
+                       (Dict.keys c.commands)
+    }
+
+
 {-| Commands whose argument is a file name. -}
 fileCommands : List String
 fileCommands =
@@ -10775,7 +10877,8 @@ mixedNote dec =
 onFileLoaded : { path : String, line : Int, col : Int } -> Result Error Loaded -> Model -> ( Model, List Effect )
 onFileLoaded t result m0 =
     let
-        ( m1, effects ) = onFileLoadedBody t result m0
+        ( m1b, effects ) = onFileLoadedBody t result m0
+        m1 = { m1b | heldNote = "" }
     in
         -- The pid lookup waits for the first read (see `init`).
         if m1.instanceKnown || m1.instanceAsked then
@@ -11039,6 +11142,9 @@ fileLoaded t loaded bootFiles m =
 
             else if doc.binary || mixed /= "" then
                 fail note m3
+
+            else if m.heldNote /= "" then
+                say m.heldNote m3
 
             else if m.isError then
                 m3
@@ -12368,25 +12474,52 @@ commandOutput name target out m =
                             plain (say (name ++ ": done") m)
 
                     cmds ->
-                        List.foldl
-                            (\line ( acc, effs ) ->
-                                if String.startsWith "open " line then
-                                    let
-                                        ( next, e ) =
-                                            openTarget
-                                                (String.trim
-                                                    (String.dropLeft 5 line))
-                                                acc
-                                    in
-                                        ( next, effs ++ e )
+                        let
+                            ( m2, effs2 ) =
+                                List.foldl
+                                    (\line ( acc, effs ) ->
+                                        if String.startsWith "open " line then
+                                            let
+                                                ( next, e ) =
+                                                    openTarget
+                                                        (String.trim
+                                                            (String.dropLeft
+                                                                5
+                                                                line))
+                                                        acc
+                                            in
+                                                ( next, effs ++ e )
 
-                                else if String.startsWith "message " line then
-                                    ( say (String.dropLeft 8 line) acc, effs )
+                                        else if String.startsWith "message " line then
+                                            ( say (String.dropLeft 8 line) acc
+                                            , effs
+                                            )
 
-                                else
-                                    ( say line acc, effs ))
-                            ( m, [] )
-                            cmds
+                                        else
+                                            ( say line acc, effs ))
+                                    ( m, [] )
+                                    cmds
+                            -- `open` and `message`: the file is read later,
+                            -- and the command's message is shown again then,
+                            -- in place of the "path (N lines)" note.
+                            hold =
+                                not (List.isEmpty effs2)
+                                    && List.any (String.startsWith "open ") cmds
+                                    && List.any
+                                           (\l ->
+                                               not (String.startsWith "open " l))
+                                           cmds
+                        in
+                            ( { m2
+                                  | heldNote =
+                                      if hold then
+                                          m2.message
+
+                                      else
+                                          ""
+                              }
+                            , effs2
+                            )
 
 
 -- ── Pickers ────────────────────────────────────────────────────────

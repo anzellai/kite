@@ -6,7 +6,9 @@
 # 6. pty smoke test of the terminal UI, and the one rule of d / c / y in a pty  7. open-time budget on a 200,000-line file
 # 8. key, write and memory budget on one 10 MB line
 # 9. scroll budget of the built-in colouring on a 200,000-line .c file
-# (the built-in colouring has its own end-to-end step after step 3)
+# (the built-in colouring has its own end-to-end step after step 3, and the
+#  plugin recipes and seeded random keys on 200,000 lines run with the other
+#  kite mcp suites)
 # 10. kite mcp call budget on a 1,000,000-line file
 # 11. scan budget: every line-scanning key on a 5,000,000-character word, a
 #     10 MB line and a 1,000,000-line paragraph (constant stack, bounded time)
@@ -20,7 +22,7 @@ set -eu
 export PYTHONDONTWRITEBYTECODE=1
 cd "$(dirname "$0")/.."
 echo "== sky unit tests"
-sky test tests/BufferTest.sky tests/ConfigTest.sky tests/MotionTest.sky tests/EditorTest.sky tests/LspTest.sky tests/EndOfFileTest.sky tests/HighlightTest.sky tests/RulesTest.sky tests/IndentStyleTest.sky tests/UpgradeTest.sky tests/ProfileTest.sky tests/HelixKeysTest.sky tests/VimKeysTest.sky
+sky test tests/BufferTest.sky tests/ConfigTest.sky tests/MotionTest.sky tests/EditorTest.sky tests/LspTest.sky tests/EndOfFileTest.sky tests/HighlightTest.sky tests/RulesTest.sky tests/IndentStyleTest.sky tests/UpgradeTest.sky tests/ProfileTest.sky tests/HelixKeysTest.sky tests/VimKeysTest.sky tests/UndoPropertyTest.sky
 echo "== build"
 ./scripts/build.sh
 echo "== end-to-end (kite mcp)"
@@ -49,6 +51,10 @@ echo "== a paste over 1 MiB in 1 MiB pieces is one paste and one undo step (kite
 python3 -B -I tests/e2e/test_paste.py kite-out/kite
 echo "== kite --health and :health"
 python3 -B -I tests/e2e/test_health.py kite-out/kite
+echo "== plugin recipes of docs/recipes.md: blame, jq, fmt, sort, test runner (kite mcp)"
+python3 -B -I tests/e2e/test_recipes.py kite-out/kite
+echo "== seeded random keys of the hybrid profile on 200,000 lines: no error, no hang (kite mcp)"
+python3 -B -I tests/e2e/test_random_keys.py kite-out/kite
 echo "== language servers end-to-end (kite mcp + gopls, sky lsp, pylsp)"
 python3 -B -I tests/e2e/test_lsp.py kite-out/kite
 echo "== terminal smoke test (pty)"

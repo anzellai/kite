@@ -218,6 +218,14 @@ register named; a delete or change of text with a line break in it moves
 `"1`-`"8` to `"2`-`"9` and goes to `"1` (also when a register was named); a
 smaller delete with no register named goes to `"-`. `"_` writes none of
 them.
+
+A macro stops as Vim's does: a key in it that fails (a search with no match,
+`u` at the oldest change) stops the whole play, also the plays of a count and
+of the macros it plays. A macro that plays itself stops at the 10th level
+with an error. A count stops early when a play changes nothing (no edit, no
+move, no mode change), so `9999999@a` stops at the end of the buffer. One
+`@` plays at most 100,000 keys, nested plays included, then stops with
+`macro: stopped after 100000 keys`.
 | `ZZ` / `ZQ` | write if changed and quit (`:x`) / quit and drop changes (`:q!`) |
 | `C-z` | not supported yet: the Sky terminal runtime cannot give the terminal back and take it again, so Kite says so and stays |
 | `.` | repeat the last change; when the change acted on a selection made just before it (`wd`, `xd`, `miwc`), the selection keys repeat too |

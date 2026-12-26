@@ -223,7 +223,7 @@ load argv =
                 (parseSize (System.getenvOr "KITE_SIZE" ""))
     in
         Task.succeed
-            { config = Config.fromText text
+            { config = E.withCommandWarnings (Config.fromText text)
             , configPath = path
             , files = args.files
             , cwd = cwd

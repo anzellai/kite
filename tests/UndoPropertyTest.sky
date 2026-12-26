@@ -1,0 +1,306 @@
+module UndoPropertyTest exposing (tests)
+
+{-| Undo safety as a seeded property: apply N random edits (inserts,
+deletes, operators, pastes, line joins, case changes, indents), then undo
+them all and compare the buffer with the original exactly, then redo them
+all and compare with the edited text. Each seed is one test; a failure shows
+the keys that ran, so the case can be typed again. -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.Array as Array exposing (Array)
+import Sky.Core.List as List
+import Sky.Core.Maybe as Maybe
+import Sky.Core.String as String
+import Sky.Core.Tuple as Tuple
+import Sky.Test as Test exposing (Test)
+import Kite.Buffer as Buffer
+import Kite.Config as Config
+import Kite.Editor as E exposing (Msg(..))
+import Kite.Keymap as Keymap
+
+
+start : String -> String -> E.Model
+start path content =
+    let
+        ( m0, _ ) =
+            E.init
+                { config = Config.defaultConfig
+                , configPath = ""
+                , files = []
+                , cwd = "."
+                , rows = 10
+                , cols = 40
+                , recoverDir = ""
+                , instance = E.noInstance
+                }
+        ( m1, _ ) =
+            E.update
+                (FileRead { path = path, line = 0, col = 0 } (Ok (Just content)))
+                m0
+    in
+        m1
+
+
+run : String -> E.Model -> E.Model
+run keys m =
+    List.foldl
+        (\k acc -> Tuple.first (E.update (KeyPress k) acc))
+        m
+        (Keymap.parseInput keys)
+
+
+lines : E.Model -> List String
+lines m =
+    Buffer.toLines (E.currentDoc m).buffer
+
+
+{-| A small linear congruential generator (glibc's constants, modulo 2^31):
+the state stays below 2^31, so the product fits a 64-bit Int. -}
+next : Int -> Int
+next s =
+    modBy 2147483648 (s * 1103515245 + 12345)
+
+
+{-| Pick one item of a non-empty array with the generator. -}
+pick : Array String -> Int -> ( String, Int )
+pick items s =
+    let
+        s1 = next s
+        i = modBy (Array.length items) (s1 // 65536)
+    in
+        ( Maybe.withDefault "" (Array.get i items), s1 )
+
+
+{-| Keys that only move the cursor or make a selection. -}
+motions : Array String
+motions =
+    Array.fromList
+        [ "j"
+        , "k"
+        , "h"
+        , "l"
+        , "w"
+        , "b"
+        , "e"
+        , "W"
+        , "B"
+        , "E"
+        , "0"
+        , "^"
+        , "$"
+        , "gg"
+        , "G"
+        , "}"
+        , "{"
+        , "2j"
+        , "3k"
+        , "2w"
+        , "fa"
+        , "te"
+        , "Fo"
+        , "mm"
+        , "<esc>"
+        , ";"
+        , "x"
+        , "X"
+        , "miw"
+        , "mi("
+        , "ma\""
+        , "*"
+        , "/o<ret>"
+        , "n"
+        , "N"
+        , "v2l"
+        , "<esc>"
+        ]
+
+
+{-| Keys that change the text, each ending in Normal mode: inserts, deletes,
+operators, pastes, joins, case changes, indents, replace, increment. -}
+edits : Array String
+edits =
+    Array.fromList
+        [ "ifoo<esc>"
+        , "abar baz<esc>"
+        , "Ilead <esc>"
+        , "A tail(<esc>"
+        , "onew line<esc>"
+        , "Oabove {<ret>x<esc>"
+        , "i<ret><esc>"
+        , "i<bs><bs><esc>"
+        , "a<del><esc>"
+        , "xd"
+        , "dd"
+        , "2dd"
+        , "dw"
+        , "d$"
+        , "dj"
+        , "D"
+        , "wd"
+        , "ciwword<esc>"
+        , "cwnext<esc>"
+        , "ccwhole<esc>"
+        , "Sline<esc>"
+        , "Cend<esc>"
+        , "ci(in<esc>"
+        , "yyp"
+        , "yyP"
+        , "ywp"
+        , "xyP"
+        , "wy$p"
+        , "2yyp"
+        , "J"
+        , "3J"
+        , "xxJ"
+        , "~"
+        , "w~"
+        , "gUiw"
+        , "guu"
+        , "g~w"
+        , "gUU"
+        , "xgU"
+        , ">>"
+        , "<<"
+        , "x>"
+        , "2>>"
+        , "=="
+        , "rZ"
+        , "wrq"
+        , "+"
+        , "3-"
+        , "Rover<esc>"
+        , "ms("
+        , "md("
+        , "gcc"
+        , "<C-c>"
+        , "."
+        , "2p"
+        , "<C-v>jd"
+        , "<C-v>jIblk<esc>"
+        , "Vjd"
+        , "%y"
+        , ":s/o/0/g<ret>"
+        ]
+
+
+sample : String
+sample =
+    String.join
+        "\n"
+        [ "func Main() {"
+        , "    total := add(1, 2)"
+        , "    if total > 2 {"
+        , "        print(\"Hello World\")"
+        , "    }"
+        , ""
+        , "\tcount = 42 -- a Tab line"
+        , "Mixed CASE words, and (brackets [here])"
+        , "  last line with 7 items"
+        , "}"
+        ]
+
+
+{-| N steps: each is a motion then an edit. The keys of all of them, in
+order. -}
+program : Int -> Int -> List String
+program seed n =
+    let
+        go i s acc =
+            if i <= 0 then
+                List.reverse acc
+
+            else
+                let
+                    ( mv, s1 ) = pick motions s
+                    ( ed, s2 ) = pick edits s1
+                in
+                    go (i - 1) s2 (ed :: mv :: acc)
+    in
+        go n (modBy 2147483648 (seed * 7919 + 17)) []
+
+
+{-| Press `key` until the message is `stop` (at most `limit` times). -}
+until : String -> String -> Int -> E.Model -> E.Model
+until key stop limit m =
+    if limit <= 0 || m.message == stop then
+        m
+
+    else
+        until key stop (limit - 1) (run key m)
+
+
+undoAll : E.Model -> E.Model
+undoAll m =
+    until "u" "already at the oldest change" 2000 (run "<esc>" m)
+
+
+redoAll : E.Model -> E.Model
+redoAll m =
+    until "U" "already at the newest change" 2000 (run "<esc>" m)
+
+type alias Outcome =
+    { keys : String
+    , original : List String
+    , edited : List String
+    , undone : List String
+    , redone : List String
+    }
+
+
+outcome : String -> Int -> Int -> Outcome
+outcome path seed n =
+    let
+        keys = String.concat (program seed n)
+        m0 = start path sample
+        m1 = run keys m0
+        m2 = undoAll m1
+        m3 = redoAll m2
+    in
+        { keys = keys
+        , original = lines m0
+        , edited = lines m1
+        , undone = lines m2
+        , redone = lines m3
+        }
+
+
+seedCase : String -> Int -> Int -> List Test
+seedCase path n seed =
+    let
+        o = outcome path seed n
+        label =
+            path ++ ", seed " ++ String.fromInt seed ++ ", " ++ String.fromInt n
+                ++ " edits"
+    in
+        [ Test.test
+              (label ++ ": the edits changed the text")
+              (\_ ->
+                  Test.equal
+                      ( o.keys, False )
+                      ( o.keys, o.edited == o.original ))
+        , Test.test
+              (label ++ ": undo all gives the original exactly")
+              (\_ -> Test.equal ( o.keys, o.original ) ( o.keys, o.undone ))
+        , Test.test
+              (label ++ ": redo all gives the edited text exactly")
+              (\_ -> Test.equal ( o.keys, o.edited ) ( o.keys, o.redone ))
+        ]
+
+
+seeds : List Int
+seeds =
+    [ 1, 2, 3, 4, 5, 6, 7, 8, 42, 1234, 99991, 2026 ]
+
+
+tests : List Test
+tests =
+    [ Test.suite
+          "random edits, undo all, redo all (plain text)"
+          (List.concatMap (seedCase "f.txt" 40) seeds)
+    , Test.suite
+          "random edits, undo all, redo all (Go: auto-pairs and indent rules)"
+          (List.concatMap (seedCase "main.go" 40) (List.take 6 seeds))
+    , Test.suite
+          "a long run: 150 edits"
+          (List.concatMap (seedCase "f.txt" 150) [ 7, 31337 ])
+    ]

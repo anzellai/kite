@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- A macro that plays itself more than once (`qaj@a@aq`) or with a count
+  (`9@a` inside `a`) no longer hangs the editor. A key that fails stops the
+  whole play (as in Vim), a count stops when a play changes nothing, and one
+  `@` plays at most 100,000 keys. Found by the new random-key test.
+- A `[commands]` entry with the name of a built-in command (`format`) never
+  ran, and nothing said so. Kite now shows a kite.toml warning that names it.
+- A command that prints `open path:line` and a `message` keeps its message
+  after the file is read (the file's line count replaced it).
+- Tests: `tests/UndoPropertyTest.sky` (random edits, undo all, redo all),
+  `tests/e2e/test_random_keys.py` (seeded random keys on 200,000 lines),
+  `tests/e2e/test_recipes.py` (the plugin recipes of `docs/recipes.md`).
+- `docs/recipes.md`: tested shell-command recipes (git blame of the line, jq
+  on the selection, a formatter for a language with no server, sorting
+  lines, a test runner that opens the failing line).
+- The dev shell has jq and shfmt.
+
 ## v0.1.2
 
 - `kite upgrade` replaces the `kite` that is running (its absolute path,

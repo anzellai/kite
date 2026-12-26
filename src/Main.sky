@@ -861,7 +861,7 @@ health rest =
 
                     else
                         File.readFile path
-                config = Config.fromText text
+                config = E.withCommandWarnings (Config.fromText text)
                 found <- Health.findCommands (Health.commandsToFind config)
             in
                 Task.succeed (Health.report config path found))
