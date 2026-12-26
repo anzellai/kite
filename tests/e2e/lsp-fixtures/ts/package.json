@@ -1,0 +1,5 @@
+{
+  "name": "kite-lsp-fixture",
+  "private": true,
+  "type": "module"
+}

@@ -4,7 +4,7 @@
   # Every tool the project needs is pinned here, so the host's own
   # Homebrew / PATH versions never change a build or a test.
   #
-  #   nix develop            # shell with sky, go, rg, fd, sd, gopls, python3, pylsp
+  #   nix develop            # shell with sky, go, rg, fd, sd, python3 and the language servers
   #   nix develop -c make    # or any one command inside it
   #
   # Sky and Go come from their official release archives, pinned by SHA-256
@@ -172,10 +172,22 @@
               # python3 with pylsp (and pyflakes for its diagnostics), so the LSP tests use the pinned server,
               # never one from the host PATH.
               (pkgs.python3.withPackages (ps: [ ps.python-lsp-server ps.pyflakes ]))
+              # The other servers with an end-to-end test (tests/e2e/test_lsp_servers.py),
+              # and what each needs: cargo and rustc for rust-analyzer, the
+              # typescript package (tsserver) for typescript-language-server.
+              pkgs.pyright
+              pkgs.rust-analyzer
+              pkgs.cargo
+              pkgs.rustc
+              pkgs.typescript-language-server
+              pkgs.typescript
+              pkgs.clang-tools
             ]
             # tests/e2e/test_save_crash.py checks the fsync order of a save
             # with strace (Linux only).
             ++ pkgs.lib.optional pkgs.stdenv.isLinux pkgs.strace;
+            # rust-analyzer reads the standard library source from here.
+            RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
             # The pinned Go only: never download another toolchain.
             GOTOOLCHAIN = "local";
             shellHook = ''

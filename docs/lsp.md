@@ -30,6 +30,14 @@ happens.
 | elm | `.elm` | `elm-language-server` | `elm.json` |
 | zig | `.zig` | `zls` | `build.zig`, `build.zig.zon` |
 
+Seven servers have an end-to-end test through `kite mcp`, with the server
+from the pinned dev shell: gopls, `sky lsp` and pylsp in
+`tests/e2e/test_lsp.py`, and rust-analyzer, typescript-language-server,
+clangd and pyright in `tests/e2e/test_lsp_servers.py` (a diagnostic, `gd`,
+`K` and semantic tokens each). pyright sends no semantic tokens, so Python
+files keep the built-in colouring with it. The other servers in the table
+have no test.
+
 The root is the nearest directory, going up from the file, that holds one of
 the language's markers; else the nearest with `.git`; else the file's own
 directory. The server runs in the root.
@@ -69,6 +77,17 @@ server's state and `:lsp-restart` starts it again.
 - Format: `SPC =` or `:format`, and before every write when the server can
   format and `[editor] format-on-save = true` (the default). If the server
   does not answer in 3 seconds, the file is written as it is.
+
+Diagnostics come both ways: pushed by the server (`publishDiagnostics`) and,
+from a server that offers it (`diagnosticProvider`, as rust-analyzer does),
+pulled with `textDocument/diagnostic` after each change and open and on
+`workspace/diagnostic/refresh`. A file shows both sets. rust-analyzer gives
+its own diagnostics by pull and those of `cargo check` (after a write) by push.
+
+A server can drop a request because the project or the document changed
+under it (ContentModified or ServerCancelled, which rust-analyzer sends while
+it loads a workspace). Kite then sends the request again, up to three times in
+all, and shows no error.
 
 Kite asks servers for UTF-32 positions (code points, as Kite counts) and
 converts when a server only offers UTF-16. Documents are sent in full on

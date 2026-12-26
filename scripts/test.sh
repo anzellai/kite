@@ -51,6 +51,7 @@ e2e() {
   run "a paste over 1 MiB in 1 MiB pieces is one paste and one undo step (kite mcp)" python3 -B -I tests/e2e/test_paste.py kite-out/kite
   run "kite --health, :health and :tools" python3 -B -I tests/e2e/test_health.py kite-out/kite
   run "language servers end-to-end (kite mcp + gopls, sky lsp, pylsp)" python3 -B -I tests/e2e/test_lsp.py kite-out/kite
+  run "more language servers end-to-end (kite mcp + rust-analyzer, typescript-language-server, clangd, pyright)" python3 -B -I tests/e2e/test_lsp_servers.py kite-out/kite
   run "every test file is in a group, the CHANGELOG has the version" python3 -B -I tests/e2e/test_lists.py
 }
 

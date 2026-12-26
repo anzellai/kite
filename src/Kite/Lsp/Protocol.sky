@@ -17,6 +17,7 @@ module Kite.Lsp.Protocol exposing
     , decodeIncoming
     , defaultCaps
     , diagnosticsDecoder
+    , pullDiagnosticsDecoder
     , didChangeParams
     , didCloseParams
     , didOpenParams
@@ -58,6 +59,7 @@ type alias Value =
 
 type Incoming
     = Response Int (Result String Value)
+    | Retry Int String
     | ServerRequest Value String Value
     | Notification String Value
 
@@ -81,6 +83,7 @@ type alias Caps =
     , semanticMods : List String
     , semanticFull : Bool
     , semanticRange : Bool
+    , pullDiagnostics : Bool
     }
 
 type alias Location =
@@ -152,6 +155,7 @@ defaultCaps =
     , semanticMods = []
     , semanticFull = False
     , semanticRange = False
+    , pullDiagnostics = False
     }
 
 
@@ -239,6 +243,8 @@ decodeIncoming text =
             Decode.decodeString
                 (Decode.at [ "error", "message" ] Decode.string)
                 text
+        errorCode =
+            Decode.decodeString (Decode.at [ "error", "code" ] Decode.int) text
     in
         case Decode.decodeString envelope text of
 
@@ -268,7 +274,11 @@ decodeIncoming text =
                                 case errorText of
 
                                     Ok msg ->
-                                        Just (Response n (Err msg))
+                                        if retryable errorCode then
+                                            Just (Retry n msg)
+
+                                        else
+                                            Just (Response n (Err msg))
 
                                     Err _ ->
                                         Just
@@ -284,6 +294,21 @@ decodeIncoming text =
 
                     ( Nothing, Nothing ) ->
                         Nothing
+
+
+{-| ContentModified (-32801) and ServerCancelled (-32802): the server dropped
+the request because the project or document changed under it (rust-analyzer
+does this while it loads the workspace). The request is sent again, and the
+error is not shown (the LSP specification says a client should not show it). -}
+retryable : Result Decode.Error Int -> Bool
+retryable code =
+    case code of
+
+        Ok n ->
+            n == -32801 || n == -32802
+
+        Err _ ->
+            False
 
 
 -- ── What Kite sends ────────────────────────────────────────────────
@@ -835,8 +860,8 @@ capsDecoder =
     in
         Decode.field
             "capabilities"
-            (Decode.map4
-                (\a b c sem ->
+            (Decode.map5
+                (\a b c sem pull ->
                     { encoding = a.encoding
                     , sync = a.sync
                     , formatting = a.formatting
@@ -856,36 +881,55 @@ capsDecoder =
                     , semanticMods = sem.mods
                     , semanticFull = sem.full && not (List.isEmpty sem.types)
                     , semanticRange = sem.range && not (List.isEmpty sem.types)
+                    , pullDiagnostics = pull
                     })
                 part1
                 part2
                 part3
-                semantic)
+                semantic
+                (provided "diagnosticProvider"))
 
 
 {-| `publishDiagnostics` params: the file URI and its diagnostics. -}
 diagnosticsDecoder : Decoder ( String, List LspDiagnostic )
 diagnosticsDecoder =
-    let
-        one =
-            Decode.map5
-                (\r sev msg src raw ->
-                    { range = r
-                    , severity = sev
-                    , message = msg
-                    , source = src
-                    , raw = raw
-                    })
-                (Decode.field "range" rangeDecoder)
-                (withDefault 1 "severity" Decode.int)
-                (Decode.field "message" Decode.string)
-                (withDefault "" "source" Decode.string)
-                Decode.value
-    in
-        Decode.map2
-            (\u ds -> ( u, ds ))
-            (Decode.field "uri" Decode.string)
-            (Decode.field "diagnostics" (Decode.list one))
+    Decode.map2
+        (\u ds -> ( u, ds ))
+        (Decode.field "uri" Decode.string)
+        (Decode.field "diagnostics" (Decode.list lspDiagnosticDecoder))
+
+
+{-| A `textDocument/diagnostic` answer (pull diagnostics): `Just` the items of
+a full report, `Nothing` for an unchanged one. -}
+pullDiagnosticsDecoder : Decoder (Maybe (List LspDiagnostic))
+pullDiagnosticsDecoder =
+    Decode.andThen
+        (\kind ->
+            if kind == "full" then
+                Decode.map
+                    Just
+                    (Decode.field "items" (Decode.list lspDiagnosticDecoder))
+
+            else
+                Decode.succeed Nothing)
+        (withDefault "full" "kind" Decode.string)
+
+
+lspDiagnosticDecoder : Decoder LspDiagnostic
+lspDiagnosticDecoder =
+    Decode.map5
+        (\r sev msg src raw ->
+            { range = r
+            , severity = sev
+            , message = msg
+            , source = src
+            , raw = raw
+            })
+        (Decode.field "range" rangeDecoder)
+        (withDefault 1 "severity" Decode.int)
+        (Decode.field "message" Decode.string)
+        (withDefault "" "source" Decode.string)
+        Decode.value
 
 
 locationDecoder : Decoder Location
