@@ -9,7 +9,8 @@ init script: a plugin is a shell command, the config is one small
 Status: early, before 1.0. Keys and
 options can still change between releases.
 
-- Keys: Helix-style select-then-act, with the Vim motions that read better.
+- Keys: Helix-style select-then-act, with the Vim motions that read better,
+  or a `helix` or `vim` profile for the keys your hands already know.
   With nothing selected, `d` `c` `y` wait for a Vim motion (`dd`, `dw`,
   `ciw`, `3yy`); with a selection they act on it at once. Counts, macros
   (`3@a`), block select (`C-v`), soft wrap, auto-pairs, and a `:` and `/`
@@ -93,6 +94,31 @@ kite .                 # the file tree of a directory
 
 The full table: [docs/keys.md](docs/keys.md).
 
+## Keys: hybrid, helix or vim
+
+Keep the keys your hands know. One line in `kite.toml` picks the profile:
+
+```toml
+[editor]
+keys = "vim"   # hybrid (the default), helix or vim
+```
+
+- `hybrid`: Kite's own keys, as above. Helix's select-then-act, and Vim
+  operators when nothing is selected.
+- `helix`: Helix's default keymap. `w` selects, `d` `c` `y` act on the
+  selection, no `dd` / `dw` grammar, the `g` `m` `z` and space menus.
+- `vim`: Vim's Normal mode. Motions move the cursor, `d` `c` `y` wait for a
+  motion or a text object (`dw`, `ciw`, `3dd`), `x` `s` `D` `C`, Visual
+  (`v`), Visual Line (`V`) and Visual Block (`C-v`), `u` and `C-r`. Kite's
+  pickers, file tree and language server keys are on the space leader
+  (`SPC f f`, `SPC f g`, `SPC e`, `SPC r n`, `SPC c a`) and Neovim's `gd`,
+  `grr`, `K`, `[d`.
+
+The commands, registers, counts, undo and `.` are the same in all three. Your
+`[keys.normal]` lines apply on top of the profile. `:keys` lists the keys of
+the profile in use. The three tables, and the keys of Helix and Vim that Kite
+has no command for: [docs/keys.md](docs/keys.md#profiles-hybrid-helix-or-vim).
+
 ## Ctrl-C and signals
 
 Ctrl-C never quits and never drops changes. In Insert mode it leaves Insert,
@@ -131,6 +157,7 @@ line-numbers = "relative"   # relative, absolute or off
 scrolloff = 3
 format-on-save = true
 key-timeout = 300           # ms an Insert-mode sequence waits for its next key
+keys = "hybrid"             # key profile: hybrid, helix or vim
 
 [lsp.python]                # only to change the built-in servers
 command = "pylsp"

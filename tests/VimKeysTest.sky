@@ -1,0 +1,221 @@
+module VimKeysTest exposing (tests)
+
+{-| The `vim` key profile (`[editor] keys = "vim"`): Vim's cursor-first
+Normal mode, operators with motions and text objects, counts, registers, `.`,
+Visual, Visual Line and Visual Block mode, and the space-leader keys. -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.List as List
+import Sky.Core.String as String
+import Sky.Core.Tuple as Tuple
+import Sky.Test as Test exposing (Test)
+import Kite.Buffer as Buffer
+import Kite.Config as Config
+import Kite.Editor as E exposing (Effect(..), Mode(..), Msg(..))
+import Kite.Keymap as Keymap
+
+
+startWith : String -> String -> E.Model
+startWith toml content =
+    let
+        ( m0, _ ) =
+            E.init
+                { config = Config.fromText toml
+                , configPath = ""
+                , files = []
+                , cwd = "."
+                , rows = 10
+                , cols = 40
+                , recoverDir = ""
+                , instance = E.noInstance
+                }
+        ( m1, _ ) =
+            E.update
+                (FileRead
+                    { path = "a.txt", line = 0, col = 0 }
+                    (Ok (Just content)))
+                m0
+    in
+        m1
+
+
+run : String -> E.Model -> E.Model
+run keys m =
+    List.foldl
+        (\k acc -> Tuple.first (E.update (KeyPress k) acc))
+        m
+        (Keymap.parseInput keys)
+
+
+text : E.Model -> String
+text m =
+    String.join "\n" (Buffer.toLines (E.currentDoc m).buffer)
+
+
+{-| The selection as ( anchor line, anchor col, head line, head col ). -}
+selOf : E.Model -> ( ( Int, Int ), ( Int, Int ) )
+selOf m =
+    let
+        s = (E.currentDoc m).sel
+    in
+        ( ( s.anchor.line, s.anchor.col ), ( s.head.line, s.head.col ) )
+
+
+vim : String
+vim =
+    "[editor]\nkeys = \"vim\"\n"
+
+
+start : String -> E.Model
+start content =
+    startWith vim content
+
+
+edit : ( String, String, String ) -> Test
+edit ( before, keys, after ) =
+    Test.test
+        (keys ++ " on " ++ String.replace "\n" "|" before)
+        (\_ -> Test.equal after (text (run keys (start before))))
+
+
+edits : List ( String, String, String )
+edits =
+    [ ( "foo bar baz", "dw", "bar baz" )
+    , ( "foo bar baz", "wdw", "foo baz" )
+    , ( "foo bar baz", "2dw", "baz" )
+    , ( "foo bar baz", "d2w", "baz" )
+    , ( "foo bar baz", "de", " bar baz" )
+    , ( "foo bar baz", "d$", "" )
+    , ( "foo bar baz", "wD", "foo " )
+    , ( "foo bar baz", "dt ", " bar baz" )
+    , ( "foo bar baz", "wx", "foo ar baz" )
+    , ( "foo bar baz", "3x", " bar baz" )
+    , ( "foo bar baz", "x..", " bar baz" )
+    , ( "abc", "9x", "" )
+    , ( "foo bar", "wX", "foobar" )
+    , ( "foo bar", "w2X", "fobar" )
+    , ( "abc", "sQ<esc>", "Qbc" )
+    , ( "abc", "2sQ<esc>", "Qc" )
+    , ( "foo bar baz", "ciwzap<esc>", "zap bar baz" )
+    , ( "foo bar baz", "wcwX<esc>", "foo X baz" )
+    , ( "foo(a, b)", "f(ci(x<esc>", "foo(x)" )
+    , ( "foo(a, b)", "f(da(", "foo" )
+    , ( "a\nb\nc", "dd", "b\nc" )
+    , ( "a\nb\nc", "2dd", "c" )
+    , ( "foo bar\nx", "wdd", "x" )
+    , ( "a\nb\nc", "dj", "c" )
+    , ( "a\nb\nc", "jdk", "c" )
+    , ( "a\nb\nc", "dG", "" )
+    , ( "a\nb", "yyp", "a\na\nb" )
+    , ( "a\nb", "Yp", "a\na\nb" )
+    , ( "foo bar", "yiwP", "foofoo bar" )
+    , ( "foo bar", "yiw$p", "foo barfoo" )
+    , ( "foo bar", "\"ayiww\"aP", "foo foobar" )
+    , ( "foo bar baz", "dwu", "foo bar baz" )
+    , ( "foo bar baz", "dwu<C-r>", "bar baz" )
+    , ( "foo bar baz", "dww.", "bar " )
+    , ( "foo bar baz", "w~", "foo Bar baz" )
+    , ( "foo bar", "gUiw", "FOO bar" )
+    , ( "foo bar", "gUU", "FOO BAR" )
+    , ( "foo bar baz", "wiX<esc>", "foo Xbar baz" )
+    , ( "foo bar baz", "waX<esc>", "foo bXar baz" )
+    , ( "foo bar baz", "AX<esc>", "foo bar bazX" )
+    , ( "  foo", "IX<esc>", "  Xfoo" )
+    , ( "a\nb", "oX<esc>", "a\nX\nb" )
+    , ( "a b", "J", "a b" )
+    , ( "a\nb", "J", "a b" )
+    , ( "a\nb", ">>", "    a\nb" )
+    , ( "abc", "rX", "Xbc" )
+    , ( "ab\ncd\nef", "vjd", "d\nef" )
+    , ( "ab\ncd\nef", "vjx", "d\nef" )
+    , ( "ab\ncd\nef", "Vjd", "ef" )
+    , ( "foo bar", "viwd", " bar" )
+    , ( "foo bar", "vawd", "bar" )
+    , ( "FOO bar", "veu", "foo bar" )
+    , ( "foo bar", "veU", "FOO bar" )
+    , ( "foo bar", "ve~", "FOO bar" )
+    , ( "foo bar", "vllod", " bar" )
+    , ( "foo bar", "vesX<esc>", "X bar" )
+    , ( "abcd\nefgh", "<C-v>jld", "cd\ngh" )
+    , ( "abcd\nefgh", "<C-v>jIX<esc>", "Xabcd\nXefgh" )
+    , ( "foo bar", "*", "foo bar" )
+    , ( "a1 b", "<C-a>", "a2 b" )
+    , ( "foo bar", "qaxq@a", "o bar" )
+    ]
+
+
+cursorTests : List Test
+cursorTests =
+    [ Test.test
+          "w moves the cursor to the next word start, with no selection"
+          (\_ ->
+              Test.equal
+                  ( ( 0, 4 ), ( 0, 4 ) )
+                  (selOf (run "w" (start "foo bar baz"))))
+    , Test.test
+          "2w moves two words"
+          (\_ ->
+              Test.equal
+                  ( ( 0, 8 ), ( 0, 8 ) )
+                  (selOf (run "2w" (start "foo bar baz"))))
+    , Test.test
+          "e moves to the word end"
+          (\_ ->
+              Test.equal
+                  ( ( 0, 2 ), ( 0, 2 ) )
+                  (selOf (run "e" (start "foo bar"))))
+    , Test.test
+          "b moves back to the word start"
+          (\_ ->
+              Test.equal
+                  ( ( 0, 4 ), ( 0, 4 ) )
+                  (selOf (run "$b" (start "foo bar"))))
+    , Test.test
+          "w at the line end goes to the next line"
+          (\_ ->
+              Test.equal
+                  ( ( 1, 0 ), ( 1, 0 ) )
+                  (selOf (run "ww" (start "foo bar\nbaz"))))
+    , Test.test
+          "a search puts the cursor on the match start"
+          (\_ ->
+              Test.equal
+                  ( ( 0, 8 ), ( 0, 8 ) )
+                  (selOf (run "/baz<ret>" (start "foo bar baz"))))
+    , Test.test
+          "v then e selects (Visual mode keeps the selection)"
+          (\_ ->
+              Test.equal
+                  ( ( 0, 0 ), ( 0, 2 ) )
+                  (selOf (run "ve" (start "foo bar"))))
+    , Test.test
+          "d waits for a motion: the status shows the operator"
+          (\_ ->
+              Test.equal
+                  [ "d" ]
+                  (E.operatorPending (run "wd" (start "foo bar"))))
+    , Test.test
+          "Esc cancels a waiting operator, nothing changes"
+          (\_ -> Test.equal "oo bar" (text (run "d<esc>x" (start "foo bar"))))
+    , Test.test
+          "x keeps the text in the register"
+          (\_ -> Test.equal "foo bar" (text (run "xp" (start "ofo bar"))))
+    , Test.test
+          "space f f opens the file picker"
+          (\_ ->
+              Test.equal "listing files…" (run "<space>ff" (start "a")).message)
+    , Test.test
+          "space ? shows the vim keys"
+          (\_ ->
+              let
+                  m = run "<space>?" (start "a")
+              in
+                  Test.equal Picking m.mode)
+    ]
+
+
+tests : List Test
+tests =
+    [ Test.suite "vim profile: edits" (List.map edit edits)
+    , Test.suite "vim profile: cursor and modes" cursorTests
+    ]

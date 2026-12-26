@@ -1,0 +1,163 @@
+module HelixKeysTest exposing (tests)
+
+{-| The `helix` key profile (`[editor] keys = "helix"`): select then act, no
+Vim operator grammar, Helix's goto, match, view and space menus. -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.List as List
+import Sky.Core.String as String
+import Sky.Core.Tuple as Tuple
+import Sky.Test as Test exposing (Test)
+import Kite.Buffer as Buffer
+import Kite.Config as Config
+import Kite.Editor as E exposing (Effect(..), Mode(..), Msg(..))
+import Kite.Keymap as Keymap
+
+
+startWith : String -> String -> E.Model
+startWith toml content =
+    let
+        ( m0, _ ) =
+            E.init
+                { config = Config.fromText toml
+                , configPath = ""
+                , files = []
+                , cwd = "."
+                , rows = 10
+                , cols = 40
+                , recoverDir = ""
+                , instance = E.noInstance
+                }
+        ( m1, _ ) =
+            E.update
+                (FileRead
+                    { path = "a.txt", line = 0, col = 0 }
+                    (Ok (Just content)))
+                m0
+    in
+        m1
+
+
+run : String -> E.Model -> E.Model
+run keys m =
+    List.foldl
+        (\k acc -> Tuple.first (E.update (KeyPress k) acc))
+        m
+        (Keymap.parseInput keys)
+
+
+text : E.Model -> String
+text m =
+    String.join "\n" (Buffer.toLines (E.currentDoc m).buffer)
+
+
+{-| The selection as ( anchor line, anchor col, head line, head col ). -}
+selOf : E.Model -> ( ( Int, Int ), ( Int, Int ) )
+selOf m =
+    let
+        s = (E.currentDoc m).sel
+    in
+        ( ( s.anchor.line, s.anchor.col ), ( s.head.line, s.head.col ) )
+
+
+helix : String
+helix =
+    "[editor]\nkeys = \"helix\"\n"
+
+
+start : String -> E.Model
+start content =
+    startWith helix content
+
+
+edit : ( String, String, String ) -> Test
+edit ( before, keys, after ) =
+    Test.test
+        (keys ++ " on " ++ String.replace "\n" "|" before)
+        (\_ -> Test.equal after (text (run keys (start before))))
+
+
+edits : List ( String, String, String )
+edits =
+    [ ( "foo bar", "wd", "bar" )
+    , ( "foo bar", "d", "oo bar" )
+    , ( "abc", "dd", "c" )
+    , ( "foo bar baz", "dw", "oo bar baz" )
+    , ( "a\nb", "xd", "b" )
+    , ( "a\nb\nc", "xxd", "c" )
+    , ( "foo bar", "ecX<esc>", "X bar" )
+    , ( "foo bar", "eyP", "foofoo bar" )
+    , ( "foo bar", "%d", "" )
+    , ( "AB cd", "e`", "ab cd" )
+    , ( "ab cd", "e<A-`>", "AB cd" )
+    , ( "ab cd", "e~", "AB cd" )
+    , ( "abc", "duU", "bc" )
+    , ( "abc", "du", "abc" )
+    , ( "a\nb", "xJ", "a b" )
+    , ( "a\nb", "x>", "    a\nb" )
+    , ( "foo bar", "wwiX<esc>", "foo Xbar" )
+    , ( "foo bar", "eaX<esc>", "fooX bar" )
+    , ( "foo(a, b)", "f(mi(d", "foo()" )
+    , ( "foo(a, b)", "f(ma(d", "foo" )
+    , ( "foo bar", "ems(", "(foo) bar" )
+    , ( "abc", "rX", "Xbc" )
+    , ( "foo bar", "vlld", " bar" )
+    , ( "a1 b", "<C-a>", "a2 b" )
+    , ( "abc", "QadQqa", "c" )
+    , ( "foo bar", "w;d", "foobar" )
+    ]
+
+
+selTests : List Test
+selTests =
+    [ Test.test
+          "w selects the word and the blank after it"
+          (\_ ->
+              Test.equal
+                  ( ( 0, 0 ), ( 0, 3 ) )
+                  (selOf (run "w" (start "foo bar"))))
+    , Test.test
+          "; collapses the selection to the cursor"
+          (\_ ->
+              Test.equal
+                  ( ( 0, 3 ), ( 0, 3 ) )
+                  (selOf (run "w;" (start "foo bar"))))
+    , Test.test
+          "A-; flips the selection"
+          (\_ ->
+              Test.equal
+                  ( ( 0, 3 ), ( 0, 0 ) )
+                  (selOf (run "w<A-;>" (start "foo bar"))))
+    , Test.test
+          "d never waits for a motion"
+          (\_ -> Test.equal [] (E.operatorPending (run "d" (start "foo bar"))))
+    , Test.test
+          "ge goes to the last line, gg to the first"
+          (\_ ->
+              Test.equal
+                  ( ( 0, 0 ), ( 0, 0 ) )
+                  (selOf (run "gegg" (start "a\nb\nc"))))
+    , Test.test
+          "ge goes to the last line"
+          (\_ ->
+              Test.equal
+                  2
+                  (E.currentDoc (run "ge" (start "a\nb\nc"))).sel.head.line)
+    , Test.test
+          "gl goes to the line end, gh to the line start"
+          (\_ ->
+              Test.equal 2 (E.currentDoc (run "gl" (start "abc"))).sel.head.col)
+    , Test.test
+          "space f opens the file picker"
+          (\_ -> Test.equal "listing files…" (run "<space>f" (start "a")).message)
+    , Test.test
+          "$ is not a Helix key (gl is)"
+          (\_ -> Test.equal True (run "$" (start "abc")).isError)
+    ]
+
+
+tests : List Test
+tests =
+    [ Test.suite "helix profile: edits" (List.map edit edits)
+    , Test.suite "helix profile: selections and menus" selTests
+    ]
