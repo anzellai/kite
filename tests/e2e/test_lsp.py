@@ -493,7 +493,11 @@ def no_config_every_space_tool_on_a_go_file():
         s = p.k.keys("<space>w")
         ok(s["message"].startswith("written main.go"), s["message"])
         s = p.k.keys("xY<space>y")
-        eq(s["error"], False, f"SPC y: {s['message']}")
+        if any(shutil.which(t) for t in ("pbcopy", "wl-copy", "xclip")):
+            eq(s["error"], False, f"SPC y: {s['message']}")
+        else:
+            # A host with no clipboard tool (a Linux CI runner): SPC y says so.
+            ok(s["error"] and "no clipboard tool" in s["message"], f"SPC y with no clipboard tool: {s['message']}")
 
 
 # ── sky lsp ───────────────────────────────────────────────────────────
