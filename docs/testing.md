@@ -17,7 +17,9 @@ The tests, by what they check:
 1. Sky unit tests: `tests/BufferTest.sky` (chunked buffer, split and merge,
    undo sharing), `tests/ConfigTest.sky` (TOML subset, key parser, config),
    `tests/MotionTest.sky` (motions, text objects), `tests/EditorTest.sky`
-   (the pure core), `tests/LspTest.sky` (message framing, the server table
+   (the pure core, also macros that stop: at an error, when a play changes
+   nothing, at 100,000 keys; a `[commands]` name that a built-in has; `open`
+   then `message` from a command), `tests/LspTest.sky` (message framing, the server table
    and overrides, text and workspace edits, the completion filter, the sync
    timer of a large document, the bound of the MCP settle loop),
    `tests/RulesTest.sky` (auto-pairs on real Python, Go, JS, shell, Rust and
@@ -32,6 +34,11 @@ The tests, by what they check:
    `tests/HelixKeysTest.sky` and `tests/VimKeysTest.sky` (each profile typed
    key by key: select then act for helix; motions, operators, counts,
    registers, `.`, Visual, Visual Line and Visual Block for vim),
+   `tests/UndoPropertyTest.sky` (undo safety as a seeded property: random
+   edits (inserts, deletes, operators, pastes, joins, case changes, indents,
+   blocks, `:s`) on a text file and a Go file, then undo all gives the
+   original exactly and redo all gives the edited text exactly, in 20 seeded
+   runs; a failure shows the keys),
    `tests/UpgradeTest.sky` (the release asset for each OS and CPU, the
    `SHA256SUMS` check). `tests/e2e/test_upgrade.py`: `kite upgrade`,
    `kite update`, `--check` and `install.sh` against a local release directory
@@ -44,6 +51,22 @@ The tests, by what they check:
    terminal does, is one paste and one undo step. `tests/e2e/test_health.py`:
    `kite --health`, `:health` and `:tools` (the tool jobs, servers, config, warnings,
    key profile and indent, the same layout every run).
+   `tests/e2e/test_recipes.py`: each plugin recipe of
+   [recipes.md](recipes.md) run from `tests/e2e/recipe-fixtures/kite.toml`
+   (git blame of the line, jq on the selection and the buffer, shfmt and jq
+   as formatters, `sort -u`, a unittest runner that opens the failing line,
+   and each failure leaves the text as it was), and every block of
+   recipes.md is in that file word for word.
+   `tests/e2e/test_random_keys.py`: seeded random keys from the hybrid
+   profile's own table (`defaultNormal` in `src/Kite/Keymap.sky`, less the
+   pickers, the clipboard, LSP jumps and quit) with counts, chars, text
+   objects, patterns, Insert text and a few `:` commands, 5,000 actions in
+   calls of 8 (about 15,000 keys) on a 200,000-line file: no error, each call
+   within 10 s (`KITE_RANDOM_CALL_S`), the whole run within 150 s
+   (`KITE_RANDOM_BUDGET_S`), and then `:w` writes exactly the buffer. The seed
+   is `KITE_RANDOM_SEED` (default 20261226) and the number of actions
+   `KITE_RANDOM_KEYS`. A failure prints the seed and the keys of the last
+   calls.
 2. `tests/e2e/test_kite.py`: end-to-end through `kite mcp`, every key in
    docs/keys.md, the pickers, grep, the tree, `:sd`, user commands, save and
    reopen, the screen.

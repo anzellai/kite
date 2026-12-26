@@ -1,0 +1,52 @@
+# The shell-command recipes of docs/recipes.md, exactly as the docs show
+# them. tests/e2e/test_recipes.py runs each one, and checks that every
+# ```toml block of docs/recipes.md is in this file.
+
+[keys.normal]
+"space B" = ":blame"
+"space T" = ":test"
+
+[commands]
+# git blame of the cursor line: short hash, author, date and summary on the
+# message line.
+blame = '''
+cd "$KITE_DIR" || exit 1
+out=$(git blame --porcelain -L "$KITE_LINE,+1" -- "${KITE_FILE##*/}") || exit 1
+hash=${out%% *}
+case $hash in 0000000*) echo "message not committed yet"; exit 0 ;; esac
+echo "message $(git log -1 --date=short --format='%h %an %ad: %s' "$hash")"
+'''
+
+# jq on the selection (or the whole buffer): `:jq` pretty-prints, `:jq .items`
+# keeps a part, `:jq -c .` makes it one line, and the arguments are read as
+# a shell reads them (`:jq '.a | length'`). A bad filter or bad JSON
+# changes nothing and shows jq's error.
+jq = '''
+out=$(eval "jq ${KITE_ARGS:-.}") || exit 1
+echo replace
+printf '%s\n' "$out"
+'''
+
+# A formatter for a language with no server: shfmt for shell scripts, jq for
+# JSON. The output replaces the buffer only when the formatter succeeds.
+fmt = '''
+case "$KITE_FILE" in
+  *.sh|*.bash) out=$(shfmt -i 2 -ci -) || exit 1 ;;
+  *.json) out=$(jq .) || exit 1 ;;
+  *) echo "message no formatter for ${KITE_FILE##*/}"; exit 0 ;;
+esac
+echo replace
+printf '%s\n' "$out"
+'''
+
+# Sort the selected lines and drop repeats.
+sortu = 'echo replace; LC_ALL=C sort -u'
+
+# Run the tests and open the line that failed. Python's unittest here: the
+# last `File "...", line N` of the first failure is the test line.
+test = '''
+out=$(python3 -m unittest 2>&1) && { echo "message tests passed"; exit 0; }
+loc=$(printf '%s\n' "$out" | sed -n 's/^  File "\(.*\)", line \([0-9]*\), in test.*/\1:\2/p' | head -n 1)
+[ -n "$loc" ] && echo "open $loc"
+echo "message $(printf '%s\n' "$out" | grep -E '^(FAIL|ERROR):' | head -n 1)"
+'''

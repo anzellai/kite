@@ -50,6 +50,8 @@ e2e() {
   run "kite upgrade against a local fake release (no network)" python3 -B -I tests/e2e/test_upgrade.py kite-out/kite
   run "a paste over 1 MiB in 1 MiB pieces is one paste and one undo step (kite mcp)" python3 -B -I tests/e2e/test_paste.py kite-out/kite
   run "kite --health, :health and :tools" python3 -B -I tests/e2e/test_health.py kite-out/kite
+  run "the plugin recipes of docs/recipes.md (kite mcp)" python3 -B -I tests/e2e/test_recipes.py kite-out/kite
+  run "seeded random keys on 200,000 lines: no error, no hang, :w writes the buffer (kite mcp)" python3 -B -I tests/e2e/test_random_keys.py kite-out/kite
   run "language servers end-to-end (kite mcp + gopls, sky lsp, pylsp)" python3 -B -I tests/e2e/test_lsp.py kite-out/kite
   run "more language servers end-to-end (kite mcp + rust-analyzer, typescript-language-server, clangd, pyright)" python3 -B -I tests/e2e/test_lsp_servers.py kite-out/kite
   run "every test file is in a group, the CHANGELOG has the version" python3 -B -I tests/e2e/test_lists.py

@@ -4,12 +4,20 @@ Kite has no plugin runtime. A plugin is a shell line in the `[commands]` table
 of `kite.toml`. `:name args` runs it with `sh -c`, and a key can run it too
 (`"space u" = ":upper"` in `[keys.normal]`).
 
+A name that a built-in command has (`format`, `w`, `health`, and the others
+in [keys.md](keys.md)) is not used: the built-in runs, and Kite shows a kite.toml
+warning that names the entry (also in `:messages` and `kite --health`).
+
 ```toml
 [commands]
 upper = 'echo replace; tr a-z A-Z'
 todo  = 'echo pick; rg --vimgrep TODO .'
 lines = 'echo "message $(wc -l < "$KITE_FILE") lines on disk"'
 ```
+
+Tested recipes to copy (git blame of the line, jq on the selection, a
+formatter for a language with no server, sorting lines, a test runner that
+opens the failing line) are in [recipes.md](recipes.md).
 
 ## Input
 
@@ -41,7 +49,8 @@ Kite reads standard output:
   step. If the buffer changed while the command ran, the result is dropped.
 - Otherwise each line is one of:
   - `open path[:line[:col]]`: open that file there,
-  - `message text`: show the text on the message line,
+  - `message text`: show the text on the message line (with an `open`, the
+    message stays when the file is read, in place of its line count),
   - any other text: shown on the message line.
 
 A command that writes nothing and exits non-zero shows its exit code and the
