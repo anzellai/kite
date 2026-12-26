@@ -111,16 +111,21 @@ fromCol enc line col =
 
 
 -- ── Text edits ─────────────────────────────────────────────────────
-before : ( LspPos, Int ) -> ( LspPos, Int ) -> Int
+before : ( LspPos, Int ) -> ( LspPos, Int ) -> Order
 before ( a, i ) ( b, j ) =
-    if a.line /= b.line then
-        a.line - b.line
+    case compare a.line b.line of
 
-    else if a.character /= b.character then
-        a.character - b.character
+        EQ ->
+            case compare a.character b.character of
 
-    else
-        i - j
+                EQ ->
+                    compare i j
+
+                other ->
+                    other
+
+        other ->
+            other
 
 
 {-| Apply LSP text edits to the lines of a document (the buffer holds every
@@ -234,11 +239,13 @@ filterBy key prefix items =
             (\( _, _, item ) -> item)
             (List.sortWith
                 (\( r1, i1, _ ) ( r2, i2, _ ) ->
-                    if r1 /= r2 then
-                        r1 - r2
+                    case compare r1 r2 of
 
-                    else
-                        i1 - i2)
+                        EQ ->
+                            compare i1 i2
+
+                        other ->
+                            other)
                 ranked)
 
 
