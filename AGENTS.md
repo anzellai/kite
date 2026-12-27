@@ -1106,3 +1106,15 @@ A recursion that uses more stack than its budget (min(448 MiB, GOMEMLIMIT /
 for a non-tail call, a recursion through a callback (`List.map render
 children`) and a walk of a deep value (`==`, `Json.encode`, a view render). Use
 an accumulator, a fold or `Task.loop` for deep data.
+
+## PIV kit
+
+This repository also has `CLAUDE.md`. Where it is stricter than the kit, the
+stricter rule wins.
+
+<!-- piv:begin -->
+## PIV method
+
+This repository uses the PIV kit. Read `.piv/PIV.md` before you change anything.
+Repository rules in this file add to the method. They cannot remove a hard rule.
+<!-- piv:end -->
