@@ -40,6 +40,7 @@ module Kite.Editor exposing
     , blockCharRange
     , operatorPending
     , lspStatusText
+    , lspBusy
     , diagnosticsFor
     , maxCount
     , readOnly
@@ -335,6 +336,7 @@ type alias LspServer =
     , caps : P.Caps
     , queue : List String
     , docs : Dict Int DocSync
+    , progress : Dict String String
     }
 
 type LspReq
@@ -13480,6 +13482,7 @@ onRootFound info root m =
                                 , caps = P.defaultCaps
                                 , queue = []
                                 , docs = Dict.empty
+                                , progress = Dict.empty
                                 }
                             m3 = updateServer server m2
                             ( m4, effs ) =
@@ -13965,6 +13968,78 @@ noteShown key uri version m =
             m
 
 
+{-| `$/progress`: work the server reports (rust-analyzer: fetching, indexing,
+building). A `begin` adds its token, an `end` takes it away. While a token is
+there the server is busy (`serverBusy`, the MCP state's `busy`). -}
+onProgress : String -> Encode.Value -> Model -> Model
+onProgress key params m =
+    let
+        token =
+            Decode.decodeValue
+                (Decode.field
+                    "token"
+                    (Decode.oneOf
+                        [ Decode.string, Decode.map String.fromInt Decode.int ]))
+                params
+        kind =
+            Decode.decodeValue
+                (Decode.at [ "value", "kind" ] Decode.string)
+                params
+        title =
+            Result.withDefault
+                ""
+                (Decode.decodeValue
+                    (Decode.at [ "value", "title" ] Decode.string)
+                    params)
+    in
+        case ( token, kind, Dict.get key m.lsp ) of
+
+            ( Ok t, Ok "begin", Just s ) ->
+                updateServer
+                    { s
+                        | progress =
+                            Dict.insert
+                                t
+                                (if title == "" then
+                                    t
+
+                                else
+                                    title)
+                                s.progress
+                    }
+                    m
+
+            ( Ok t, Ok "end", Just s ) ->
+                updateServer { s | progress = Dict.remove t s.progress } m
+
+            _ ->
+                m
+
+
+{-| Some server has work in progress (for the tests). -}
+lspBusy : Model -> Bool
+lspBusy m =
+    List.any (\s -> not (Dict.isEmpty s.progress)) (Dict.values m.lsp)
+
+
+{-| The server has work in progress (`$/progress` begun and not ended). -}
+serverBusy : String -> Model -> Bool
+serverBusy key m =
+    not (List.isEmpty (serverWork key m))
+
+
+{-| The titles of the server's work in progress. -}
+serverWork : String -> Model -> List String
+serverWork key m =
+    case Dict.get key m.lsp of
+
+        Just s ->
+            Dict.values s.progress
+
+        Nothing ->
+            []
+
+
 {-| A file closed or its server went away: no diagnostics left for it. -}
 clearDiagnostics : String -> Model -> Model
 clearDiagnostics path m =
@@ -14274,6 +14349,9 @@ onNotification key method params m =
                 Err _ ->
                     plain m
 
+        "$/progress" ->
+            plain (onProgress key params m)
+
         "window/showMessage" ->
             let
                 text =
@@ -14440,7 +14518,20 @@ onResult key req v m =
             case Decode.decodeValue P.locationsDecoder v of
 
                 Ok locs ->
-                    gotoLocations what locs m
+                    if List.isEmpty locs && serverBusy key m then
+                        -- An empty answer while the server still loads its
+                        -- workspace (rust-analyzer indexing) says nothing
+                        -- about the code: say so.
+                        plain
+                            (fail
+                                ("no " ++ what
+                                    ++ " found yet: the server is still working ("
+                                    ++ String.join ", " (serverWork key m)
+                                    ++ ")")
+                                m)
+
+                    else
+                        gotoLocations what locs m
 
                 Err _ ->
                     plain (fail ("no " ++ what ++ " found") m)

@@ -1827,6 +1827,11 @@ stateJson m =
                                     , ( "status"
                                       , Encode.string (statusName sv.status)
                                       )
+                                    , ( "busy"
+                                      , Encode.list
+                                            Encode.string
+                                            (Dict.values sv.progress)
+                                      )
                                     ])
                             (Dict.values m.lsp)
                       )

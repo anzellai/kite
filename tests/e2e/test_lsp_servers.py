@@ -103,6 +103,15 @@ def diagnostic(p, line, text, want):
 def goto_and_hover(p, keys, here, there, hover):
     """`keys` puts the cursor on a call, `gd` goes to its definition in
     another file, C-o comes back, `K` shows the hover text."""
+    # A server that still reports work in progress (`$/progress`:
+    # rust-analyzer indexing on a cold runner) may answer gd with nothing.
+    # Wait, bounded, for the work it reports to end.
+    end = time.time() + WAIT / 1000
+    busy = p.k.state()["lsp"]["servers"][0]["busy"]
+    while busy and time.time() < end:
+        time.sleep(0.2)
+        busy = p.k.state()["lsp"]["servers"][0]["busy"]
+    eq(busy, [], "the server's work in progress has ended")
     p.k.keys(keys)
     s = p.k.keys("gd")
     eq(s["error"], False, f"gd: {s['message']}")

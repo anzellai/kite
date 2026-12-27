@@ -93,6 +93,18 @@ under it (ContentModified or ServerCancelled, which rust-analyzer sends while
 it loads a workspace). Kite then sends the request again, up to three times in
 all, and shows no error.
 
+A push labelled with a version older than the diagnostics Kite already has
+for the document (a newer push, or a pull answer) is dropped, and a pull
+answer takes away the pushed list of an older version. A push that is older
+than the server's copy but newer than anything shown is kept (pylsp labels a
+lint with the version from when it was asked for), but only a push for the
+current copy ends a `diagnostics` wait.
+
+Kite follows `$/progress`: the work a server reports (rust-analyzer fetching
+and indexing a workspace). The MCP state lists it per server (`busy`), and an
+empty `gd` answer while the server still works says so ("no definition found
+yet: the server is still working (Indexing)").
+
 Kite asks servers for UTF-32 positions (code points, as Kite counts) and
 converts when a server only offers UTF-16. Documents are sent in full on
 every change.

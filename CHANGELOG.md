@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- LSP: Kite follows `$/progress`. The MCP state lists each server's work in
+  progress (`busy`), and an empty `gd` answer while the server still works
+  (rust-analyzer indexing) says so, not just "no definition found".
 - LSP: Kite pulls diagnostics from a server that offers them
   (`textDocument/diagnostic`, rust-analyzer gives its own only that way), after
   each open and change and on `workspace/diagnostic/refresh`, and shows them

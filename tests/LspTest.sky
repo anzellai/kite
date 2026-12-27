@@ -1063,6 +1063,55 @@ internalError =
 errorTests : List Test
 errorTests =
     [ Test.test
+          "an empty gd answer while the server reports work in progress says the server is still working"
+          (\_ ->
+              let
+                  ( m1, _ ) = readyGo
+                  progress kind extra =
+                      "{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":{\"token\":\"rustAnalyzer/Indexing\",\"value\":{\"kind\":\""
+                          ++ kind
+                          ++ "\""
+                          ++ extra
+                          ++ "}}}"
+                  empty id =
+                      "{\"jsonrpc\":\"2.0\",\"id\":" ++ String.fromInt id
+                          ++ ",\"result\":[]}"
+                  ( m2, _ ) =
+                      feed
+                          [ LspIncoming
+                                key
+                                (progress "begin" ",\"title\":\"Indexing\"")
+                          ]
+                          m1
+                  ( m3, e3 ) = keys "gd" m2
+                  ( m4, _ ) =
+                      feed
+                          [ LspIncoming
+                                key
+                                (empty (idOf "textDocument/definition" e3))
+                          ]
+                          m3
+                  ( m5, _ ) =
+                      feed [ LspIncoming key (progress "end" "") ] m4
+                  ( m6, e6 ) = keys "<esc>gd" m5
+                  ( m7, _ ) =
+                      feed
+                          [ LspIncoming
+                                key
+                                (empty (idOf "textDocument/definition" e6))
+                          ]
+                          m6
+              in
+                  Test.equal
+                      ( ( String.contains "still working (Indexing)" m4.message
+                        , E.lspBusy m4
+                        )
+                      , ( String.contains "still working" m7.message
+                        , E.lspBusy m7
+                        )
+                      )
+                      ( ( True, True ), ( False, False ) ))
+    , Test.test
           "a server's internal error text stays out of the status line, and :messages has it"
           (\_ ->
               let
