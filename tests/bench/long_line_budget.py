@@ -27,11 +27,13 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tui"))
 from ptykite import PtyKite, reap_all, rss_kb, watchdog  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from budget_scale import SCALE  # noqa: E402
 
 KEYS = 600000
-OPEN_BUDGET_MS = 1500
-KEY_BUDGET_MS = 15
-WRITE_BUDGET_MS = 1500
+OPEN_BUDGET_MS = round(1500 * SCALE, 2)
+KEY_BUDGET_MS = round(15 * SCALE, 2)
+WRITE_BUDGET_MS = round(1500 * SCALE, 2)
 RSS_BUDGET_MB = 400
 
 

@@ -40,6 +40,7 @@ module Kite.Editor exposing
     , blockCharRange
     , operatorPending
     , lspStatusText
+    , lspBusy
     , diagnosticsFor
     , maxCount
     , readOnly
@@ -53,6 +54,7 @@ module Kite.Editor exposing
     , relPath
     , treeWidth
     , update
+    , withCommandWarnings
     , wrapRows
     )
 
@@ -306,11 +308,20 @@ type alias SemReq =
     , sig : Int
     }
 
+{-| A pull diagnostics request (`textDocument/diagnostic`) for one document
+at one version of the server's copy. -}
+type alias DiagReq =
+    { docId : Int
+    , lspVersion : Int
+    }
+
 type alias DocSync =
     { uri : String
     , lspVersion : Int
     , stamp : Int
     , path : String
+    , shownVersion : Int
+    , pushVersion : Int
     }
 
 type alias LspServer =
@@ -325,6 +336,7 @@ type alias LspServer =
     , caps : P.Caps
     , queue : List String
     , docs : Dict Int DocSync
+    , progress : Dict String String
     }
 
 type LspReq
@@ -342,11 +354,15 @@ type LspReq
     | ReqExecute
     | ReqShutdown
     | ReqSemantic SemReq
+    | ReqDiagnostic DiagReq
 
 type alias Pending =
     { key : String
     , id : Int
     , req : LspReq
+    , method : String
+    , params : Encode.Value
+    , tries : Int
     }
 
 type alias Popup =
@@ -526,6 +542,8 @@ type alias Model =
     , quit : Bool
     , cwd : String
     , diagnostics : Dict String (List Diagnostic)
+    , diagPush : Dict String (List Diagnostic)
+    , diagPull : Dict String (List Diagnostic)
     , diagFresh : Set String
     , lsp : Dict String LspServer
     , lspPending : List Pending
@@ -564,6 +582,8 @@ type alias Model =
     , macros : Dict String (List String)
     , lastMacro : String
     , macroDepth : Int
+    , macroBudget : Int
+    , heldNote : String
     , lineSelect : Bool
     , overwrite : Maybe { line : Int, col : Int, original : String }
     , lastSub : Maybe Substitute
@@ -848,6 +868,8 @@ init boot =
             , quit = False
             , cwd = boot.cwd
             , diagnostics = Dict.empty
+            , diagPush = Dict.empty
+            , diagPull = Dict.empty
             , diagFresh = Set.empty
             , lsp = Dict.empty
             , lspPending = []
@@ -886,6 +908,8 @@ init boot =
             , macros = Dict.empty
             , lastMacro = ""
             , macroDepth = 0
+            , macroBudget = 0
+            , heldNote = ""
             , lineSelect = False
             , overwrite = Nothing
             , lastSub = Nothing
@@ -1217,6 +1241,42 @@ requestSemantic m =
 
             Nothing ->
                 plain m
+
+
+{-| Every document of one server needs its tokens again: each keeps its
+colours until the new answer, an answer still on the way is no longer waited
+for (it may come from before the change), and the next check asks again. -}
+semanticRefresh : String -> Model -> Model
+semanticRefresh key m =
+    let
+        mine d = d.lspKey == key
+        ofMine p =
+            case p.req of
+
+                ReqSemantic _ ->
+                    p.key == key
+
+                _ ->
+                    False
+    in
+        { m
+            | docs =
+                List.map
+                    (\d ->
+                        if mine d then
+                            { d
+                                | semantic =
+                                    Maybe.map
+                                        (\sem -> { sem | version = -1 })
+                                        d.semantic
+                            }
+
+                        else
+                            d)
+                    m.docs
+            , lspPending = List.filter (\p -> not (ofMine p)) m.lspPending
+            , semFor = ( 0, -1, -1 )
+        }
 
 
 onSemantic : String -> SemReq -> Encode.Value -> Model -> Model
@@ -1747,8 +1807,20 @@ withNamedRegister action run m =
             run m0
 
 
-{-| `@x`: the keys of macro `x`, `n` times. A macro that plays itself stops
-after 10 levels. -}
+{-| The most keys one `@` plays, nested macros and counts included. Past it
+the play stops with an error, so a macro that grows (`qaj@a@aq`, a large
+count) never hangs the editor. -}
+macroKeyLimit : Int
+macroKeyLimit =
+    100000
+
+
+{-| `@x`: the keys of macro `x`, `n` times. As in Vim, a key that fails (a
+search with no match, `u` at the oldest change, the 10th level of a macro
+that plays itself) stops the whole play, nested levels included. A count
+stops early when a play changes nothing (no edit, no move, no mode change),
+and the play stops after `macroKeyLimit` keys. The repeats are played one
+after the other, never built as one list (`10000000@a`). -}
 playMacro : String -> List String -> Int -> Model -> ( Model, List Effect )
 playMacro name keys n m =
     if m.macroDepth >= 10 then
@@ -1756,20 +1828,81 @@ playMacro name keys n m =
 
     else
         let
-            step k ( acc, effs ) =
-                let
-                    ( next, e ) = handleKey k acc
-                in
-                    ( next, effs ++ e )
+            budget =
+                if m.macroDepth == 0 then
+                    macroKeyLimit
+
+                else
+                    m.macroBudget
             ( m2, effects ) =
-                List.foldl
-                    step
-                    ( { m | macroDepth = m.macroDepth + 1, lastMacro = name }
-                    , []
-                    )
-                    (List.concat (List.repeat n keys))
+                playRepeats
+                    keys
+                    n
+                    { m
+                        | macroDepth = m.macroDepth + 1
+                        , lastMacro = name
+                        , macroBudget = budget
+                        , isError = False
+                    }
+                    []
         in
-            ( { m2 | macroDepth = m.macroDepth }, effects )
+            ( { m2 | macroDepth = m.macroDepth }
+            , List.concat (List.reverse effects)
+            )
+
+
+{-| What a play of a macro can change: the buffer, the selection, the mode
+and the waiting keys. Two equal marks mean the play changed nothing. -}
+playMark : Model -> ( ( Int, Int ), Sel, ( Mode, Int ) )
+playMark m =
+    ( docStamp m, (currentDoc m).sel, ( m.mode, List.length m.pending ) )
+
+
+playRepeats : List String -> Int -> Model -> List (List Effect) -> ( Model, List (List Effect) )
+playRepeats keys n m effects =
+    if n <= 0 then
+        ( m, effects )
+
+    else
+        let
+            before = playMark m
+            ( m2, effects2 ) = playKeys keys m effects
+        in
+            if m2.isError || playMark m2 == before then
+                ( m2, effects2 )
+
+            else
+                playRepeats keys (n - 1) m2 effects2
+
+
+{-| The keys of one play, stopping at the first key that fails or when the
+key budget is spent. The effects are kept newest first. -}
+playKeys : List String -> Model -> List (List Effect) -> ( Model, List (List Effect) )
+playKeys keys m effects =
+    case keys of
+
+        [] ->
+            ( m, effects )
+
+        k :: rest ->
+            if m.macroBudget <= 0 then
+                ( fail
+                      ("macro: stopped after " ++ String.fromInt macroKeyLimit
+                          ++ " keys")
+                      m
+                , effects
+                )
+
+            else
+                let
+                    ( m2, e ) =
+                        handleKey k { m | macroBudget = m.macroBudget - 1 }
+                in
+                    if m2.isError then
+                        ( m2, e :: effects )
+
+                    else
+                        playKeys rest m2 (e :: effects)
 
 
 {-| `V`: the selection is whole lines, from the anchor's line to the head's,
@@ -2873,7 +3006,7 @@ handleKeyBy dispatch k model =
                 { model | recording = model.recording ++ [ Key k ] }
         m2 =
             if starting then
-                { m1 | message = "", isError = False }
+                { m1 | message = "", isError = False, heldNote = "" }
 
             else
                 m1
@@ -9170,7 +9303,32 @@ commandNames =
     , "lsp-restart"
     , "format"
     , "health"
+    , "tools"
     ]
+
+
+{-| A `[commands]` entry with the name of a built-in command never runs: the
+built-in wins (`:format` is the LSP format). The config gets a warning that
+names it, so the start-up message, `:messages`, `kite --health` and the MCP
+`warnings` say so. -}
+withCommandWarnings : Config -> Config
+withCommandWarnings c =
+    { c
+        | warnings =
+            c.warnings
+                ++ List.filterMap
+                       (\name ->
+                           if List.member name commandNames then
+                               Just
+                                   ("[commands] " ++ name
+                                       ++ ": a built-in command has this name, so :"
+                                       ++ name
+                                       ++ " runs the built-in (rename it)")
+
+                           else
+                               Nothing)
+                       (Dict.keys c.commands)
+    }
 
 
 {-| Commands whose argument is a file name. -}
@@ -9968,6 +10126,12 @@ builtinCommand name args restText m =
             plain (lspInfo m)
 
         "health" ->
+            ( say "health…" m
+            , [ FindCommands (Health.commandsToFind m.config) ]
+            )
+
+        -- `:tools` is another name for `:health` (the roadmap name).
+        "tools" ->
             ( say "health…" m
             , [ FindCommands (Health.commandsToFind m.config) ]
             )
@@ -10775,7 +10939,8 @@ mixedNote dec =
 onFileLoaded : { path : String, line : Int, col : Int } -> Result Error Loaded -> Model -> ( Model, List Effect )
 onFileLoaded t result m0 =
     let
-        ( m1, effects ) = onFileLoadedBody t result m0
+        ( m1b, effects ) = onFileLoadedBody t result m0
+        m1 = { m1b | heldNote = "" }
     in
         -- The pid lookup waits for the first read (see `init`).
         if m1.instanceKnown || m1.instanceAsked then
@@ -11039,6 +11204,9 @@ fileLoaded t loaded bootFiles m =
 
             else if doc.binary || mixed /= "" then
                 fail note m3
+
+            else if m.heldNote /= "" then
+                say m.heldNote m3
 
             else if m.isError then
                 m3
@@ -12368,25 +12536,52 @@ commandOutput name target out m =
                             plain (say (name ++ ": done") m)
 
                     cmds ->
-                        List.foldl
-                            (\line ( acc, effs ) ->
-                                if String.startsWith "open " line then
-                                    let
-                                        ( next, e ) =
-                                            openTarget
-                                                (String.trim
-                                                    (String.dropLeft 5 line))
-                                                acc
-                                    in
-                                        ( next, effs ++ e )
+                        let
+                            ( m2, effs2 ) =
+                                List.foldl
+                                    (\line ( acc, effs ) ->
+                                        if String.startsWith "open " line then
+                                            let
+                                                ( next, e ) =
+                                                    openTarget
+                                                        (String.trim
+                                                            (String.dropLeft
+                                                                5
+                                                                line))
+                                                        acc
+                                            in
+                                                ( next, effs ++ e )
 
-                                else if String.startsWith "message " line then
-                                    ( say (String.dropLeft 8 line) acc, effs )
+                                        else if String.startsWith "message " line then
+                                            ( say (String.dropLeft 8 line) acc
+                                            , effs
+                                            )
 
-                                else
-                                    ( say line acc, effs ))
-                            ( m, [] )
-                            cmds
+                                        else
+                                            ( say line acc, effs ))
+                                    ( m, [] )
+                                    cmds
+                            -- `open` and `message`: the file is read later,
+                            -- and the command's message is shown again then,
+                            -- in place of the "path (N lines)" note.
+                            hold =
+                                not (List.isEmpty effs2)
+                                    && List.any (String.startsWith "open ") cmds
+                                    && List.any
+                                           (\l ->
+                                               not (String.startsWith "open " l))
+                                           cmds
+                        in
+                            ( { m2
+                                  | heldNote =
+                                      if hold then
+                                          m2.message
+
+                                      else
+                                          ""
+                              }
+                            , effs2
+                            )
 
 
 -- ── Pickers ────────────────────────────────────────────────────────
@@ -12826,6 +13021,9 @@ awaited req m =
         ReqSemantic _ ->
             False
 
+        ReqDiagnostic _ ->
+            False
+
         ReqShutdown ->
             False
 
@@ -12944,6 +13142,18 @@ notify key method params m =
 server answers about the text on screen). -}
 sendRequest : String -> LspReq -> String -> Encode.Value -> Model -> ( Model, List Effect )
 sendRequest key req method params m0 =
+    sendRequestTry 1 key req method params m0
+
+
+{-| How many times one request is sent when the server answers that the
+project or document changed under it (`P.Retry`). -}
+requestTries : Int
+requestTries =
+    3
+
+
+sendRequestTry : Int -> String -> LspReq -> String -> Encode.Value -> Model -> ( Model, List Effect )
+sendRequestTry tries key req method params m0 =
     let
         ( m, synced ) = syncDocs m0
     in
@@ -12958,7 +13168,14 @@ sendRequest key req method params m0 =
                             { m
                                 | lspPending =
                                     m.lspPending
-                                        ++ [ { key = key, id = id, req = req } ]
+                                        ++ [ { key = key
+                                             , id = id
+                                             , req = req
+                                             , method = method
+                                             , params = params
+                                             , tries = tries
+                                             }
+                                           ]
                             }
                     ( m3, effects ) =
                         sendBody key (P.request id method params) m2
@@ -13111,16 +13328,7 @@ syncDocsNow skipLarge m =
                                                             docId
                                                             srv.docs
                                                 }
-                                                { mm
-                                                    | diagnostics =
-                                                        Dict.remove
-                                                            sync.path
-                                                            mm.diagnostics
-                                                    , diagFresh =
-                                                        Set.remove
-                                                            sync.path
-                                                            mm.diagFresh
-                                                }
+                                                (clearDiagnostics sync.path mm)
                                         ( mm3, e ) =
                                             notify
                                                 key
@@ -13176,8 +13384,10 @@ syncDocsNow skipLarge m =
                                                                 d.finalNewline
                                                                 d.buffer))
                                                         mm2
+                                                ( mm4, e2 ) =
+                                                    pullDiagnostics key d.id mm3
                                             in
-                                                ( mm3, es ++ e ))
+                                                ( mm4, es ++ e ++ e2 ))
                                 afterClose
                                 changed
                     in
@@ -13272,6 +13482,7 @@ onRootFound info root m =
                                 , caps = P.defaultCaps
                                 , queue = []
                                 , docs = Dict.empty
+                                , progress = Dict.empty
                                 }
                             m3 = updateServer server m2
                             ( m4, effs ) =
@@ -13326,20 +13537,25 @@ openOnServer key d m =
                                         , lspVersion = 1
                                         , stamp = d.version
                                         , path = d.path
+                                        , shownVersion = 0
+                                        , pushVersion = 0
                                         }
                                         s.docs
                             }
                             { m | diagFresh = Set.remove d.path m.diagFresh }
+                    ( m3, e1 ) =
+                        notify
+                            key
+                            "textDocument/didOpen"
+                            (P.didOpenParams
+                                uri
+                                s.languageId
+                                1
+                                (Buffer.toText d.finalNewline d.buffer))
+                            m2
+                    ( m4, e2 ) = pullDiagnostics key d.id m3
                 in
-                    notify
-                        key
-                        "textDocument/didOpen"
-                        (P.didOpenParams
-                            uri
-                            s.languageId
-                            1
-                            (Buffer.toText d.finalNewline d.buffer))
-                        m2
+                    ( m4, e1 ++ e2 )
 
         Nothing ->
             ( m, [] )
@@ -13378,6 +13594,10 @@ onLspStarted key result m =
                                             ++ [ { key = key
                                                  , id = id
                                                  , req = ReqInitialize
+                                                 , method = "initialize"
+                                                 , params = Encode.null
+                                                 -- never sent again
+                                                 , tries = requestTries
                                                  }
                                                ]
                                 }
@@ -13486,6 +13706,34 @@ onLspIncoming key body m =
                 [] ->
                     plain m
 
+        Just (P.Retry id msg) ->
+            case List.filter (\p -> p.key == key && p.id == id) m.lspPending of
+
+                p :: _ ->
+                    let
+                        rest =
+                            { m
+                                | lspPending =
+                                    List.filter
+                                        (\q -> not (q.key == key && q.id == id))
+                                        m.lspPending
+                            }
+                    in
+                        if p.tries < requestTries then
+                            sendRequestTry
+                                (p.tries + 1)
+                                key
+                                p.req
+                                p.method
+                                p.params
+                                rest
+
+                        else
+                            onResponse key p.req (Err msg) rest
+
+                [] ->
+                    plain m
+
         Just (P.ServerRequest id method params) ->
             onServerRequest key id method params m
 
@@ -13499,6 +13747,431 @@ onLspIncoming key body m =
 reply : String -> String -> Model -> ( Model, List Effect )
 reply key body m =
     ( m, [ LspSend { key = key, body = body } ] )
+
+
+{-| A server's diagnostics of one file as Kite's: the path, columns in the
+server's encoding turned into Kite's, sorted by place. -}
+toDiagnostics : String -> String -> List P.LspDiagnostic -> Model -> ( String, List Diagnostic )
+toDiagnostics key uri ds m =
+    let
+        path = uriPath m uri
+        enc =
+            Maybe.withDefault
+                "utf-16"
+                (Maybe.map (\s -> s.caps.encoding) (Dict.get key m.lsp))
+        lineText l =
+            case List.filter (\d -> d.path == path) m.docs of
+
+                d :: _ ->
+                    Buffer.get l d.buffer
+
+                [] ->
+                    ""
+        toCol l c =
+            let
+                t = lineText l
+            in
+                if t == "" then
+                    c
+
+                else
+                    LspEdit.toCol enc t c
+    in
+        ( path
+        , List.sortBy
+              (\x -> ( x.line, x.col ))
+              (List.map
+                  (\x ->
+                      { path = path
+                      , line = x.range.start.line
+                      , col = toCol x.range.start.line x.range.start.character
+                      , endLine = x.range.end.line
+                      , endCol = toCol x.range.end.line x.range.end.character
+                      , severity = severityName x.severity
+                      , message = x.message
+                      , source = x.source
+                      , raw = x.raw
+                      })
+                  ds)
+        )
+
+
+{-| Set one file's diagnostics from one source: pushed (publishDiagnostics)
+or pulled (`textDocument/diagnostic`). The file shows both: rust-analyzer
+pulls its own diagnostics and pushes those of `cargo check`. `fresh` says
+whether the file now counts as up to date (see `pushMarksFresh`). -}
+setDiagnostics : Bool -> Bool -> String -> List Diagnostic -> Model -> Model
+setDiagnostics pulled fresh path diags m =
+    let
+        push =
+            if pulled then
+                Maybe.withDefault [] (Dict.get path m.diagPush)
+
+            else
+                diags
+        pull =
+            if pulled then
+                diags
+
+            else
+                Maybe.withDefault [] (Dict.get path m.diagPull)
+        store ds d =
+            if List.isEmpty ds then
+                Dict.remove path d
+
+            else
+                Dict.insert path ds d
+    in
+        { m
+            | diagPush = store push m.diagPush
+            , diagPull = store pull m.diagPull
+            , diagnostics =
+                store
+                    (List.sortBy (\x -> ( x.line, x.col )) (push ++ pull))
+                    m.diagnostics
+            , diagFresh =
+                if fresh then
+                    Set.insert path m.diagFresh
+
+                else
+                    m.diagFresh
+        }
+
+
+{-| A push makes a file up to date unless its server pulls diagnostics and
+the file is open on it: then the file is up to date only once the pull for the
+current copy has answered. Else a push (rust-analyzer's `cargo check` list,
+often empty) right after an edit would end a `diagnostics` wait with the pulled
+list of the copy before the edit. -}
+pushMarksFresh : String -> String -> Model -> Bool
+pushMarksFresh key path m =
+    case Dict.get key m.lsp of
+
+        Just s ->
+            not
+                (s.caps.pullDiagnostics
+                    && List.any (\x -> x.path == path) (Dict.values s.docs))
+
+        Nothing ->
+            True
+
+
+{-| A push to drop: its `version` is older than diagnostics Kite already has
+for that document (a newer push, or a pull answer). rust-analyzer computes its
+diagnostics in the background, so the push for the copy before an edit (or
+an undo) can arrive after the answer for the copy after it, and would put back
+a diagnostic the edit took away.
+
+A push that is older than the copy the server has, but newer than anything
+shown, is kept: pylsp lints the text it has when the lint runs but labels it
+with the version from when the lint was asked for, so such a push often holds
+the current text's diagnostics. It does not end a `diagnostics` wait (see
+`pushIsCurrent`); the push for the current copy does. A push with no version
+is kept. -}
+pushIsStale : String -> String -> Maybe Int -> Model -> Bool
+pushIsStale key uri version m =
+    case version of
+
+        Just v ->
+            List.any (\x -> v < x.shownVersion) (syncsOf key uri m)
+
+        Nothing ->
+            False
+
+
+{-| A push for the copy the server has now (or one with no version). -}
+pushIsCurrent : String -> String -> Maybe Int -> Model -> Bool
+pushIsCurrent key uri version m =
+    case version of
+
+        Just v ->
+            not (List.any (\x -> v < x.lspVersion) (syncsOf key uri m))
+
+        Nothing ->
+            True
+
+
+{-| The server's copies of the document at `uri` (one, or none). -}
+syncsOf : String -> String -> Model -> List DocSync
+syncsOf key uri m =
+    case Dict.get key m.lsp of
+
+        Just s ->
+            List.filter (\x -> x.uri == uri) (Dict.values s.docs)
+
+        Nothing ->
+            []
+
+
+{-| Note the version of the push list now kept for the document at `uri` (0:
+a push with no version, which no newer answer replaces). -}
+notePush : String -> String -> Maybe Int -> Model -> Model
+notePush key uri version m =
+    case Dict.get key m.lsp of
+
+        Just s ->
+            updateServer
+                { s
+                    | docs =
+                        Dict.map
+                            (\_ x ->
+                                if x.uri == uri then
+                                    { x
+                                        | pushVersion =
+                                            Maybe.withDefault 0 version
+                                    }
+
+                                else
+                                    x)
+                            s.docs
+                }
+                m
+
+        Nothing ->
+            m
+
+
+{-| A pull answer for version `v`: the pushed list of an older version goes.
+rust-analyzer can push the diagnostics of the copy before an undo just before
+it answers the pull for the copy after it; that push would else stay beside
+the new pulled list. A push with no version (cargo check) stays. -}
+dropOlderPush : DocSync -> Int -> String -> Model -> Model
+dropOlderPush sync v path m =
+    if sync.pushVersion > 0 && sync.pushVersion < v then
+        setDiagnostics False False path [] m
+
+    else
+        m
+
+
+{-| Note the version of the diagnostics now shown for the document at `uri`. -}
+noteShown : String -> String -> Maybe Int -> Model -> Model
+noteShown key uri version m =
+    case ( version, Dict.get key m.lsp ) of
+
+        ( Just v, Just s ) ->
+            updateServer
+                { s
+                    | docs =
+                        Dict.map
+                            (\_ x ->
+                                if x.uri == uri then
+                                    { x | shownVersion = max x.shownVersion v }
+
+                                else
+                                    x)
+                            s.docs
+                }
+                m
+
+        _ ->
+            m
+
+
+{-| `$/progress`: work the server reports (rust-analyzer: fetching, indexing,
+building). A `begin` adds its token, an `end` takes it away. While a token is
+there the server is busy (`serverBusy`, the MCP state's `busy`). -}
+onProgress : String -> Encode.Value -> Model -> Model
+onProgress key params m =
+    let
+        token =
+            Decode.decodeValue
+                (Decode.field
+                    "token"
+                    (Decode.oneOf
+                        [ Decode.string, Decode.map String.fromInt Decode.int ]))
+                params
+        kind =
+            Decode.decodeValue
+                (Decode.at [ "value", "kind" ] Decode.string)
+                params
+        title =
+            Result.withDefault
+                ""
+                (Decode.decodeValue
+                    (Decode.at [ "value", "title" ] Decode.string)
+                    params)
+    in
+        case ( token, kind, Dict.get key m.lsp ) of
+
+            ( Ok t, Ok "begin", Just s ) ->
+                updateServer
+                    { s
+                        | progress =
+                            Dict.insert
+                                t
+                                (if title == "" then
+                                    t
+
+                                else
+                                    title)
+                                s.progress
+                    }
+                    m
+
+            ( Ok t, Ok "end", Just s ) ->
+                updateServer { s | progress = Dict.remove t s.progress } m
+
+            _ ->
+                m
+
+
+{-| Some server has work in progress (for the tests). -}
+lspBusy : Model -> Bool
+lspBusy m =
+    List.any (\s -> not (Dict.isEmpty s.progress)) (Dict.values m.lsp)
+
+
+{-| The server has work in progress (`$/progress` begun and not ended). -}
+serverBusy : String -> Model -> Bool
+serverBusy key m =
+    not (List.isEmpty (serverWork key m))
+
+
+{-| The titles of the server's work in progress. -}
+serverWork : String -> Model -> List String
+serverWork key m =
+    case Dict.get key m.lsp of
+
+        Just s ->
+            Dict.values s.progress
+
+        Nothing ->
+            []
+
+
+{-| A file closed or its server went away: no diagnostics left for it. -}
+clearDiagnostics : String -> Model -> Model
+clearDiagnostics path m =
+    { m
+        | diagnostics = Dict.remove path m.diagnostics
+        , diagPush = Dict.remove path m.diagPush
+        , diagPull = Dict.remove path m.diagPull
+        , diagFresh = Set.remove path m.diagFresh
+    }
+
+
+{-| Ask a server that offers pull diagnostics (`diagnosticProvider`) for the
+diagnostics of one open document. Sent after each change and open, for every
+document after start-up and on `workspace/diagnostic/refresh`. Not waited for
+by a tool call, as semantic tokens are not. -}
+pullDiagnostics : String -> Int -> Model -> ( Model, List Effect )
+pullDiagnostics key docId m =
+    case Dict.get key m.lsp of
+
+        Just s ->
+            case Dict.get docId s.docs of
+
+                Just sync ->
+                    if s.caps.pullDiagnostics then
+                        let
+                            id = s.nextId
+                            params = P.docParams sync.uri
+                            m2 =
+                                updateServer
+                                    { s | nextId = id + 1 }
+                                    { m
+                                        | lspPending =
+                                            m.lspPending
+                                                ++ [ { key = key
+                                                     , id = id
+                                                     , req =
+                                                         ReqDiagnostic
+                                                             { docId = docId
+                                                             , lspVersion =
+                                                                 sync.lspVersion
+                                                             }
+                                                     , method =
+                                                         "textDocument/diagnostic"
+                                                     , params = params
+                                                     , tries = 1
+                                                     }
+                                                   ]
+                                    }
+                        in
+                            sendBody
+                                key
+                                (P.request id "textDocument/diagnostic" params)
+                                m2
+
+                    else
+                        ( m, [] )
+
+                Nothing ->
+                    ( m, [] )
+
+        Nothing ->
+            ( m, [] )
+
+
+pullAll : String -> Model -> ( Model, List Effect )
+pullAll key m =
+    case Dict.get key m.lsp of
+
+        Just s ->
+            List.foldl
+                (\docId ( mm, es ) ->
+                    let
+                        ( mm2, e ) = pullDiagnostics key docId mm
+                    in
+                        ( mm2, es ++ e ))
+                ( m, [] )
+                (Dict.keys s.docs)
+
+        Nothing ->
+            ( m, [] )
+
+
+{-| A pull diagnostics answer. An answer for an older copy of the document is
+dropped: the change that made the copy newer asked again. -}
+onPulled : String -> DiagReq -> Encode.Value -> Model -> Model
+onPulled key r v m =
+    case Dict.get key m.lsp of
+
+        Just s ->
+            case Dict.get r.docId s.docs of
+
+                Just sync ->
+                    if sync.lspVersion /= r.lspVersion then
+                        m
+
+                    else
+                        case Decode.decodeValue P.pullDiagnosticsDecoder v of
+
+                            Ok (Just ds) ->
+                                let
+                                    ( path, diags ) =
+                                        toDiagnostics key sync.uri ds m
+                                in
+                                    setDiagnostics
+                                        True
+                                        True
+                                        path
+                                        diags
+                                        (noteShown
+                                            key
+                                            sync.uri
+                                            (Just r.lspVersion)
+                                            (dropOlderPush
+                                                sync
+                                                r.lspVersion
+                                                path
+                                                m))
+
+                            Ok Nothing ->
+                                { m
+                                    | diagFresh =
+                                        Set.insert sync.path m.diagFresh
+                                }
+
+                            Err _ ->
+                                m
+
+                Nothing ->
+                    m
+
+        Nothing ->
+            m
 
 
 onServerRequest : String -> Encode.Value -> String -> Encode.Value -> Model -> ( Model, List Effect )
@@ -13564,6 +14237,24 @@ onServerRequest key id method params m =
         "window/workDoneProgress/create" ->
             reply key (P.response id Encode.null) m
 
+        "workspace/semanticTokens/refresh" ->
+            -- The server's tokens changed (rust-analyzer sends this once its
+            -- workspace has loaded): ask again.
+            let
+                ( m2, e1 ) = reply key (P.response id Encode.null) m
+                ( m3, e2 ) = requestSemantic (semanticRefresh key m2)
+            in
+                ( m3, e1 ++ e2 )
+
+        "workspace/diagnostic/refresh" ->
+            -- Pull diagnostics: the server's answers changed, ask again for
+            -- every open document.
+            let
+                ( m2, e1 ) = reply key (P.response id Encode.null) m
+                ( m3, e2 ) = pullAll key m2
+            in
+                ( m3, e1 ++ e2 )
+
         "client/registerCapability" ->
             reply key (P.response id Encode.null) m
 
@@ -13626,66 +14317,40 @@ onNotification key method params m =
 
                 Ok ( uri, ds ) ->
                     let
-                        path = uriPath m uri
-                        enc =
-                            Maybe.withDefault
-                                "utf-16"
-                                (Maybe.map
-                                    (\s -> s.caps.encoding)
-                                    (Dict.get key m.lsp))
-                        lineText l =
-                            case List.filter (\d -> d.path == path) m.docs of
-
-                                d :: _ ->
-                                    Buffer.get l d.buffer
-
-                                [] ->
-                                    ""
-                        toCol l c =
-                            let
-                                t = lineText l
-                            in
-                                if t == "" then
-                                    c
-
-                                else
-                                    LspEdit.toCol enc t c
-                        diags =
-                            List.sortBy
-                                (\x -> ( x.line, x.col ))
-                                (List.map
-                                    (\x ->
-                                        { path = path
-                                        , line = x.range.start.line
-                                        , col =
-                                            toCol
-                                                x.range.start.line
-                                                x.range.start.character
-                                        , endLine = x.range.end.line
-                                        , endCol =
-                                            toCol
-                                                x.range.end.line
-                                                x.range.end.character
-                                        , severity = severityName x.severity
-                                        , message = x.message
-                                        , source = x.source
-                                        , raw = x.raw
-                                        })
-                                    ds)
+                        version =
+                            Result.withDefault
+                                Nothing
+                                (Decode.decodeValue
+                                    P.publishVersionDecoder
+                                    params)
                     in
-                        plain
-                            { m
-                                | diagnostics =
-                                    if List.isEmpty diags then
-                                        Dict.remove path m.diagnostics
+                        if pushIsStale key uri version m then
+                            plain m
 
-                                    else
-                                        Dict.insert path diags m.diagnostics
-                                , diagFresh = Set.insert path m.diagFresh
-                            }
+                        else
+                            let
+                                ( path, diags ) = toDiagnostics key uri ds m
+                                m2 =
+                                    notePush
+                                        key
+                                        uri
+                                        version
+                                        (noteShown key uri version m)
+                            in
+                                plain
+                                    (setDiagnostics
+                                        False
+                                        (pushMarksFresh key path m
+                                            && pushIsCurrent key uri version m)
+                                        path
+                                        diags
+                                        m2)
 
                 Err _ ->
                     plain m
+
+        "$/progress" ->
+            plain (onProgress key params m)
 
         "window/showMessage" ->
             let
@@ -13740,7 +14405,8 @@ onResponse key req result m =
                                         , caps = caps
                                         , queue = []
                                     }
-                                m2 = updateServer ready m
+                                ( m2, pulls ) =
+                                    pullAll key (updateServer ready m)
                                 sends =
                                     LspSend
                                         { key = key
@@ -13755,7 +14421,7 @@ onResponse key req result m =
                                                        { key = key, body = b })
                                                s.queue
                             in
-                                ( m2, sends )
+                                ( m2, sends ++ pulls )
 
                         Err e ->
                             plain
@@ -13805,6 +14471,9 @@ onResponse key req result m =
                             -- keep what there is and do not ask again.
                             plain (storeSemantic r Dict.empty m)
 
+                        ReqDiagnostic _ ->
+                            plain m
+
                         _ ->
                             plain
                                 (failLogged
@@ -13817,6 +14486,9 @@ onResponse key req result m =
 
                         ReqSemantic r ->
                             plain (onSemantic key r v m)
+
+                        ReqDiagnostic r ->
+                            plain (onPulled key r v m)
 
                         _ ->
                             onResult key req v (clearProgress m)
@@ -13839,11 +14511,27 @@ onResult key req v m =
         ReqSemantic _ ->
             plain m
 
+        ReqDiagnostic _ ->
+            plain m
+
         ReqGoto what ->
             case Decode.decodeValue P.locationsDecoder v of
 
                 Ok locs ->
-                    gotoLocations what locs m
+                    if List.isEmpty locs && serverBusy key m then
+                        -- An empty answer while the server still loads its
+                        -- workspace (rust-analyzer indexing) says nothing
+                        -- about the code: say so.
+                        plain
+                            (fail
+                                ("no " ++ what
+                                    ++ " found yet: the server is still working ("
+                                    ++ String.join ", " (serverWork key m)
+                                    ++ ")")
+                                m)
+
+                    else
+                        gotoLocations what locs m
 
                 Err _ ->
                     plain (fail ("no " ++ what ++ " found") m)
@@ -14661,12 +15349,12 @@ lspRestart m =
                             else
                                 x)
                         m2.docs
-                , diagnostics =
-                    List.foldl
-                        (\x acc -> Dict.remove x.path acc)
-                        m2.diagnostics
-                        affected
             }
+                |> (\mm ->
+                       List.foldl
+                           (\x acc -> clearDiagnostics x.path acc)
+                           mm
+                           affected)
         ( m4, starts ) =
             List.foldl
                 (\x ( mm, es ) ->

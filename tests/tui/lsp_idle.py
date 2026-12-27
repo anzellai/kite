@@ -11,6 +11,7 @@ Now the server reports the typed name, and the editor then goes quiet: no
 CPU, and no byte written for server messages that change nothing on screen
 (an unchanged frame is not painted again).
 """
+import json
 import os
 import shutil
 import subprocess
@@ -19,7 +20,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ptykite import FRAME_END, PtyKite, reap_all, watchdog  # noqa: E402
+from ptykite import ANSI, FRAME_END, PtyKite, reap_all, watchdog  # noqa: E402
 
 
 def cpu_seconds(pid):
@@ -31,6 +32,31 @@ def cpu_seconds(pid):
     return secs
 
 
+def published(log):
+    """The (version, messages) of each publishDiagnostics in a server log."""
+    out = []
+    try:
+        data = open(log, "rb").read()
+    except OSError:
+        return out
+    i = 0
+    while True:
+        h = data.find(b"Content-Length: ", i)
+        if h < 0:
+            return out
+        e = data.find(b"\r\n\r\n", h)
+        n = int(data[h + 16:data.find(b"\r\n", h)])
+        body = data[e + 4:e + 4 + n]
+        i = e + 4 + n
+        try:
+            j = json.loads(body)
+        except ValueError:
+            continue
+        if j.get("method") == "textDocument/publishDiagnostics":
+            p = j["params"]
+            out.append((p.get("version"), [x["message"][:40] for x in p["diagnostics"]][:2]))
+
+
 def run(binary, name, text):
     d = tempfile.mkdtemp(prefix="kite-lsp-idle-")
     k = None
@@ -38,8 +64,15 @@ def run(binary, name, text):
         with open(os.path.join(d, name), "w") as f:
             f.write(text)
         cfg = os.path.join(d, "kite.toml")
+        # pylsp through a wrapper that keeps a copy of what it sends, so a
+        # failure can say which diagnostics the server published.
+        log = os.path.join(d, "pylsp-out.log")
+        wrapper = os.path.join(d, "pylsp-logged")
+        with open(wrapper, "w") as f:
+            f.write(f'#!/bin/sh\npylsp "$@" | tee -a "{log}"\n')
+        os.chmod(wrapper, 0o755)
         with open(cfg, "w") as f:
-            f.write('[lsp.python]\ncommand = "pylsp"\n')
+            f.write(f'[lsp.python]\ncommand = "{wrapper}"\n')
         k = PtyKite(binary, ["--config", cfg, name], d, rows=20, cols=80)
         if not k.wait_frames(1, contains=name.encode(), timeout=30):
             return f"{name}: no first frame"
@@ -50,11 +83,27 @@ def run(binary, name, text):
         k.key(b"o", contains=b" INS ")
         k.typed(b"zz = no_such_name_q")
         k.key(b"\x1b", contains=b" NOR ")
-        # The copy reaches pylsp, which reports the name: the status line
-        # counts one error.
-        k.buf = b""
-        if not k.read_until(lambda b: b"E1" in k.last_frame_of(b), 90.0):
-            return f"{name}: the server never reported the typed name (the edit was not sent)"
+        # The copy reaches pylsp, which reports the whole typed name. The
+        # status line cannot show it: it may already count one error for a
+        # part of the name (pylsp lints each copy it gets while the name is
+        # typed), and an unchanged frame is not written again, so a wait for
+        # a new frame with "E1" passed or failed by timing (2026-12-27). The
+        # diagnostics list (SPC d) shows the messages: ask for it until it
+        # names the whole name.
+        want = b"undefined name 'no_such_name_q'"
+        end = time.monotonic() + 90.0
+        found = False
+        while not found and time.monotonic() < end:
+            k.buf = b""
+            os.write(k.fd, b" d")
+            k.read_until(lambda b: want in ANSI.sub(b"", k.last_frame_of(b)), 2.0)
+            found = want in ANSI.sub(b"", k.last_frame_of(k.buf))
+            os.write(k.fd, b"\x1b")
+            k.drain()
+        print(f"  {name}: published {published(log)}", flush=True)
+        if not found:
+            return (f"{name}: the server never reported the typed name (the edit was not sent); "
+                    f"screen {k.screen_text()[-4:]!r}; published {published(log)}")
         k.read_until(lambda b: False, 1.0)
         k.buf = b""
         c0 = cpu_seconds(k.pid)

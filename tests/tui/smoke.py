@@ -266,7 +266,15 @@ def main():
         check(any(line.startswith("  1 x = 1") for line in k.screen_text()), "a second Ctrl-C takes the comment off")
         k.key(b"\x1b[99;5u")
         check(any(line.startswith("  1 # x = 1") for line in k.screen_text()), "a kitty-protocol Ctrl-C reads the same")
+        # A kitty-protocol Esc leaves Insert mode as Esc does. It is sent in
+        # Insert mode, where it changes the frame: an Esc in Normal mode with
+        # nothing to clear changes nothing, so Kite writes no frame for it
+        # (the test once waited for one there and passed only when a late
+        # frame of the key before arrived in time; it failed on a macOS
+        # runner, 2026-12-26).
+        k.key(b"i", contains=b" INS ")
         k.key(b"\x1b[27u", contains=b" NOR ")
+        check(True, "a kitty-protocol Esc leaves Insert mode")
         check(k.wait_exit(0.5) is None, "Ctrl-C never ends Kite")
         # SIGINT from outside (kill -INT): the unsaved change goes to a
         # recovery file in the store, then Kite exits 130.

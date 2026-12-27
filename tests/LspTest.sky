@@ -632,6 +632,8 @@ tests =
     , Test.suite "large documents sync on a timer" largeSyncTests
     , Test.suite "settle is bounded" settleTests
     , Test.suite "server errors" errorTests
+    , Test.suite "pull diagnostics" pullTests
+    , Test.suite "semantic tokens refresh" semanticTests
     , Test.suite
           "framing"
           [ Test.test
@@ -1061,6 +1063,55 @@ internalError =
 errorTests : List Test
 errorTests =
     [ Test.test
+          "an empty gd answer while the server reports work in progress says the server is still working"
+          (\_ ->
+              let
+                  ( m1, _ ) = readyGo
+                  progress kind extra =
+                      "{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":{\"token\":\"rustAnalyzer/Indexing\",\"value\":{\"kind\":\""
+                          ++ kind
+                          ++ "\""
+                          ++ extra
+                          ++ "}}}"
+                  empty id =
+                      "{\"jsonrpc\":\"2.0\",\"id\":" ++ String.fromInt id
+                          ++ ",\"result\":[]}"
+                  ( m2, _ ) =
+                      feed
+                          [ LspIncoming
+                                key
+                                (progress "begin" ",\"title\":\"Indexing\"")
+                          ]
+                          m1
+                  ( m3, e3 ) = keys "gd" m2
+                  ( m4, _ ) =
+                      feed
+                          [ LspIncoming
+                                key
+                                (empty (idOf "textDocument/definition" e3))
+                          ]
+                          m3
+                  ( m5, _ ) =
+                      feed [ LspIncoming key (progress "end" "") ] m4
+                  ( m6, e6 ) = keys "<esc>gd" m5
+                  ( m7, _ ) =
+                      feed
+                          [ LspIncoming
+                                key
+                                (empty (idOf "textDocument/definition" e6))
+                          ]
+                          m6
+              in
+                  Test.equal
+                      ( ( String.contains "still working (Indexing)" m4.message
+                        , E.lspBusy m4
+                        )
+                      , ( String.contains "still working" m7.message
+                        , E.lspBusy m7
+                        )
+                      )
+                      ( ( True, True ), ( False, False ) ))
+    , Test.test
           "a server's internal error text stays out of the status line, and :messages has it"
           (\_ ->
               let
@@ -1094,4 +1145,455 @@ errorTests =
                       , String.contains ":messages" m3.message
                       , logged
                       ))
+    , Test.test
+          "content modified: the request is sent again, no error shown, and the answer opens the file"
+          (\_ ->
+              let
+                  ( m1, _ ) = readyGo
+                  ( m2, e1 ) = keys "gd" m1
+                  id1 = idOf "textDocument/definition" e1
+                  ( m3, e2 ) =
+                      feed [ LspIncoming key (modified id1 (-32801)) ] m2
+                  id2 = idOf "textDocument/definition" e2
+                  answer =
+                      "{\"jsonrpc\":\"2.0\",\"id\":" ++ String.fromInt id2
+                          ++ ",\"result\":[{\"uri\":\"file:///proj/util.go\",\"range\":{\"start\":{\"line\":5,\"character\":5},\"end\":{\"line\":5,\"character\":13}}}]}"
+                  ( m4, e3 ) = feed [ LspIncoming key answer ] m3
+              in
+                  Test.equal
+                      ( ( [ "textDocument/definition" ], True, 1 )
+                      , ( False, 0 )
+                      , [ ( "util.go", 6, 6 ) ]
+                      )
+                      ( ( methodsOf e2, id2 /= id1, E.lspPendingCount m3 )
+                      , ( m3.isError, E.lspPendingCount m4 )
+                      , List.filterMap
+                            (\e ->
+                                case e of
+
+                                    ReadFile t ->
+                                        Just ( t.path, t.line, t.col )
+
+                                    _ ->
+                                        Nothing)
+                            e3
+                      ))
+    , Test.test
+          "server cancelled three times: the request stops and the error is logged"
+          (\_ ->
+              let
+                  ( m1, _ ) = readyGo
+                  ( m2, e1 ) = keys "gd" m1
+                  step ( m, effs ) =
+                      feed
+                          [ LspIncoming
+                                key
+                                (modified
+                                    (idOf "textDocument/definition" effs)
+                                    (-32802))
+                          ]
+                          m
+                  ( m3, e3 ) = step (step ( m2, e1 ))
+                  ( m4, e4 ) =
+                      feed
+                          [ LspIncoming
+                                key
+                                (modified
+                                    (idOf "textDocument/definition" e3)
+                                    (-32802))
+                          ]
+                          m3
+              in
+                  Test.equal
+                      ( [ "textDocument/definition" ], 1, 0, [], True )
+                      ( methodsOf e3
+                      , E.lspPendingCount m3
+                      , E.lspPendingCount m4
+                      , methodsOf e4
+                      , String.contains ":messages" m4.message
+                      ))
+    ]
+
+
+{-| An error reply that says the project or document changed under the
+request (ContentModified -32801, ServerCancelled -32802). -}
+modified : Int -> Int -> String
+modified id code =
+    "{\"jsonrpc\":\"2.0\",\"id\":" ++ String.fromInt id
+        ++ ",\"error\":{\"code\":"
+        ++ String.fromInt code
+        ++ ",\"message\":\"content modified\"}}"
+
+
+{-| An initialize answer that offers pull diagnostics, as rust-analyzer does. -}
+initReplyPull : String
+initReplyPull =
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"positionEncoding\":\"utf-32\",\"definitionProvider\":true,\"diagnosticProvider\":{\"identifier\":\"x\",\"interFileDependencies\":true,\"workspaceDiagnostics\":false}}}}"
+
+
+pulledReply : Int -> String -> String
+pulledReply id items =
+    "{\"jsonrpc\":\"2.0\",\"id\":" ++ String.fromInt id
+        ++ ",\"result\":{\"kind\":\"full\",\"items\":["
+        ++ items
+        ++ "]}}"
+
+
+missingField : String
+missingField =
+    "{\"range\":{\"start\":{\"line\":3,\"character\":1},\"end\":{\"line\":3,\"character\":2}},\"severity\":1,\"message\":\"missing field\"}"
+
+
+pullTests : List Test
+pullTests =
+    [ Test.test
+          "pulled after start-up and after a change, kept with the pushed ones, an old answer dropped"
+          (\_ ->
+              let
+                  ( m1, e1 ) =
+                      feed
+                          [ RootFound { docId = docId, language = "go" } "/proj"
+                          , LspStarted key (Ok "gopls")
+                          , LspIncoming key initReplyPull
+                          ]
+                          openGo
+                  id1 = idOf "textDocument/diagnostic" e1
+                  ( m2, _ ) =
+                      feed [ LspIncoming key (pulledReply id1 missingField) ] m1
+                  pushEmpty =
+                      "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///proj/main.go\",\"diagnostics\":[]}}"
+                  ( m3, _ ) = feed [ LspIncoming key pushEmpty ] m2
+                  ( m4, e4 ) = keys "ggxd" m3
+                  id2 = idOf "textDocument/diagnostic" e4
+                  -- The answer to the first request comes again, late: the
+                  -- copy it describes is gone.
+                  ( m5, _ ) =
+                      feed [ LspIncoming key (pulledReply id1 "") ] m4
+                  ( m6, _ ) =
+                      feed [ LspIncoming key (pulledReply id2 "") ] m5
+                  places mm =
+                      List.map
+                          (\x -> ( x.line, x.col, x.severity ))
+                          (E.diagnosticsFor "main.go" mm)
+              in
+                  Test.equal
+                      ( ( id1 > 0, places m2, places m3 )
+                      , ( id2 > id1
+                        , places m5
+                        , E.diagnosticsFresh "main.go" m5
+                        )
+                      , ( places m6, E.diagnosticsFresh "main.go" m6 )
+                      )
+                      ( ( True, [ ( 3, 1, "error" ) ], [ ( 3, 1, "error" ) ] )
+                      , ( True, [ ( 3, 1, "error" ) ], False )
+                      , ( [], True )
+                      ))
+    , Test.test
+          "a push after an edit does not end the wait: the pull for the new copy does"
+          (\_ ->
+              let
+                  ( m1, e1 ) =
+                      feed
+                          [ RootFound { docId = docId, language = "go" } "/proj"
+                          , LspStarted key (Ok "gopls")
+                          , LspIncoming key initReplyPull
+                          ]
+                          openGo
+                  id1 = idOf "textDocument/diagnostic" e1
+                  ( m2, _ ) =
+                      feed [ LspIncoming key (pulledReply id1 missingField) ] m1
+                  ( m3, e3 ) = keys "ggxd" m2
+                  id2 = idOf "textDocument/diagnostic" e3
+                  pushEmpty =
+                      "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///proj/main.go\",\"diagnostics\":[]}}"
+                  ( m4, _ ) = feed [ LspIncoming key pushEmpty ] m3
+                  ( m5, _ ) =
+                      feed [ LspIncoming key (pulledReply id2 "") ] m4
+              in
+                  Test.equal
+                      ( ( E.diagnosticsFresh "main.go" m3
+                        , E.diagnosticsFresh "main.go" m4
+                        )
+                      , ( E.diagnosticsFresh "main.go" m5
+                        , List.length (E.diagnosticsFor "main.go" m5)
+                        )
+                      )
+                      ( ( False, False ), ( True, 0 ) ))
+    , Test.test
+          "a push for an older version that arrives after the edit is dropped; one for the current version is kept"
+          (\_ ->
+              let
+                  ( m1, e1 ) =
+                      feed
+                          [ RootFound { docId = docId, language = "go" } "/proj"
+                          , LspStarted key (Ok "gopls")
+                          , LspIncoming key initReplyPull
+                          ]
+                          openGo
+                  id1 = idOf "textDocument/diagnostic" e1
+                  ( m2, _ ) =
+                      feed [ LspIncoming key (pulledReply id1 "") ] m1
+                  push v =
+                      "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///proj/main.go\",\"version\":"
+                          ++ String.fromInt v
+                          ++ ",\"diagnostics\":["
+                          ++ missingField
+                          ++ "]}}"
+                  ( m3, e3 ) = keys "ggxd" m2
+                  id2 = idOf "textDocument/diagnostic" e3
+                  ( m4, _ ) =
+                      feed [ LspIncoming key (pulledReply id2 "") ] m3
+                  ( m5, _ ) = feed [ LspIncoming key (push 1) ] m4
+                  ( m6, _ ) = feed [ LspIncoming key (push 2) ] m5
+              in
+                  Test.equal
+                      ( ( E.diagnosticsFresh "main.go" m5
+                        , List.length (E.diagnosticsFor "main.go" m5)
+                        )
+                      , List.length (E.diagnosticsFor "main.go" m6)
+                      )
+                      ( ( True, 0 ), 1 ))
+    , Test.test
+          "a push labelled with an older version but newer than anything shown is kept, and only the current one ends the wait (pylsp)"
+          (\_ ->
+              let
+                  ( m1, _ ) = readyGo
+                  push v items =
+                      "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///proj/main.go\",\"version\":"
+                          ++ String.fromInt v
+                          ++ ",\"diagnostics\":["
+                          ++ items
+                          ++ "]}}"
+                  ( m2, _ ) = keys "ggxd" m1
+                  ( m3, _ ) = keys "xd" m2
+                  ( m4, _ ) =
+                      feed [ LspIncoming key (push 2 missingField) ] m3
+                  ( m5, _ ) =
+                      feed [ LspIncoming key (push 3 missingField) ] m4
+                  ( m6, _ ) = feed [ LspIncoming key (push 2 "") ] m5
+              in
+                  Test.equal
+                      ( ( List.length (E.diagnosticsFor "main.go" m4)
+                        , E.diagnosticsFresh "main.go" m4
+                        )
+                      , ( E.diagnosticsFresh "main.go" m5
+                        , List.length (E.diagnosticsFor "main.go" m6)
+                        )
+                      )
+                      ( ( 1, False ), ( True, 1 ) ))
+    , Test.test
+          "a push for the copy before an undo that comes before the pull answer for the copy after it goes with that answer"
+          (\_ ->
+              let
+                  ( m1, e1 ) =
+                      feed
+                          [ RootFound { docId = docId, language = "go" } "/proj"
+                          , LspStarted key (Ok "gopls")
+                          , LspIncoming key initReplyPull
+                          ]
+                          openGo
+                  id1 = idOf "textDocument/diagnostic" e1
+                  ( m2, _ ) =
+                      feed [ LspIncoming key (pulledReply id1 "") ] m1
+                  push v =
+                      "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///proj/main.go\",\"version\":"
+                          ++ String.fromInt v
+                          ++ ",\"diagnostics\":["
+                          ++ missingField
+                          ++ "]}}"
+                  -- The edit (version 2) and the undo (version 3) are both
+                  -- sent; the push for version 2 comes, then the pull answer
+                  -- for version 3.
+                  ( m3, _ ) = keys "ggxd" m2
+                  ( m4, e4 ) = keys "u" m3
+                  id3 = idOf "textDocument/diagnostic" e4
+                  ( m5, _ ) = feed [ LspIncoming key (push 2) ] m4
+                  ( m6, _ ) =
+                      feed [ LspIncoming key (pulledReply id3 "") ] m5
+              in
+                  Test.equal
+                      ( List.length (E.diagnosticsFor "main.go" m5)
+                      , ( E.diagnosticsFresh "main.go" m6
+                        , List.length (E.diagnosticsFor "main.go" m6)
+                        )
+                      )
+                      ( 1, ( True, 0 ) ))
+    , Test.test
+          "no pull request to a server that does not offer it"
+          (\_ ->
+              let
+                  ( m1, e1 ) = readyGo
+                  ( _, e2 ) = keys "ggxd" m1
+              in
+                  Test.equal
+                      ( False, False )
+                      ( List.member "textDocument/diagnostic" (methodsOf e1)
+                      , List.member "textDocument/diagnostic" (methodsOf e2)
+                      ))
+    , Test.test
+          "workspace/diagnostic/refresh is answered and every open document is pulled again"
+          (\_ ->
+              let
+                  ( m1, _ ) =
+                      feed
+                          [ RootFound { docId = docId, language = "go" } "/proj"
+                          , LspStarted key (Ok "gopls")
+                          , LspIncoming key initReplyPull
+                          ]
+                          openGo
+                  refresh =
+                      "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"workspace/diagnostic/refresh\"}"
+                  ( _, e2 ) = feed [ LspIncoming key refresh ] m1
+              in
+                  Test.equal
+                      ( True, True )
+                      ( List.any (String.contains "\"id\":99") (sent e2)
+                      , List.member "textDocument/diagnostic" (methodsOf e2)
+                      ))
+    ]
+
+
+{-| An initialize answer with full semantic tokens (one type, `keyword`). -}
+initReplySem : String
+initReplySem =
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"positionEncoding\":\"utf-32\",\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"keyword\"],\"tokenModifiers\":[]},\"full\":true}}}}"
+
+
+{-| Run every `Later` message among the effects (the timers fire at once),
+and keep the effects that were there. -}
+fireLater : ( E.Model, List Effect ) -> ( E.Model, List Effect )
+fireLater ( m, effs ) =
+    let
+        ( m2, later ) =
+            feed
+                (List.filterMap
+                    (\e ->
+                        case e of
+
+                            Later l ->
+                                Just l.msg
+
+                            _ ->
+                                Nothing)
+                    effs)
+                m
+    in
+        ( m2, effs ++ later )
+
+
+semanticLines : E.Model -> Int
+semanticLines m =
+    case (E.currentDoc m).semantic of
+
+        Just sem ->
+            Dict.size sem.lines
+
+        Nothing ->
+            -1
+
+
+semanticTests : List Test
+semanticTests =
+    [ Test.test
+          "the client says it takes semantic token and diagnostic refreshes"
+          (\_ ->
+              let
+                  ( _, effs ) =
+                      feed
+                          [ RootFound { docId = docId, language = "go" } "/proj"
+                          , LspStarted key (Ok "gopls")
+                          ]
+                          openGo
+                  initText =
+                      List.filter (String.contains "\"initialize\"") (sent effs)
+              in
+                  Test.equal
+                      ( True, True )
+                      ( List.any
+                            (String.contains
+                                "\"semanticTokens\":{\"refreshSupport\":true}")
+                            initText
+                      , List.any
+                            (String.contains
+                                "\"diagnostics\":{\"refreshSupport\":true}")
+                            initText
+                      ))
+    , Test.test
+          "tokens that failed while the server loaded are asked for again on workspace/semanticTokens/refresh"
+          (\_ ->
+              let
+                  ( m1, e1 ) =
+                      fireLater
+                          (feed
+                              [ RootFound
+                                    { docId = docId, language = "go" }
+                                    "/proj"
+                              , LspStarted key (Ok "gopls")
+                              , LspIncoming key initReplySem
+                              ]
+                              openGo)
+                  fail ( m, effs ) =
+                      feed
+                          [ LspIncoming
+                                key
+                                (modified
+                                    (idOf "textDocument/semanticTokens/full" effs)
+                                    (-32801))
+                          ]
+                          m
+                  ( m2, e2 ) = fail (fail ( m1, e1 ))
+                  ( m3, e3 ) = fail ( m2, e2 )
+                  refresh =
+                      "{\"jsonrpc\":\"2.0\",\"id\":77,\"method\":\"workspace/semanticTokens/refresh\"}"
+                  ( m4, e4 ) =
+                      fireLater (feed [ LspIncoming key refresh ] m3)
+                  id4 = idOf "textDocument/semanticTokens/full" e4
+                  answer =
+                      "{\"jsonrpc\":\"2.0\",\"id\":" ++ String.fromInt id4
+                          ++ ",\"result\":{\"data\":[0,0,7,0,0]}}"
+                  ( m5, _ ) = feed [ LspIncoming key answer ] m4
+              in
+                  Test.equal
+                      ( ( idOf "textDocument/semanticTokens/full" e1 > 0
+                        , methodsOf e3
+                        , semanticLines m3
+                        )
+                      , ( List.any (String.contains "\"id\":77") (sent e4)
+                        , id4 > 0
+                        )
+                      , semanticLines m5
+                      )
+                      ( ( True, [], 0 ), ( True, True ), 1 ))
+    , Test.test
+          "a refresh drops the answer still on the way and asks again"
+          (\_ ->
+              let
+                  ( m1, e1 ) =
+                      fireLater
+                          (feed
+                              [ RootFound
+                                    { docId = docId, language = "go" }
+                                    "/proj"
+                              , LspStarted key (Ok "gopls")
+                              , LspIncoming key initReplySem
+                              ]
+                              openGo)
+                  old = idOf "textDocument/semanticTokens/full" e1
+                  refresh =
+                      "{\"jsonrpc\":\"2.0\",\"id\":78,\"method\":\"workspace/semanticTokens/refresh\"}"
+                  ( m2, e2 ) =
+                      fireLater (feed [ LspIncoming key refresh ] m1)
+                  new = idOf "textDocument/semanticTokens/full" e2
+                  empty id =
+                      "{\"jsonrpc\":\"2.0\",\"id\":" ++ String.fromInt id
+                          ++ ",\"result\":{\"data\":[]}}"
+                  full =
+                      "{\"jsonrpc\":\"2.0\",\"id\":" ++ String.fromInt new
+                          ++ ",\"result\":{\"data\":[0,0,7,0,0]}}"
+                  ( m3, _ ) = feed [ LspIncoming key (empty old) ] m2
+                  ( m4, _ ) = feed [ LspIncoming key full ] m3
+              in
+                  Test.equal
+                      ( True, -1, 1 )
+                      ( new > old, semanticLines m3, semanticLines m4 ))
     ]

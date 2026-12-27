@@ -1,5 +1,58 @@
 # Changelog
 
+## Unreleased
+
+- LSP: Kite follows `$/progress`. The MCP state lists each server's work in
+  progress (`busy`), and an empty `gd` answer while the server still works
+  (rust-analyzer indexing) says so, not just "no definition found".
+- LSP: Kite pulls diagnostics from a server that offers them
+  (`textDocument/diagnostic`, rust-analyzer gives its own only that way), after
+  each open and change and on `workspace/diagnostic/refresh`, and shows them
+  with the pushed ones. A push no longer ends a `diagnostics` wait on such a
+  server: the pull for the current copy does.
+- LSP: a `publishDiagnostics` older than the diagnostics Kite already has
+  for the document (a newer push or a pull answer) is dropped: rust-analyzer
+  can send the one for the copy before an edit or an undo after it, which put
+  back a diagnostic the edit took away. A push labelled with an older version
+  but newer than anything shown is kept (pylsp labels a lint with the version
+  from when it was asked for), and only a push for the current copy ends a
+  `diagnostics` wait.
+- LSP: Kite takes `workspace/semanticTokens/refresh`, so tokens that failed
+  while the server loaded its workspace come once it is ready.
+- LSP: a "content modified" or "server cancelled" answer is sent again (three
+  tries in all) and is not shown as an error.
+- A save is durable: the temporary file is flushed to disk (`fsync`) before
+  the rename, and the directory after it, so a power loss leaves the old text
+  or the new. A file written in place (more than one hard link, a directory
+  Kite cannot write) is flushed too. LSP edits to a file that is not open go
+  through the same save.
+- `:tools` is another name for `:health`.
+- A build from a checkout says the last release with `-dev`
+  (`0.1.2-dev`, it said `0.1.0-dev`).
+- CI runs every test group of `make test` (unit, build, e2e, pty, bench) on
+  Linux and macOS, a kill during a save, Kite inside tmux, and `install.sh`
+  in clean Ubuntu and Alpine containers on amd64 and arm64.
+- New docs: CONTRIBUTING.md, issue and pull request templates,
+  docs/versions.md (what a version promises), docs/terminal-checklist.md,
+  docs/tutorial.md, docs/from-helix.md, docs/from-vim.md,
+  docs/comparison.md, docs/benchmarks.md.
+- docs/keys.md: `C-z` suspends (the table said it was not supported).
+- A macro that plays itself more than once (`qaj@a@aq`) or with a count
+  (`9@a` inside `a`) no longer hangs the editor. A key that fails stops the
+  whole play (as in Vim), a count stops when a play changes nothing, and one
+  `@` plays at most 100,000 keys. Found by the new random-key test.
+- A `[commands]` entry with the name of a built-in command (`format`) never
+  ran, and nothing said so. Kite now shows a kite.toml warning that names it.
+- A command that prints `open path:line` and a `message` keeps its message
+  after the file is read (the file's line count replaced it).
+- Tests: `tests/UndoPropertyTest.sky` (random edits, undo all, redo all),
+  `tests/e2e/test_random_keys.py` (seeded random keys on 200,000 lines),
+  `tests/e2e/test_recipes.py` (the plugin recipes of `docs/recipes.md`).
+- `docs/recipes.md`: tested shell-command recipes (git blame of the line, jq
+  on the selection, a formatter for a language with no server, sorting
+  lines, a test runner that opens the failing line).
+- The dev shell has jq and shfmt.
+
 ## v0.1.2
 
 - `kite upgrade` replaces the `kite` that is running (its absolute path,

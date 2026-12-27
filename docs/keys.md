@@ -218,8 +218,19 @@ register named; a delete or change of text with a line break in it moves
 `"1`-`"8` to `"2`-`"9` and goes to `"1` (also when a register was named); a
 smaller delete with no register named goes to `"-`. `"_` writes none of
 them.
+
+A macro stops as Vim's does: a key in it that fails (a search with no match,
+`u` at the oldest change) stops the whole play, also the plays of a count and
+of the macros it plays. A macro that plays itself stops at the 10th level
+with an error. A count stops early when a play changes nothing (no edit, no
+move, no mode change), so `9999999@a` stops at the end of the buffer. One
+`@` plays at most 100,000 keys, nested plays included, then stops with
+`macro: stopped after 100000 keys`.
+
+| Key | Action |
+|---|---|
 | `ZZ` / `ZQ` | write if changed and quit (`:x`) / quit and drop changes (`:q!`) |
-| `C-z` | not supported yet: the Sky terminal runtime cannot give the terminal back and take it again, so Kite says so and stays |
+| `C-z` | suspend Kite to the shell. `fg` brings it back, and a file changed meanwhile is read again |
 | `.` | repeat the last change; when the change acted on a selection made just before it (`wd`, `xd`, `miwc`), the selection keys repeat too |
 | `C-c` | toggle the line comment of the selected lines (or the cursor line) |
 | `gcc` | toggle the comment of the cursor line (Vim style) |
@@ -464,7 +475,7 @@ Tab gives the focus back to the editor, `q` or Esc closes the tree. `SPC` and
 | `:buffers`, `:help` | the buffer picker, the key list |
 | `:keys` | the key list of the profile in use (`[editor] keys`), Visual-mode keys marked `(select)` |
 | `:lsp-info` | the language servers: language, command, state, root |
-| `:health` | what Kite found (as `kite --health`): the program of each tool job, the language server of each language, the config file and its warnings, the key profile, the indent defaults |
+| `:health`, `:tools` | what Kite found (as `kite --health`): the program of each tool job, the language server of each language, the config file and its warnings, the key profile, the indent defaults |
 | `:lsp-restart` | stop the current buffer's server (or all) and start it again |
 | `:format` | format the buffer (LSP), as `SPC =` |
 | `:sd find replace` | run `sd` on the selection, or on the whole buffer with no selection; quote words with spaces; flags such as `-F` pass through |
@@ -523,6 +534,10 @@ for `vim`, the operator rule and Visual mode. `[keys.normal]`,
 other value is a warning at start-up (`:messages` shows it), and Kite uses
 `hybrid`. `:keys` (or the help key, `SPC ?`) lists the keys of the profile in
 use; its title names the profile (`keys and commands (vim)`).
+
+For a guide to each profile, with what is the same, what differs and what is
+missing, see [from-helix.md](from-helix.md) and [from-vim.md](from-vim.md).
+New to Kite: [tutorial.md](tutorial.md).
 
 - **hybrid** is Kite's own keys, described in the rest of this page: Helix's
   select-then-act, with Vim operators on a plain cursor (the one rule above).

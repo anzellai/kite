@@ -30,6 +30,14 @@ happens.
 | elm | `.elm` | `elm-language-server` | `elm.json` |
 | zig | `.zig` | `zls` | `build.zig`, `build.zig.zon` |
 
+Seven servers have an end-to-end test through `kite mcp`, with the server
+from the pinned dev shell: gopls, `sky lsp` and pylsp in
+`tests/e2e/test_lsp.py`, and rust-analyzer, typescript-language-server,
+clangd and pyright in `tests/e2e/test_lsp_servers.py` (a diagnostic, `gd`,
+`K` and semantic tokens each). pyright sends no semantic tokens, so Python
+files keep the built-in colouring with it. The other servers in the table
+have no test.
+
 The root is the nearest directory, going up from the file, that holds one of
 the language's markers; else the nearest with `.git`; else the file's own
 directory. The server runs in the root.
@@ -69,6 +77,33 @@ server's state and `:lsp-restart` starts it again.
 - Format: `SPC =` or `:format`, and before every write when the server can
   format and `[editor] format-on-save = true` (the default). If the server
   does not answer in 3 seconds, the file is written as it is.
+
+Diagnostics come both ways: pushed by the server (`publishDiagnostics`) and,
+from a server that offers it (`diagnosticProvider`, as rust-analyzer does),
+pulled with `textDocument/diagnostic` after each change and open and on
+`workspace/diagnostic/refresh`. A file shows both sets. rust-analyzer gives
+its own diagnostics by pull and those of `cargo check` (after a write) by push.
+For such a file the `diagnostics` wait ends only when the pull for the
+current text has answered, not on a push. Kite also takes
+`workspace/semanticTokens/refresh`: it asks for the tokens again, so tokens
+that failed while a server loaded its workspace come once it is ready.
+
+A server can drop a request because the project or the document changed
+under it (ContentModified or ServerCancelled, which rust-analyzer sends while
+it loads a workspace). Kite then sends the request again, up to three times in
+all, and shows no error.
+
+A push labelled with a version older than the diagnostics Kite already has
+for the document (a newer push, or a pull answer) is dropped, and a pull
+answer takes away the pushed list of an older version. A push that is older
+than the server's copy but newer than anything shown is kept (pylsp labels a
+lint with the version from when it was asked for), but only a push for the
+current copy ends a `diagnostics` wait.
+
+Kite follows `$/progress`: the work a server reports (rust-analyzer fetching
+and indexing a workspace). The MCP state lists it per server (`busy`), and an
+empty `gd` answer while the server still works says so ("no definition found
+yet: the server is still working (Indexing)").
 
 Kite asks servers for UTF-32 positions (code points, as Kite counts) and
 converts when a server only offers UTF-16. Documents are sent in full on

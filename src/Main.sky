@@ -795,7 +795,7 @@ usage =
         , "  kite mcp [--config FILE] [FILE...]         serve the editor over MCP on stdio"
         , ""
         , "  kite upgrade [--check]                     install the latest release (also: kite update)"
-        , "  kite --health [--config FILE]              the tools, language servers, config and keys Kite found (also :health)"
+        , "  kite --health [--config FILE]              the tools, language servers, config and keys Kite found (also :health or :tools)"
         , "  kite --version | --help"
         , ""
         , "Config: --config, $KITE_CONFIG, $XDG_CONFIG_HOME/kite/kite.toml, ~/.config/kite/kite.toml"
@@ -861,7 +861,7 @@ health rest =
 
                     else
                         File.readFile path
-                config = Config.fromText text
+                config = E.withCommandWarnings (Config.fromText text)
                 found <- Health.findCommands (Health.commandsToFind config)
             in
                 Task.succeed (Health.report config path found))

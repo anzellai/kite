@@ -22,12 +22,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "e2e"))
 import kite_mcp  # noqa: E402
 from kite_mcp import Kite  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from budget_scale import SCALE  # noqa: E402
 
 # The longest one timed call may take, per key. A walk over a million lines
 # (`}`, `mip`, a search with no match) reads every line once: measured about
 # 3.3 s on the development Mac, so those cases have their own budget.
-BUDGET_MS = 4000
-LINES_BUDGET_MS = 8000
+BUDGET_MS = round(4000 * SCALE, 2)
+LINES_BUDGET_MS = round(8000 * SCALE, 2)
 # A call past this is killed (the run fails, it does not hang).
 kite_mcp.CALL_TIMEOUT = 60
 

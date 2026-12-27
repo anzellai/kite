@@ -827,6 +827,12 @@ tests =
     , Test.suite "paths, quit, messages, binary, wide" miscTests
     , Test.suite "Insert-mode key sequences" sequenceTests
     , Test.suite "repeat with ." repeatTests
+    , Test.suite
+          "macros stop: an error, a play that changes nothing, the key limit"
+          macroStopTests
+    , Test.suite
+          "user commands: a built-in name, open then message"
+          userCommandTests
     , Test.suite "file digest after the first screen" digestTests
     ]
 
@@ -965,6 +971,164 @@ typedText text m =
 msgs : List Msg -> E.Model -> E.Model
 msgs list m =
     List.foldl (\msg acc -> Tuple.first (E.update msg acc)) m list
+
+
+{-| Found by tests/e2e/test_random_keys.py: a macro that plays itself more
+than once (`j@a@a`), or with a count (`9@a`), grew as the count to the power
+of the 10 levels, so one `@a` never ended. -}
+macroStopTests : List Test
+macroStopTests =
+    [ Test.test
+          "a macro that plays itself with a count stops at the 10th level at once"
+          (\_ ->
+              let
+                  m1 = run "qaxq" (start "a\nb\nc\n")
+                  m2 = run "qa9@aq" m1
+                  m3 = run "<esc>gg@a" m2
+              in
+                  Test.equal
+                      ( "macro: too many levels (a macro that plays itself?)"
+                      , True
+                      )
+                      ( m3.message, m3.isError ))
+    , Test.test
+          "a macro that plays itself twice stops at the first error (each level ran j once)"
+          (\_ ->
+              let
+                  m1 = run "qajq" (start (String.repeat 2000 "x\n"))
+                  m2 = run "qaj@a@aq" m1
+                  m3 = run "gg@a" m2
+              in
+                  Test.equal
+                      ( 10, True )
+                      ( Tuple.first (headOf m3), m3.isError ))
+    , Test.test
+          "a key that fails stops the rest of the macro, as in Vim"
+          (\_ ->
+              let
+                  m1 = run "qaAx<esc>/zzz<ret>Ay<esc>q" (start "one\ntwo\n")
+                  m2 = run "j@a" m1
+              in
+                  Test.equal [ "onexy", "twox" ] (lines m2))
+    , Test.test
+          "a large count stops when a play changes nothing"
+          (\_ ->
+              let
+                  m1 = run "qajq" (start "a\nb\nc\n")
+                  m2 = run "gg9999999@a" m1
+              in
+                  Test.equal ( ( 2, 0 ), False ) ( headOf m2, m2.isError ))
+    , Test.test
+          "a play stops after 100,000 keys and says so"
+          (\_ ->
+              let
+                  m1 = run "qaxq" (start (String.repeat 150000 "a\n"))
+                  m2 = run "gg999999@a" m1
+              in
+                  Test.equal
+                      ( "macro: stopped after 100000 keys", True, 99999 )
+                      ( m2.message, m2.isError, Tuple.first (headOf m2) ))
+    , Test.test
+          "a plain count still plays every time (3@a on four lines)"
+          (\_ ->
+              let
+                  m1 = run "qaA!<esc>jq" (start "a\nb\nc\nd\ne\n")
+                  m2 = run "3@a" m1
+              in
+                  Test.equal [ "a!", "b!", "c!", "d!", "e" ] (lines m2))
+    ]
+
+
+{-| The first shell effect of `effs` answered with `stdout`, then every file
+read it started answered with `content`. -}
+answerShell : String -> String -> ( E.Model, List Effect ) -> E.Model
+answerShell stdout content ( m, effs ) =
+    let
+        -- A name with `:N` is first looked up on disk (`ResolveOpen`): here
+        -- the plain reading wins. Then each read gets `content`.
+        answerEffect e acc =
+            case e of
+
+                ResolveOpen r ->
+                    readAll (E.update (OpenResolved r.label r.otherwise) acc)
+
+                ReadFile r ->
+                    Tuple.first
+                        (E.update
+                            (FileRead
+                                { path = r.path, line = r.line, col = r.col }
+                                (Ok (Just content)))
+                            acc)
+
+                _ ->
+                    acc
+        readAll ( model, es ) = List.foldl answerEffect model es
+    in
+        case List.filterMap
+                 (\e ->
+                     case e of
+
+                         RunShell r ->
+                             Just r
+
+                         _ ->
+                             Nothing)
+                 effs of
+
+            r :: _ ->
+                readAll
+                    (E.update
+                        (ShellDone
+                            r.purpose
+                            (Ok { code = 0, stdout = stdout, stderr = "" }))
+                        m)
+
+            [] ->
+                m
+
+
+{-| Found by tests/e2e/test_recipes.py: a `[commands]` entry named `format`
+never ran (the built-in wins) and nothing said so; and a command that printed
+`open` then `message` lost the message to the "path (N lines)" note of the
+file it opened. -}
+userCommandTests : List Test
+userCommandTests =
+    [ Test.test
+          "a command with a built-in name gets a warning that names it"
+          (\_ ->
+              Test.equal
+                  [ "[commands] format: a built-in command has this name, so :format runs the built-in (rename it)"
+                  ]
+                  (E.withCommandWarnings
+                      (Config.fromText
+                          "[commands]\nformat = 'echo hi'\nfmt = 'echo ok'\n")).warnings)
+    , Test.test
+          "open then message: the message stays after the file is read"
+          (\_ ->
+              let
+                  m0 = withConfig "[commands]\nt = 'true'\n" (start "one\n")
+                  m1 =
+                      answerShell
+                          "open other.py:3\nmessage FAIL: test_add\n"
+                          "a\nb\nc\nd\n"
+                          (press ":t<ret>" m0)
+              in
+                  Test.equal
+                      ( "FAIL: test_add", ( 2, 0 ), "other.py" )
+                      ( m1.message, headOf m1, (E.currentDoc m1).path ))
+    , Test.test
+          "open alone still shows the note of the file"
+          (\_ ->
+              let
+                  m0 = withConfig "[commands]\nt = 'true'\n" (start "one\n")
+                  m1 =
+                      answerShell
+                          "open other.py:3\n"
+                          "a\nb\nc\nd\n"
+                          (press ":t<ret>" m0)
+              in
+                  Test.equal "other.py (4 lines)" m1.message)
+    ]
 
 
 repeatTests : List Test

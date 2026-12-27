@@ -1,0 +1,28 @@
+name: Feature request
+description: An idea for a key, a command, an option or a change.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What do you want to do that Kite makes hard or does not let you do?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: The keys, command or option you have in mind. If another editor does it, say which and how.
+    validations:
+      required: true
+  - type: textarea
+    id: other
+    attributes:
+      label: Other ways
+      description: A shell-command plugin, a kite.toml setting or another way you tried.
+  - type: input
+    id: version
+    attributes:
+      label: Kite version
+      description: The output of `kite --version`.

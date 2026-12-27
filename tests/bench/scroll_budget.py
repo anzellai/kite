@@ -28,11 +28,13 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tui"))
 from ptykite import PtyKite, reap_all, watchdog  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from budget_scale import SCALE  # noqa: E402
 
 LINES = 200000
-OPEN_BUDGET_MS = 300
-SCROLL_BUDGET_MS = 20
-JUMP_BUDGET_MS = 30
+OPEN_BUDGET_MS = round(300 * SCALE, 2)
+SCROLL_BUDGET_MS = round(20 * SCALE, 2)
+JUMP_BUDGET_MS = round(30 * SCALE, 2)
 
 
 def make(path):

@@ -472,12 +472,14 @@ sameOnDisk path expect =
                     Task.succeed True
 
 
-{-| Write a file atomically: the text goes to a temporary file in the same
-directory, which then replaces the file by a rename, so a crash never leaves
-half a file. The file keeps its mode. A symlink keeps being a symlink: the
-write goes to the file it points to. A file with more than one hard link, or
-one in a directory Kite cannot write, is written in place, so the other links
-see the new text. A file without owner write permission is refused. -}
+{-| Write a file atomically and durably: the text goes to a temporary file in
+the same directory, created with the file's mode, which is flushed to disk
+(`File.fsync`), renamed over the file, and then the directory is flushed so
+the rename is on disk too. A crash, a kill or a power loss leaves the old text
+or the new, never a part of it. A symlink keeps being a symlink: the write
+goes to the file it points to. A file with more than one hard link, or one in
+a directory Kite cannot write, is written in place (and flushed), so the other
+links see the new text. A file without owner write permission is refused. -}
 writeFile : String -> String -> Task Error ()
 writeFile path text =
     let
@@ -495,20 +497,29 @@ writeFile path text =
 
             Ok i ->
                 if not (ownerWritable i.mode) then
-                    File.writeFile target text
+                    writeInPlace target text
 
                 else
                     let
                         links <- hardLinks target
                     in
                         if links > 1 then
-                            File.writeFile target text
+                            writeInPlace target text
 
                         else
                             viaTemp target text (Just i.mode)
 
             Err _ ->
                 viaTemp target text Nothing
+
+
+{-| Write a file in place and flush it to disk. -}
+writeInPlace : String -> String -> Task Error ()
+writeInPlace target text =
+    let
+        _ <- File.writeFile target text
+    in
+        File.fsync target
 
 
 {-| The file a path names: the target of a symlink (all links followed), or
@@ -531,68 +542,91 @@ linkTarget path =
                 Task.succeed path
 
 
-{-| The hard link count of a file (1 when it cannot be read). Sky's
-`File.stat` does not give it, so `stat` answers (GNU, then BSD flags). -}
+{-| The hard link count of a file (1 when it cannot be read). -}
 hardLinks : String -> Task Error Int
 hardLinks path =
-    Process.command "sh"
-        |> Process.withArgs
-               [ "-c"
-               , "stat -c %h \"$1\" 2>/dev/null || stat -f %l \"$1\" 2>/dev/null"
-               , "sh"
-               , path
-               ]
-        |> Process.withStdin ""
-        |> Process.runCommand
-        |> Task.map
-               (\out ->
-                   Maybe.withDefault 1 (String.toInt (String.trim out.stdout)))
-        |> Task.onError (\_ -> Task.succeed 1)
+    File.linkCount path |> Task.onError (\_ -> Task.succeed 1)
+
+
+{-| The temporary file of a save: `.<name>.kite-save-<time>` in the file's
+own directory, so the rename stays on one file system. -}
+saveTempName : String -> Int -> String
+saveTempName target now =
+    let
+        dir = Tree.parentOf target
+        base =
+            Maybe.withDefault
+                target
+                (List.head (List.reverse (String.split "/" target)))
+    in
+        (if dir == "" then
+            ""
+
+        else
+            dir ++ "/")
+            ++ "."
+            ++ base
+            ++ ".kite-save-"
+            ++ String.fromInt now
 
 
 viaTemp : String -> String -> Maybe Int -> Task Error ()
 viaTemp target text mode =
     let
         now <- Time.now ()
+        tmp = saveTempName target now
         dir = Tree.parentOf target
-        base =
-            Maybe.withDefault
-                target
-                (List.head (List.reverse (String.split "/" target)))
-        tmp =
-            (if dir == "" then
-                ""
+        -- The temporary file is created with the file's mode, so there is no
+        -- moment with another mode. A new file gets the usual 0644 less the
+        -- umask, as before.
+        written <-
+            (case mode of
 
-            else
-                dir ++ "/")
-                ++ "."
-                ++ base
-                ++ ".kite-save-"
-                ++ String.fromInt now
-        done <-
-            (File.writeFile tmp text
-                |> Task.andThen
-                       (\_ ->
-                           case mode of
+                Just md ->
+                    File.writeFileWithMode (modBy 4096 md) tmp text
 
-                               Just md ->
-                                   File.chmod (modBy 4096 md) tmp
-
-                               Nothing ->
-                                   Task.succeed ())
-                |> Task.andThen (\_ -> File.rename tmp target))
+                Nothing ->
+                    File.writeFile tmp text)
                 |> Task.toResult
     in
-        case done of
+        case written of
 
             Ok _ ->
-                Task.succeed ()
+                let
+                    -- The data is on disk before the rename, so a power loss
+                    -- never leaves the new name with no data.
+                    synced <-
+                        (File.fsync tmp
+                            |> Task.andThen (\_ -> File.rename tmp target))
+                            |> Task.toResult
+                in
+                    case synced of
+
+                        Ok _ ->
+                            -- The rename itself is on disk once the directory
+                            -- is flushed. A file system that cannot flush a
+                            -- directory has already made the rename durable.
+                            File.fsync
+                                (if dir == "" then
+                                    "."
+
+                                else
+                                    dir)
+                                |> Task.onError (\_ -> Task.succeed ())
+
+                        Err e ->
+                            let
+                                _ <- File.remove tmp |> Task.toResult
+                            in
+                                Task.fail e
 
             Err _ ->
+                -- No temporary file in this directory (it is not writable):
+                -- write the file in place.
                 let
                     _ <- File.remove tmp |> Task.toResult
                 in
-                    File.writeFile target text
+                    writeInPlace target text
 
 
 {-| A recovery file: private to the user (mode 0600 in a 0700 directory), written through a
@@ -920,7 +954,7 @@ editFile path enc edits =
             else
                 "\n"
     in
-        File.writeFile path (String.join ending (Buffer.toLines edited))
+        writeFile path (String.join ending (Buffer.toLines edited))
 
 
 {-| The `.editorconfig` files from `dir` up (nearest first): up to the one

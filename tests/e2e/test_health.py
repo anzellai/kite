@@ -102,6 +102,10 @@ def main():
             screen = k.call("screen")
             text = screen["text"] if isinstance(screen, dict) else screen
             check("health" in text and "config" in text, ":health shows the report")
+            k.keys("<esc>")
+            k.call("command", command="tools")
+            picker = (k.state().get("picker") or {})
+            check(picker.get("title") == "health", f":tools is another name for :health ({picker.get('title')!r})")
         finally:
             k.close()
     finally:
