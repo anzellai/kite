@@ -1333,6 +1333,43 @@ pullTests =
                       )
                       ( ( 1, False ), ( True, 1 ) ))
     , Test.test
+          "a push for the copy before an undo that comes before the pull answer for the copy after it goes with that answer"
+          (\_ ->
+              let
+                  ( m1, e1 ) =
+                      feed
+                          [ RootFound { docId = docId, language = "go" } "/proj"
+                          , LspStarted key (Ok "gopls")
+                          , LspIncoming key initReplyPull
+                          ]
+                          openGo
+                  id1 = idOf "textDocument/diagnostic" e1
+                  ( m2, _ ) =
+                      feed [ LspIncoming key (pulledReply id1 "") ] m1
+                  push v =
+                      "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///proj/main.go\",\"version\":"
+                          ++ String.fromInt v
+                          ++ ",\"diagnostics\":["
+                          ++ missingField
+                          ++ "]}}"
+                  -- The edit (version 2) and the undo (version 3) are both
+                  -- sent; the push for version 2 comes, then the pull answer
+                  -- for version 3.
+                  ( m3, _ ) = keys "ggxd" m2
+                  ( m4, e4 ) = keys "u" m3
+                  id3 = idOf "textDocument/diagnostic" e4
+                  ( m5, _ ) = feed [ LspIncoming key (push 2) ] m4
+                  ( m6, _ ) =
+                      feed [ LspIncoming key (pulledReply id3 "") ] m5
+              in
+                  Test.equal
+                      ( List.length (E.diagnosticsFor "main.go" m5)
+                      , ( E.diagnosticsFresh "main.go" m6
+                        , List.length (E.diagnosticsFor "main.go" m6)
+                        )
+                      )
+                      ( 1, ( True, 0 ) ))
+    , Test.test
           "no pull request to a server that does not offer it"
           (\_ ->
               let

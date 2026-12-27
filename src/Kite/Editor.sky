@@ -320,6 +320,7 @@ type alias DocSync =
     , stamp : Int
     , path : String
     , shownVersion : Int
+    , pushVersion : Int
     }
 
 type alias LspServer =
@@ -13534,6 +13535,7 @@ openOnServer key d m =
                                         , stamp = d.version
                                         , path = d.path
                                         , shownVersion = 0
+                                        , pushVersion = 0
                                         }
                                         s.docs
                             }
@@ -13898,6 +13900,47 @@ syncsOf key uri m =
             []
 
 
+{-| Note the version of the push list now kept for the document at `uri` (0:
+a push with no version, which no newer answer replaces). -}
+notePush : String -> String -> Maybe Int -> Model -> Model
+notePush key uri version m =
+    case Dict.get key m.lsp of
+
+        Just s ->
+            updateServer
+                { s
+                    | docs =
+                        Dict.map
+                            (\_ x ->
+                                if x.uri == uri then
+                                    { x
+                                        | pushVersion =
+                                            Maybe.withDefault 0 version
+                                    }
+
+                                else
+                                    x)
+                            s.docs
+                }
+                m
+
+        Nothing ->
+            m
+
+
+{-| A pull answer for version `v`: the pushed list of an older version goes.
+rust-analyzer can push the diagnostics of the copy before an undo just before
+it answers the pull for the copy after it; that push would else stay beside
+the new pulled list. A push with no version (cargo check) stays. -}
+dropOlderPush : DocSync -> Int -> String -> Model -> Model
+dropOlderPush sync v path m =
+    if sync.pushVersion > 0 && sync.pushVersion < v then
+        setDiagnostics False False path [] m
+
+    else
+        m
+
+
 {-| Note the version of the diagnostics now shown for the document at `uri`. -}
 noteShown : String -> String -> Maybe Int -> Model -> Model
 noteShown key uri version m =
@@ -14034,7 +14077,11 @@ onPulled key r v m =
                                             key
                                             sync.uri
                                             (Just r.lspVersion)
-                                            m)
+                                            (dropOlderPush
+                                                sync
+                                                r.lspVersion
+                                                path
+                                                m))
 
                             Ok Nothing ->
                                 { m
@@ -14208,7 +14255,12 @@ onNotification key method params m =
                         else
                             let
                                 ( path, diags ) = toDiagnostics key uri ds m
-                                m2 = noteShown key uri version m
+                                m2 =
+                                    notePush
+                                        key
+                                        uri
+                                        version
+                                        (noteShown key uri version m)
                             in
                                 plain
                                     (setDiagnostics
