@@ -19,7 +19,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ptykite import FRAME_END, PtyKite, reap_all, watchdog  # noqa: E402
+from ptykite import ANSI, FRAME_END, PtyKite, reap_all, watchdog  # noqa: E402
 
 
 def cpu_seconds(pid):
@@ -50,10 +50,24 @@ def run(binary, name, text):
         k.key(b"o", contains=b" INS ")
         k.typed(b"zz = no_such_name_q")
         k.key(b"\x1b", contains=b" NOR ")
-        # The copy reaches pylsp, which reports the name: the status line
-        # counts one error.
-        k.buf = b""
-        if not k.read_until(lambda b: b"E1" in k.last_frame_of(b), 90.0):
+        # The copy reaches pylsp, which reports the whole typed name. The
+        # status line cannot show it: it may already count one error for a
+        # part of the name (pylsp lints each copy it gets while the name is
+        # typed), and an unchanged frame is not written again, so a wait for
+        # a new frame with "E1" passed or failed by timing (2026-12-27). The
+        # diagnostics list (SPC d) shows the messages: ask for it until it
+        # names the whole name.
+        want = b"undefined name 'no_such_name_q'"
+        end = time.monotonic() + 90.0
+        found = False
+        while not found and time.monotonic() < end:
+            k.buf = b""
+            os.write(k.fd, b" d")
+            k.read_until(lambda b: want in ANSI.sub(b"", k.last_frame_of(b)), 2.0)
+            found = want in ANSI.sub(b"", k.last_frame_of(k.buf))
+            os.write(k.fd, b"\x1b")
+            k.drain()
+        if not found:
             return f"{name}: the server never reported the typed name (the edit was not sent)"
         k.read_until(lambda b: False, 1.0)
         k.buf = b""

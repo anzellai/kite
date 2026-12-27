@@ -1305,6 +1305,34 @@ pullTests =
                       )
                       ( ( True, 0 ), 1 ))
     , Test.test
+          "a push labelled with an older version but newer than anything shown is kept, and only the current one ends the wait (pylsp)"
+          (\_ ->
+              let
+                  ( m1, _ ) = readyGo
+                  push v items =
+                      "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///proj/main.go\",\"version\":"
+                          ++ String.fromInt v
+                          ++ ",\"diagnostics\":["
+                          ++ items
+                          ++ "]}}"
+                  ( m2, _ ) = keys "ggxd" m1
+                  ( m3, _ ) = keys "xd" m2
+                  ( m4, _ ) =
+                      feed [ LspIncoming key (push 2 missingField) ] m3
+                  ( m5, _ ) =
+                      feed [ LspIncoming key (push 3 missingField) ] m4
+                  ( m6, _ ) = feed [ LspIncoming key (push 2 "") ] m5
+              in
+                  Test.equal
+                      ( ( List.length (E.diagnosticsFor "main.go" m4)
+                        , E.diagnosticsFresh "main.go" m4
+                        )
+                      , ( E.diagnosticsFresh "main.go" m5
+                        , List.length (E.diagnosticsFor "main.go" m6)
+                        )
+                      )
+                      ( ( 1, False ), ( True, 1 ) ))
+    , Test.test
           "no pull request to a server that does not offer it"
           (\_ ->
               let

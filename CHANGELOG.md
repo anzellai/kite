@@ -7,9 +7,13 @@
   each open and change and on `workspace/diagnostic/refresh`, and shows them
   with the pushed ones. A push no longer ends a `diagnostics` wait on such a
   server: the pull for the current copy does.
-- LSP: a `publishDiagnostics` for an older version of an open document is
-  dropped (rust-analyzer can send the one for the copy before an edit or an
-  undo after it, which put back a diagnostic the edit took away).
+- LSP: a `publishDiagnostics` older than the diagnostics Kite already has
+  for the document (a newer push or a pull answer) is dropped: rust-analyzer
+  can send the one for the copy before an edit or an undo after it, which put
+  back a diagnostic the edit took away. A push labelled with an older version
+  but newer than anything shown is kept (pylsp labels a lint with the version
+  from when it was asked for), and only a push for the current copy ends a
+  `diagnostics` wait.
 - LSP: Kite takes `workspace/semanticTokens/refresh`, so tokens that failed
   while the server loaded its workspace come once it is ready.
 - LSP: a "content modified" or "server cancelled" answer is sent again (three

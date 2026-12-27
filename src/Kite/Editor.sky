@@ -319,6 +319,7 @@ type alias DocSync =
     , lspVersion : Int
     , stamp : Int
     , path : String
+    , shownVersion : Int
     }
 
 type alias LspServer =
@@ -13532,6 +13533,7 @@ openOnServer key d m =
                                         , lspVersion = 1
                                         , stamp = d.version
                                         , path = d.path
+                                        , shownVersion = 0
                                         }
                                         s.docs
                             }
@@ -13849,30 +13851,75 @@ pushMarksFresh key path m =
             True
 
 
-{-| A push for an older copy of an open document: its `version` is below the
-version Kite last sent for that document. It is dropped, as an old pull answer
-is: rust-analyzer computes its diagnostics in the background, so the push for
-the copy before an edit (or an undo) can arrive after the edit, and would put
-back a diagnostic the edit took away. A push with no version is kept. -}
-pushIsStale : String -> String -> Encode.Value -> Model -> Bool
-pushIsStale key uri params m =
-    case Result.withDefault
-             Nothing
-             (Decode.decodeValue P.publishVersionDecoder params) of
+{-| A push to drop: its `version` is older than diagnostics Kite already has
+for that document (a newer push, or a pull answer). rust-analyzer computes its
+diagnostics in the background, so the push for the copy before an edit (or
+an undo) can arrive after the answer for the copy after it, and would put back
+a diagnostic the edit took away.
+
+A push that is older than the copy the server has, but newer than anything
+shown, is kept: pylsp lints the text it has when the lint runs but labels it
+with the version from when the lint was asked for, so such a push often holds
+the current text's diagnostics. It does not end a `diagnostics` wait (see
+`pushIsCurrent`); the push for the current copy does. A push with no version
+is kept. -}
+pushIsStale : String -> String -> Maybe Int -> Model -> Bool
+pushIsStale key uri version m =
+    case version of
 
         Just v ->
-            case Dict.get key m.lsp of
-
-                Just s ->
-                    List.any
-                        (\x -> x.uri == uri && v < x.lspVersion)
-                        (Dict.values s.docs)
-
-                Nothing ->
-                    False
+            List.any (\x -> v < x.shownVersion) (syncsOf key uri m)
 
         Nothing ->
             False
+
+
+{-| A push for the copy the server has now (or one with no version). -}
+pushIsCurrent : String -> String -> Maybe Int -> Model -> Bool
+pushIsCurrent key uri version m =
+    case version of
+
+        Just v ->
+            not (List.any (\x -> v < x.lspVersion) (syncsOf key uri m))
+
+        Nothing ->
+            True
+
+
+{-| The server's copies of the document at `uri` (one, or none). -}
+syncsOf : String -> String -> Model -> List DocSync
+syncsOf key uri m =
+    case Dict.get key m.lsp of
+
+        Just s ->
+            List.filter (\x -> x.uri == uri) (Dict.values s.docs)
+
+        Nothing ->
+            []
+
+
+{-| Note the version of the diagnostics now shown for the document at `uri`. -}
+noteShown : String -> String -> Maybe Int -> Model -> Model
+noteShown key uri version m =
+    case ( version, Dict.get key m.lsp ) of
+
+        ( Just v, Just s ) ->
+            updateServer
+                { s
+                    | docs =
+                        Dict.map
+                            (\_ x ->
+                                if x.uri == uri then
+                                    { x | shownVersion = max x.shownVersion v }
+
+                                else
+                                    x)
+                            s.docs
+                }
+                m
+
+        _ ->
+            m
 
 
 {-| A file closed or its server went away: no diagnostics left for it. -}
@@ -13978,7 +14025,16 @@ onPulled key r v m =
                                     ( path, diags ) =
                                         toDiagnostics key sync.uri ds m
                                 in
-                                    setDiagnostics True True path diags m
+                                    setDiagnostics
+                                        True
+                                        True
+                                        path
+                                        diags
+                                        (noteShown
+                                            key
+                                            sync.uri
+                                            (Just r.lspVersion)
+                                            m)
 
                             Ok Nothing ->
                                 { m
@@ -14138,20 +14194,30 @@ onNotification key method params m =
             case Decode.decodeValue P.diagnosticsDecoder params of
 
                 Ok ( uri, ds ) ->
-                    if pushIsStale key uri params m then
-                        plain m
+                    let
+                        version =
+                            Result.withDefault
+                                Nothing
+                                (Decode.decodeValue
+                                    P.publishVersionDecoder
+                                    params)
+                    in
+                        if pushIsStale key uri version m then
+                            plain m
 
-                    else
-                        let
-                            ( path, diags ) = toDiagnostics key uri ds m
-                        in
-                            plain
-                                (setDiagnostics
-                                    False
-                                    (pushMarksFresh key path m)
-                                    path
-                                    diags
-                                    m)
+                        else
+                            let
+                                ( path, diags ) = toDiagnostics key uri ds m
+                                m2 = noteShown key uri version m
+                            in
+                                plain
+                                    (setDiagnostics
+                                        False
+                                        (pushMarksFresh key path m
+                                            && pushIsCurrent key uri version m)
+                                        path
+                                        diags
+                                        m2)
 
                 Err _ ->
                     plain m
