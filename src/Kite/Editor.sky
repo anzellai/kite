@@ -435,7 +435,11 @@ type Effect
     | LspStop String
     | EditFile { path : String, edits : List TextEdit, encoding : String }
     | Later { ms : Int, msg : Msg }
-    | WriteRecover { file : String, text : String }
+    -- The text is a function, so it is made where the write runs, not in
+    -- `update`: a copy of a large buffer costs the whole text, and a key
+    -- must not wait for it (the terminal writes it on a Cmd, `kite mcp` on
+    -- its recovery writer).
+    | WriteRecover { file : String, text : () -> String }
     | RemoveRecover String
     | StatFiles (List { docId : Int, path : String, stamp : Stamp })
     | ReloadFile { docId : Int, path : String }
@@ -741,7 +745,7 @@ onInstanceFound found m =
                         Just
                             (WriteRecover
                                 { file = d.recoverAt
-                                , text = recoverText m2 d False
+                                , text = \_ -> recoverText m2 d False
                                 })
 
                     else
@@ -11394,7 +11398,9 @@ fileLoaded t loaded bootFiles m =
                 []
 
             else
-                [ WriteRecover { file = own, text = recoverText m doc False } ]
+                [ WriteRecover
+                      { file = own, text = \_ -> recoverText m doc False }
+                ]
     in
         ( m5
         , drops ++ marker ++ attach ++ hashEffects ++ editorConfigEffect m doc
@@ -11664,7 +11670,7 @@ recoverSync old m effects =
                            (\d ->
                                WriteRecover
                                    { file = d.recoverAt
-                                   , text = recoverText m d False
+                                   , text = \_ -> recoverText m d False
                                    })
                            cleaned
             m1 =
@@ -11735,7 +11741,7 @@ writeRecovery m =
                 (\d ->
                     WriteRecover
                         { file = recoverFileFor m d.path
-                        , text = recoverText m d True
+                        , text = \_ -> recoverText m d True
                         })
                 due
     in

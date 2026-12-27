@@ -57,6 +57,17 @@ type alias Session =
     , later : List { due : Int, msg : E.Msg }
     , input : Queue (Maybe String)
     , callDeadline : Int
+    , writer : Queue (Maybe RecoverJob)
+    , written : Queue (Maybe E.Msg)
+    , writing : Int
+    , inTimer : Bool
+    }
+
+{-| A write (`text`) or a delete (`Nothing`) of a file in the recovery store,
+for the recovery writer (see `recoverWriter`). -}
+type alias RecoverJob =
+    { file : String
+    , text : Maybe (() -> String)
     }
 
 
@@ -66,6 +77,9 @@ serve argv =
         boot <- Boot.load argv
         input <- Sync.newQueue 64
         _ <- Task.spawn (Task.loop (readInput input) ())
+        writer <- Sync.newQueue writerCap
+        written <- Sync.newQueue writerCap
+        _ <- Task.spawn (Task.loop (recoverWriter writer written) ())
         ( model0, effects ) = E.init boot
         s0 =
             { model = model0
@@ -75,6 +89,10 @@ serve argv =
             , later = []
             , input = input
             , callDeadline = 0
+            , writer = writer
+            , written = written
+            , writing = 0
+            , inTimer = False
             }
         s1 <- runEffects effects s0
         s2 <- settle s1
@@ -111,36 +129,40 @@ overdueMs =
 timers kept by the clock fire when they are due, as in the terminal, where
 the editor is idle between keys. -}
 waitInput : Session -> Task Error ( Maybe String, Session )
-waitInput s =
-    if List.isEmpty s.later then
-        Sync.pop s.input |> Task.map (\l -> ( Maybe.andThen identity l, s ))
+waitInput s0 =
+    let
+        s <- collectWrites s0
+    in
+        if List.isEmpty s.later then
+            Sync.pop s.input |> Task.map (\l -> ( Maybe.andThen identity l, s ))
 
-    else
-        let
-            now <- Time.now ()
-            s1 <- fireLater (now - overdueMs) s
-            due =
-                List.foldl (\t acc -> min t.due acc) (now + 60000) s1.later
-            -- The wait being over is an error (`Timeout`); a closed queue
-            -- (never, here) is `Ok Nothing`, read as end of input.
-            got <-
-                Sync.popWithin (max 0 (due - now)) s1.input |> Task.toResult
-        in
-            case got of
+        else
+            let
+                now <- Time.now ()
+                s1 <- fireLater (now - overdueMs) s
+                due =
+                    List.foldl (\t acc -> min t.due acc) (now + 60000) s1.later
+                -- The wait being over is an error (`Timeout`); a closed queue
+                -- (never, here) is `Ok Nothing`, read as end of input.
+                got <-
+                    Sync.popWithin (max 0 (due - now)) s1.input |> Task.toResult
+            in
+                case got of
 
-                Ok item ->
-                    Task.succeed ( Maybe.andThen identity item, s1 )
+                    Ok item ->
+                        Task.succeed ( Maybe.andThen identity item, s1 )
 
-                Err _ ->
-                    let
-                        now2 <- Time.now ()
-                        s2 <- fireLater now2 s1
-                    in
-                        waitInput s2
+                    Err _ ->
+                        let
+                            now2 <- Time.now ()
+                            s2 <- fireLater now2 s1
+                        in
+                            waitInput s2
 
 
 {-| Fire the timers kept by the clock that are due at `now` (or before), then
-settle what they asked for. -}
+settle what they asked for. No call waits for the recovery writes they ask
+for (`inTimer`, see `enqueueRecover`). -}
 fireLater : Int -> Session -> Task Error Session
 fireLater now s =
     let
@@ -154,9 +176,13 @@ fireLater now s =
                 s1 <-
                     applyMsgs
                         (List.map .msg due)
-                        { s | later = List.filter (\t -> t.due > now) s.later }
+                        { s
+                            | later = List.filter (\t -> t.due > now) s.later
+                            , inTimer = True
+                        }
+                s2 <- settle s1
             in
-                settle s1
+                Task.succeed { s2 | inTimer = False }
 
 
 {-| Workaround: `Io.readLine` returns `Ok ""` at end of input, the same as an
@@ -203,7 +229,11 @@ closeAll s0 =
     let
         -- The copies that still wait for their timer are written now: a
         -- buffer with unsaved changes must leave its copy.
-        s <- fireLater (List.foldl (\t acc -> max t.due acc) 0 s0.later) s0
+        s1 <- fireLater (List.foldl (\t acc -> max t.due acc) 0 s0.later) s0
+        -- Every write still on the recovery writer's queue ends first, so a
+        -- copy is on disk and no write puts a marker back after it is removed.
+        s <- awaitWrites s1
+        _ <- Sync.push Nothing s.writer |> Task.toResult
         markers =
             List.filterMap
                 (\d ->
@@ -334,6 +364,12 @@ runEffects effects s =
                 E.Quit _ ->
                     runEffects rest { s | model = quitNote s.model }
 
+                E.WriteRecover r ->
+                    enqueueRecover { file = r.file, text = Just r.text } rest s
+
+                E.RemoveRecover f ->
+                    enqueueRecover { file = f, text = Nothing } rest s
+
                 E.Suspend ->
                     runEffects
                         rest
@@ -379,10 +415,137 @@ deferred msg m =
     case msg of
 
         E.RecoverTick _ ->
-            List.any (\d -> Buffer.isLarge d.buffer) m.docs
+            hasLarge m
 
         _ ->
             False
+
+
+{-| A buffer is large: a long line, or more than 100,000 lines. -}
+hasLarge : Model -> Bool
+hasLarge m =
+    List.any (\d -> Buffer.isLarge d.buffer) m.docs
+
+
+-- ── The recovery writer ────────────────────────────────────────────
+{-| The capacity of the recovery writer's two queues. A session never has
+more than `writerCap // 2` jobs in flight (see `enqueueRecover`), so neither
+queue fills and the writer and the session never wait for each other. -}
+writerCap : Int
+writerCap =
+    64
+
+
+{-| Writes and deletes of the recovery store, one at a time and in order, on
+their own task. A copy of a large buffer costs the whole text (made here, see
+`WriteRecover`), so the session does not wait for it: a request that comes
+while the copy is written is answered at once. Each answer goes back on
+`done`; `Nothing` on `jobs` ends the writer, and it answers `Nothing`. -}
+recoverWriter : Queue (Maybe RecoverJob) -> Queue (Maybe E.Msg) -> () -> Task Error (Step () ())
+recoverWriter jobs done _ =
+    let
+        item <- Sync.pop jobs
+    in
+        case item of
+
+            Just (Just job) ->
+                let
+                    result <- runRecoverJob job
+                    _ <-
+                        Sync.push (Just (E.RecoverWritten job.file result)) done
+                            |> Task.toResult
+                in
+                    Task.succeed (Loop ())
+
+            _ ->
+                Sync.push Nothing done |> Task.toResult
+                    |> Task.map (\_ -> Done ())
+
+
+runRecoverJob : RecoverJob -> Task Error (Result Error ())
+runRecoverJob job =
+    case job.text of
+
+        Just text ->
+            Task.lazy text |> Task.andThen (Effects.writeRecover job.file)
+                |> Task.toResult
+
+        Nothing ->
+            -- A file already gone is not an error.
+            File.remove job.file |> Task.toResult |> Task.map (\_ -> Ok ())
+
+
+{-| Give a write or a delete to the recovery writer. A write asked for by a
+timer kept by the clock (the copy of a large buffer, see `deferred`) is not
+waited for: its answer comes back before a later request (`collectWrites`),
+and a request that comes meanwhile is answered at once. Any other write or
+delete is waited for, so the call's answer shows it on disk. -}
+enqueueRecover : RecoverJob -> List E.Effect -> Session -> Task Error Session
+enqueueRecover job rest s0 =
+    let
+        s1 <-
+            if s0.writing >= writerCap // 2 then
+                awaitWrites s0
+
+            else
+                Task.succeed s0
+        _ <- Sync.push (Just job) s1.writer
+        s2 = { s1 | writing = s1.writing + 1 }
+        s3 <-
+            if s2.inTimer then
+                collectWrites s2
+
+            else
+                awaitWrites s2
+    in
+        runEffects rest s3
+
+
+{-| Apply the answers of the recovery writer that are ready, without waiting. -}
+collectWrites : Session -> Task Error Session
+collectWrites s =
+    if s.writing <= 0 then
+        Task.succeed s
+
+    else
+        let
+            got <- Sync.popWithin 0 s.written |> Task.toResult
+        in
+            case got of
+
+                Ok (Just (Just msg)) ->
+                    let
+                        s1 <-
+                            applyMsgs [ msg ] { s | writing = s.writing - 1 }
+                    in
+                        collectWrites s1
+
+                _ ->
+                    Task.succeed s
+
+
+{-| Wait for every write and delete given to the recovery writer, and apply
+their answers. -}
+awaitWrites : Session -> Task Error Session
+awaitWrites s =
+    if s.writing <= 0 then
+        Task.succeed s
+
+    else
+        let
+            got <- Sync.pop s.written
+        in
+            case got of
+
+                Just (Just msg) ->
+                    let
+                        s1 <-
+                            applyMsgs [ msg ] { s | writing = s.writing - 1 }
+                    in
+                        awaitWrites s1
+
+                _ ->
+                    Task.succeed { s | writing = 0 }
 
 
 {-| The most characters of the selection the state shows. -}

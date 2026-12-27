@@ -61,9 +61,11 @@ not the size of the file. The `text` of the state's `selection` is its first
 2000 characters (the `buffer` tool gives all of it). The recovery copy of a
 large buffer (a line over 16 KiB, or more than 100,000 lines) is not written
 before a call answers. As in the terminal, it is written 1 second after the
-last change, while `kite mcp` waits for the next request. It is also written
-before a request when it is 2 seconds late, and at end of input. For a
-smaller buffer, the copy is on disk when the call answers.
+last change, while `kite mcp` waits for the next request, on a task of its
+own: a request that comes while it is written is answered at once. It is
+also written before a request when it is 2 seconds late, and at end of input
+(which waits for it). For a smaller buffer, the copy is on disk when the call
+answers.
 
 `:q`, `:q!`, `:qa`, `:wq` and `:x` do not end `kite mcp` (`:wq` and `:x`
 still write): the state says `quit`, and the message says to close a buffer

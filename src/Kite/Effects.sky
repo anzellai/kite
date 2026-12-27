@@ -50,7 +50,8 @@ perform effect =
 
         WriteRecover r ->
             Just
-                (writeRecover r.file r.text |> Task.toResult
+                (Task.lazy r.text |> Task.andThen (writeRecover r.file)
+                    |> Task.toResult
                     |> Task.map (RecoverWritten r.file))
 
         RemoveRecover file ->
