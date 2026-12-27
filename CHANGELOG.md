@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.3
 
 - `kite mcp` writes the recovery copy of a large buffer (a long line, or
   more than 100,000 lines) on its own task, and both front ends make the

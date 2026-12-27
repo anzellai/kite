@@ -4,7 +4,8 @@
    tests/bench/*_budget.py budgets) is run by a group of scripts/test.sh.
 2. CI runs every group of scripts/test.sh on Linux and macOS.
 3. The version in src/Kite/Version.sky is the newest CHANGELOG release with
-   `-dev` after it (a build from a checkout), and the release workflow
+   `-dev` after it (a build from a checkout), or the release itself on a
+   release commit (no `## Unreleased` section), and the release workflow
    refuses a tag with no CHANGELOG heading.
 
 Usage: python3 -B -I tests/e2e/test_lists.py
@@ -51,10 +52,13 @@ def main():
     changelog = read("CHANGELOG.md")
     released = re.findall(r"^## v(\d+\.\d+\.\d+)$", changelog, re.M)
     check(bool(released), "CHANGELOG.md has a release heading")
-    if released:
-        check(version == released[0] + "-dev",
-              f"src/Kite/Version.sky says {released[0]}-dev, after the newest release ({version!r})")
     headings = re.findall(r"^## (.+)$", changelog, re.M)
+    if released:
+        # A release commit (no Unreleased section) names its release; any
+        # other commit names the newest release with -dev after it.
+        want = released[0] if "Unreleased" not in headings else released[0] + "-dev"
+        check(version == want,
+              f"src/Kite/Version.sky says {want} ({version!r})")
     check(all(h == "Unreleased" or re.fullmatch(r"v\d+\.\d+\.\d+", h) for h in headings),
           "each CHANGELOG heading is a version or Unreleased")
     check(headings.count("Unreleased") <= 1 and (not "Unreleased" in headings or headings[0] == "Unreleased"),
