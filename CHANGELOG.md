@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `n` and `N` on a line over 100,000 characters search a window round the
+  cursor (it grows until it holds a whole match) instead of listing every
+  match of the line: eight `N` with `[0-9]+` on a 10 MB line took 16.6 s and
+  now take 8 ms. A pattern with `^`, `$`, `\b`, `\B`, `\A` or `\z` is still
+  searched in the whole line (#13).
+- The pair keys (`mm`, `mi(`, `ma(`, `md`, `mr`) pass over the lines that
+  have neither bracket with one string search a line: `ma(` with no pair on
+  200,000 lines took 0.74 s and now takes 0.14 s (#12).
 - LSP: Kite pulls diagnostics from a server that offers them
   (`textDocument/diagnostic`, rust-analyzer gives its own only that way), after
   each open and change and on `workspace/diagnostic/refresh`, and shows them
