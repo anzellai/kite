@@ -14,7 +14,7 @@
   outputs =
     { self, nixpkgs }:
     let
-      skyVersion = "0.35.0";
+      skyVersion = "0.35.1";
       goVersion = "1.27.5";
 
       # system -> release asset names and their SHA-256 (from the release
@@ -22,19 +22,19 @@
       platforms = {
         aarch64-darwin = {
           sky = "darwin-arm64";
-          skySha = "71007b017c432f69dc6533a2289c47100802777b1b18bd01ef199e8c6f1491dc";
+          skySha = "40bd5285ed8e0682aaac7ef9555f9ad340729d9fd279da67df7d62c5831dd4d1";
           go = "darwin-arm64";
           goSha = "fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0";
         };
         aarch64-linux = {
           sky = "linux-arm64";
-          skySha = "8ede6c2fa06d9c6db265027a16929ff32c24c94676230e291f0ccc0d26b18c1b";
+          skySha = "d60ad7244f3fc7f9a3a30a90d3437bb0887b447fb0fdcb4f01ac7e6d286ccdc1";
           go = "linux-arm64";
           goSha = "6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb";
         };
         x86_64-linux = {
           sky = "linux-x64";
-          skySha = "5096164446673e30cf6ddbe46764fcca09eda654affa8bd4bf8f45270bd454a7";
+          skySha = "19f7376fc9df7db9ef2dc07661c649e45ce03db3a68f0146dcc9c33ce5b63c9a";
           go = "linux-amd64";
           goSha = "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91";
         };
