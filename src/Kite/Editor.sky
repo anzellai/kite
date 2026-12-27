@@ -147,7 +147,8 @@ type alias Snap =
 and the SHA-256 of its bytes. The digest is "" until it is needed: a file
 read without a recovery file is not hashed on open. When the read was lossless
 the doc keeps a `DiskCopy` and `ensureDigest` hashes it on first need (a
-write, a recovery copy, a change of time or size on disk); otherwise (mixed
+write, a change of time or size on disk), but a recovery copy has it hashed
+on a task (`HashCopy`, see `writeRecovery`); otherwise (mixed
 line endings, an empty file) the bytes are hashed just after the first screen
 (`HashText`). -}
 type alias Stamp =
@@ -444,6 +445,7 @@ type Effect
     | StatFiles (List { docId : Int, path : String, stamp : Stamp })
     | ReloadFile { docId : Int, path : String }
     | HashText { docId : Int, mtime : Int, size : Int, text : String }
+    | HashCopy { docId : Int, mtime : Int, size : Int, copy : DiskCopy }
     | LookupInstance
     | ReadHistory String
     | WriteHistory { file : String, text : String, entry : String, tag : String }
@@ -2702,7 +2704,21 @@ step msg m =
             List.foldl onDiskStat ( m, [] ) stats
 
         DiskHashed h ->
-            plain (onDiskHashed h m)
+            let
+                m1 = onDiskHashed h m
+                -- A copy that waited for this digest (`writeRecovery`).
+                waited =
+                    List.any
+                        (\d ->
+                            d.id == h.docId && needsRecover m1 d
+                                && Maybe.map .digest d.disk == Just h.digest)
+                        m1.docs
+            in
+                if waited && m1.instanceKnown && h.digest /= "" then
+                    writeRecovery m1
+
+                else
+                    plain m1
 
         InstanceFound found ->
             onInstanceFound found m
@@ -11712,7 +11728,7 @@ recoverSync old m effects =
         in
             if shell && m1.instanceKnown && List.any (needsRecover m1) m1.docs then
                 let
-                    ( m2, writes ) = writeRecovery m1
+                    ( m2, writes ) = writeRecoveryWith True m1
                 in
                     ( m2, removals ++ writes )
 
@@ -11730,12 +11746,33 @@ recoverSync old m effects =
                 ( m1, removals )
 
 
-{-| Write this instance's copy of every buffer that needs one. -}
+{-| Write this instance's copy of every buffer that needs one, after 1 s
+with no change (`RecoverTick`). The header carries the digest of the file on
+disk. When it is not known yet (a lossless read keeps a `DiskCopy`), this
+update does not hash the read: a key waits for the update, and hashing the
+copy of a 10 MB line here held a key 12 to 19 ms (#19). A `HashCopy` task
+hashes it, and the copy is written when the digest comes (`DiskHashed`). -}
 writeRecovery : Model -> ( Model, List Effect )
 writeRecovery m =
+    writeRecoveryWith False m
+
+
+{-| `writeRecovery`; `now` hashes a pending digest in this update and writes
+every copy at once (before a shell command runs). -}
+writeRecoveryWith : Bool -> Model -> ( Model, List Effect )
+writeRecoveryWith now m =
     let
-        -- The header carries the digest of the file on disk.
-        due = List.map ensureDigest (List.filter (needsRecover m) m.docs)
+        needing = List.filter (needsRecover m) m.docs
+        pending d =
+            case ( d.disk, d.diskCopy ) of
+
+                ( Just st, Just _ ) ->
+                    st.digest == "" && not now
+
+                _ ->
+                    False
+        due =
+            List.map ensureDigest (List.filter (\d -> not (pending d)) needing)
         writes =
             List.map
                 (\d ->
@@ -11744,6 +11781,23 @@ writeRecovery m =
                         , text = \_ -> recoverText m d True
                         })
                 due
+        hashCopies =
+            List.filterMap
+                (\d ->
+                    case ( d.disk, d.diskCopy ) of
+
+                        ( Just st, Just c ) ->
+                            Just
+                                (HashCopy
+                                    { docId = d.id
+                                    , mtime = st.mtime
+                                    , size = st.size
+                                    , copy = c
+                                    })
+
+                        _ ->
+                            Nothing)
+                (List.filter pending needing)
     in
         ( { m
               | docs =
@@ -11763,7 +11817,7 @@ writeRecovery m =
                                   d)
                       m.docs
           }
-        , writes
+        , writes ++ hashCopies
         )
 
 
@@ -12081,7 +12135,12 @@ onDiskHashed h m =
 
                 Just st ->
                     if st.digest == "" && st.mtime == h.mtime && st.size == h.size then
-                        setDoc { d | disk = Just { st | digest = h.digest } } m
+                        setDoc
+                            { d
+                                | disk = Just { st | digest = h.digest }
+                                , diskCopy = Nothing
+                            }
+                            m
 
                     else
                         m

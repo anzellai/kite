@@ -7,6 +7,11 @@ Before, `gg=G` on 1,000,000 lines took 29.6 s (each line looked at the 400
 lines above it twice), and `>G` / `gUG` about 3.2 s.
 The file is C: blocks in blocks, so `=` has real work on every line. A plain
 text file is timed too (`=` leaves it as it is).
+
+The C language server is turned off (kite.toml `[lsp.c] enabled = false`), as
+in scroll_budget.py: the budget is Kite's, and clangd parsing the 1,000,000
+lines on the same cores made `gg=G` take 5.6 s once on a 3-core macOS runner
+where it takes 2.3 to 3.0 s (#19).
 """
 import os
 import shutil
@@ -65,7 +70,7 @@ def main():
             for i in range(LINES):
                 f.write(f"line {i} alpha beta gamma\n")
         with open(os.path.join(d, "kite.toml"), "w") as f:
-            f.write("")
+            f.write("[lsp.c]\nenabled = false\n")
         for name in ["big.c", "big.txt"]:
             k = Kite(binary, d, files=[name], config=os.path.join(d, "kite.toml"), size="30x100")
             k.state()

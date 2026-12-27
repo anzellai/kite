@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- The first recovery copy of a buffer read without a digest no longer hashes
+  the file's text in the key's update: a task hashes it and the copy is
+  written when the digest comes. On a 10 MB line a key that came at that
+  moment waited 12 to 19 ms on a laptop (#19).
+- The long-line budget takes the median of nine `A` keys, as it does for
+  every other key: one sample took 50.1 ms once on a macOS runner while the
+  median stays at 2 to 7 ms. Under CPU load the scheduler holds any one key
+  40 to 60 ms, with no garbage collection near it, so one sample does not
+  measure a key (#19).
+- The range operator, scan and `type` budgets turn the language server off,
+  as the scroll budget does: clangd parsing the 1,000,000-line C file on the
+  same cores made `gg=G` take 5.6 s once on a 3-core macOS runner, where it
+  takes 2.3 to 3.0 s (#19).
+
 ## v0.1.3
 
 - `kite mcp` writes the recovery copy of a large buffer (a long line, or

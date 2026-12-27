@@ -138,7 +138,11 @@ def run(binary, name, text, cases, report, name_="f.txt", budget=BUDGET_MS):
     try:
         with open(os.path.join(d, name_), "w") as f:
             f.write(text)
-        k = Kite(binary, d, files=[name_], size="30x120")
+        # No language server: the budget is Kite's own (#19).
+        cfg = os.path.join(d, "kite.toml")
+        with open(cfg, "w") as f:
+            f.write("[lsp.python]\nenabled = false\n")
+        k = Kite(binary, d, files=[name_], size="30x120", config=cfg)
         k.state()
         for label, setup, keys, check in cases:
             k.keys("<esc>")
