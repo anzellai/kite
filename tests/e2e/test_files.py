@@ -196,6 +196,64 @@ def recovery_store_is_private_and_one_file_per_instance():
 
 
 @test
+def a_key_during_the_copy_of_a_large_buffer_is_answered_at_once():
+    """The recovery copy of a large buffer (here 100,010 lines) is written on
+    its own task, after 1 s with no change. A key that comes while the copy is
+    written is answered at once; before, the session wrote the copy itself and
+    the key waited for the whole write (375 ms once on a Linux runner, with a
+    1,000,000-line file). The copy's temporary file is a FIFO here, so the
+    write cannot end until the test reads it: the key must be answered while
+    the write is still under way. Then the copy reads back whole."""
+    import select
+    import threading
+    c = Ctx(files=())
+    put(c, "big.txt", "x\n" * 100010)
+    with c as k:
+        k.call("open", path="big.txt")
+        files = k.recovery_files()
+        eq(len(files), 1, "the open marker")
+        tmp = os.path.join(k.recover_dir, files[0] + ".tmp")
+        os.mkfifo(tmp, 0o600)
+        # Open the reading end now (it does not wait), so the copy's open of
+        # the FIFO does not wait either; its write then fills the pipe and
+        # waits until the test reads.
+        fd = os.open(tmp, os.O_RDONLY | os.O_NONBLOCK)
+        k.keys("xd")
+        time.sleep(1.5)  # the copy's timer (1 s) fires: its write waits on the FIFO
+        got = {}
+
+        def send():
+            try:
+                got["state"] = k.keys("j")
+            except Exception as e:  # noqa: BLE001
+                got["error"] = e
+        t = threading.Thread(target=send)
+        t0 = time.perf_counter()
+        t.start()
+        t.join(5)
+        answered = not t.is_alive()
+        waited = (time.perf_counter() - t0) * 1000.0
+        # Read the FIFO, so the write ends (and the thread too, if it waits).
+        raw = b""
+        end = time.time() + 30
+        while time.time() < end:
+            if not select.select([fd], [], [], 0.2)[0]:
+                continue
+            chunk = os.read(fd, 65536)
+            if not chunk and raw:
+                break
+            raw += chunk
+        os.close(fd)
+        t.join(30)
+        assert answered, "a key during the copy's write was not answered in 5 s"
+        assert "error" not in got, got
+        assert waited < 2000, f"the key waited {waited:.0f} ms"
+        eq(got["state"]["cursor"]["line"], 2, "the key moved the cursor")
+        h, body = rec_header(raw), rec_body(raw)
+        eq((h["state"], body.count(b"\n")), ("copy", 100009), "the copy is the whole text (xd took one line)")
+
+
+@test
 def recovery_after_a_crash_is_offered_and_loaded():
     c = Ctx(files=())
     put(c, "r.txt", "one\ntwo\n")

@@ -9,6 +9,13 @@ and the change, never to the size of the file: before this guard, `keys "xd"`
 and `keys "ihello<esc>"` took 0.6 to 1.3 s on this file, because every call
 fired the queued timers (the recovery copy writes the whole text) and checked
 the file on disk.
+
+The recovery copy of the large buffer is written on its own task: a key that
+comes while the copy is made and written is answered at once. Before, the
+session made and wrote the 50 MB copy itself, so a key sent during the copy
+waited for all of it (375 ms once on a Linux runner). The last check sends
+`j` every few milliseconds right through a copy, so a key always lands inside
+it.
 """
 import os
 import shutil
@@ -45,6 +52,23 @@ CALLS = [
 ]
 
 
+def copy_stamp(k):
+    """The (name, mtime) of the recovery copy in the store, or None. A
+    `.tmp` file is a write still under way: the copy is in the store only
+    once it is renamed."""
+    for n in k.recovery_files():
+        if n.endswith(".tmp"):
+            continue
+        p = os.path.join(k.recover_dir, n)
+        try:
+            with open(p, "rb") as f:
+                if b"\nstate=copy\n" in f.read(4096):
+                    return (n, os.stat(p).st_mtime_ns)
+        except FileNotFoundError:
+            pass
+    return None
+
+
 def main():
     binary = os.path.abspath(sys.argv[1])
     d = tempfile.mkdtemp(prefix="kite-mcp-budget-")
@@ -76,13 +100,10 @@ def main():
         # The recovery copy of the large buffer is not written before a call
         # answers: it keeps its 1 s delay and is written while the session
         # waits for the next request, as in the terminal.
-        copy = False
+        copy = None
         for _ in range(60):
             time.sleep(0.1)
-            for n in k.recovery_files():
-                with open(os.path.join(k.recover_dir, n), "rb") as f:
-                    if b"\nstate=copy\n" in f.read(4096):
-                        copy = True
+            copy = copy_stamp(k)
             if copy:
                 break
         if not copy:
@@ -93,6 +114,25 @@ def main():
         print(f"  {'keys j (after idle)':<22} {ms:8.1f} ms")
         if ms > CALL_BUDGET_MS:
             bad.append(f"keys j after the idle copy took {ms:.0f} ms")
+        # Keys during the copy: a change, then `j` every 5 ms for 2.5 s. The
+        # copy starts 1 s after the change and takes tens of milliseconds or
+        # more, so some of the keys come while it is made and written.
+        k.keys("xd")
+        start = time.perf_counter()
+        worst = 0.0
+        sent = 0
+        while time.perf_counter() - start < 2.5:
+            t = time.perf_counter()
+            k.keys("j")
+            worst = max(worst, (time.perf_counter() - t) * 1000.0)
+            sent += 1
+            time.sleep(0.005)
+        print(f"  {'keys j (during copy)':<22} {worst:8.1f} ms (worst of {sent})")
+        after = copy_stamp(k)
+        if after is None or after == copy:
+            bad.append("no new recovery copy while the keys were sent")
+        if worst > CALL_BUDGET_MS:
+            bad.append(f"keys j during the idle copy took {worst:.0f} ms")
         if bad:
             print(f"FAIL (budget {CALL_BUDGET_MS} ms a call): " + "; ".join(bad))
             sys.exit(1)

@@ -191,7 +191,10 @@ perform effects model =
                               ++ [ Cmd.perform
                                        (guarded
                                            m.guard
-                                           (Effects.writeRecover r.file r.text)
+                                           (Task.lazy r.text
+                                               |> Task.andThen
+                                                      (Effects.writeRecover
+                                                          r.file))
                                            |> Task.toResult
                                            |> Task.map (E.RecoverWritten r.file))
                                        coreResult

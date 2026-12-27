@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `kite mcp` writes the recovery copy of a large buffer (a long line, or
+  more than 100,000 lines) on its own task, and both front ends make the
+  copy's text there, not in the key's update. A key that came while the copy
+  of a 1,000,000-line file was written waited for the whole copy: about
+  100 ms on a laptop and 375 ms once on a Linux runner. It now waits about
+  3 ms. Writes and deletes of the recovery store still run one at a time, in
+  order, and the end of input waits for them.
 - `n` and `N` on a line over 100,000 characters search a window round the
   cursor (it grows until it holds a whole match) instead of listing every
   match of the line: eight `N` with `[0-9]+` on a 10 MB line took 16.6 s and

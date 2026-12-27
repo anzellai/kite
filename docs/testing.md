@@ -150,7 +150,8 @@ The tests, by what they check:
    the built-in colouring.
 9. `tests/bench/mcp_budget.py`: each `kite mcp` call (`xd`, an insert, `j`,
    `state`, `screen`, `G`, `u`, `%`) on a file of 1,000,000 lines, within
-   100 ms, and the recovery copy written while the session waits.
+   100 ms, the recovery copy written while the session waits, and `j` sent
+   every 5 ms right through a copy, each answered within the budget.
 10. `tests/bench/long_scan_budget.py`: every key that scans a line (`w` `b`
    `e` `W` `B` `E` `f` `t` `F` `mm` `%` `*` `n` `N` `miw` `mi(` `mi'`, a
    search, `s`, `mip` `{` `}`, a large counted `j` with soft wrap) on a word
