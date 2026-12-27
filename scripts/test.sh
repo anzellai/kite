@@ -73,6 +73,7 @@ bench() {
   run "scan budget: a 5,000,000-character word, a 10 MB line, 1,000,000 lines (kite mcp)" python3 -B -I tests/bench/long_scan_budget.py kite-out/kite
   run "join budget: J over 500,000 lines (kite mcp)" python3 -B -I tests/bench/join_budget.py kite-out/kite
   run "range operator budget: gg=G, gg>G, gggUG over 1,000,000 lines (kite mcp)" python3 -B -I tests/bench/range_op_budget.py kite-out/kite
+  run "search and pair budget: n / N with a dense pattern on a 10 MB line, pair keys with no pair on 200,000 lines (kite mcp)" python3 -B -I tests/bench/search_pair_budget.py kite-out/kite
   run "type and call budget: 40,000 lines and 1 MB through type, the call limit (kite mcp)" python3 -B -I tests/bench/type_budget.py kite-out/kite
 }
 

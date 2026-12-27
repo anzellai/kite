@@ -106,6 +106,7 @@ scanFwd buf p s0 f =
         else
             scanFwdLoop
                 buf
+                (\_ -> False)
                 f
                 p.line
                 p.col
@@ -123,8 +124,8 @@ fwdWindow buf l col len =
         String.toList (Buffer.sliceLine l col (col + scanWindow) buf)
 
 
-scanFwdLoop : Buffer -> (Char -> s -> Step s) -> Int -> Int -> Int -> List Char -> s -> Maybe Pos
-scanFwdLoop buf f l col len cs s =
+scanFwdLoop : Buffer -> (String -> Bool) -> (Char -> s -> Step s) -> Int -> Int -> Int -> List Char -> s -> Maybe Pos
+scanFwdLoop buf skip f l col len cs s =
     case cs of
 
         c :: rest ->
@@ -134,28 +135,31 @@ scanFwdLoop buf f l col len cs s =
                     Just (pos l col)
 
                 Continue s2 ->
-                    scanFwdLoop buf f l (col + 1) len rest s2
+                    scanFwdLoop buf skip f l (col + 1) len rest s2
 
         [] ->
             if col > len then
-                if l + 1 >= Buffer.lineCount buf then
-                    Nothing
+                case nextLineFwd buf skip (l + 1) of
 
-                else
-                    let
-                        len2 = Buffer.lineLength (l + 1) buf
-                    in
-                        scanFwdLoop
-                            buf
-                            f
-                            (l + 1)
-                            0
-                            len2
-                            (fwdWindow buf (l + 1) 0 len2)
-                            s
+                    Just l2 ->
+                        let
+                            len2 = Buffer.lineLength l2 buf
+                        in
+                            scanFwdLoop
+                                buf
+                                skip
+                                f
+                                l2
+                                0
+                                len2
+                                (fwdWindow buf l2 0 len2)
+                                s
+
+                    Nothing ->
+                        Nothing
 
             else
-                scanFwdLoop buf f l col len (fwdWindow buf l col len) s
+                scanFwdLoop buf skip f l col len (fwdWindow buf l col len) s
 
 
 {-| Scan backward from `p` (included) until `f` says Found. Constant stack,
@@ -175,7 +179,14 @@ scanBwd buf p s0 f =
                 else
                     min p.col len
         in
-            scanBwdLoop buf f p.line c0 (bwdWindow buf p.line c0 len) s0
+            scanBwdLoop
+                buf
+                (\_ -> False)
+                f
+                p.line
+                c0
+                (bwdWindow buf p.line c0 len)
+                s0
 
 
 {-| Columns `c0` down to `c0 - scanWindow + 1`, last first; at the line end
@@ -191,8 +202,8 @@ bwdWindow buf l c0 len =
                 (Buffer.sliceLine l (max 0 (c0 + 1 - scanWindow)) (c0 + 1) buf))
 
 
-scanBwdLoop : Buffer -> (Char -> s -> Step s) -> Int -> Int -> List Char -> s -> Maybe Pos
-scanBwdLoop buf f l col cs s =
+scanBwdLoop : Buffer -> (String -> Bool) -> (Char -> s -> Step s) -> Int -> Int -> List Char -> s -> Maybe Pos
+scanBwdLoop buf skip f l col cs s =
     case cs of
 
         c :: rest ->
@@ -202,27 +213,111 @@ scanBwdLoop buf f l col cs s =
                     Just (pos l col)
 
                 Continue s2 ->
-                    scanBwdLoop buf f l (col - 1) rest s2
+                    scanBwdLoop buf skip f l (col - 1) rest s2
 
         [] ->
             if col < 0 then
-                if l - 1 < 0 then
-                    Nothing
+                case nextLineBwd buf skip (l - 1) of
 
-                else
-                    let
-                        len2 = Buffer.lineLength (l - 1) buf
-                    in
-                        scanBwdLoop buf f (l - 1) len2 [ '\n' ] s
+                    Just l2 ->
+                        scanBwdLoop
+                            buf
+                            skip
+                            f
+                            l2
+                            (Buffer.lineLength l2 buf)
+                            [ '\n' ]
+                            s
+
+                    Nothing ->
+                        Nothing
 
             else
                 scanBwdLoop
                     buf
+                    skip
                     f
                     l
                     col
                     (bwdWindow buf l col (Buffer.lineLength l buf))
                     s
+
+
+{-| The first line from `l` on that `skip` does not pass over, if any. A
+scan whose step function only acts on some characters (a bracket match) skips
+the lines that have none of them with one string search a line, not one step
+a character. Constant stack. -}
+nextLineFwd : Buffer -> (String -> Bool) -> Int -> Maybe Int
+nextLineFwd buf skip l =
+    if l >= Buffer.lineCount buf then
+        Nothing
+
+    else if skip (Buffer.get l buf) then
+        nextLineFwd buf skip (l + 1)
+
+    else
+        Just l
+
+
+{-| As `nextLineFwd`, from `l` down. -}
+nextLineBwd : Buffer -> (String -> Bool) -> Int -> Maybe Int
+nextLineBwd buf skip l =
+    if l < 0 then
+        Nothing
+
+    else if skip (Buffer.get l buf) then
+        nextLineBwd buf skip (l - 1)
+
+    else
+        Just l
+
+
+{-| `scanFwd` that passes over each later line for which `skip` is True (its
+characters and its line break are not given to `f`). -}
+scanFwdSkip : (String -> Bool) -> Buffer -> Pos -> s -> (Char -> s -> Step s) -> Maybe Pos
+scanFwdSkip skip buf p s0 f =
+    let
+        len = Buffer.lineLength p.line buf
+    in
+        if p.line >= Buffer.lineCount buf then
+            Nothing
+
+        else
+            scanFwdLoop
+                buf
+                skip
+                f
+                p.line
+                p.col
+                len
+                (fwdWindow buf p.line p.col len)
+                s0
+
+
+{-| `scanBwd` that passes over each earlier line for which `skip` is True. -}
+scanBwdSkip : (String -> Bool) -> Buffer -> Pos -> s -> (Char -> s -> Step s) -> Maybe Pos
+scanBwdSkip skip buf p s0 f =
+    if p.line < 0 || p.line >= Buffer.lineCount buf then
+        Nothing
+
+    else
+        let
+            len = Buffer.lineLength p.line buf
+            c0 =
+                if p.col < 0 then
+                    len
+
+                else
+                    min p.col len
+        in
+            scanBwdLoop buf skip f p.line c0 (bwdWindow buf p.line c0 len) s0
+
+
+{-| A line with neither bracket of a pair: a match scan passes over it. -}
+noBracketOf : Char -> Char -> String -> Bool
+noBracketOf open close line =
+    not (String.contains (String.fromChar open) line)
+        && not (String.contains (String.fromChar close) line)
 
 
 findFwd : Buffer -> Pos -> (Char -> Bool) -> Maybe Pos
@@ -520,7 +615,8 @@ toChar s =
 
 matchFwd : Char -> Char -> Buffer -> Pos -> Maybe Pos
 matchFwd open close buf from =
-    scanFwd
+    scanFwdSkip
+        (noBracketOf open close)
         buf
         from
         0
@@ -541,7 +637,8 @@ matchFwd open close buf from =
 
 matchBwd : Char -> Char -> Buffer -> Pos -> Maybe Pos
 matchBwd open close buf from =
-    scanBwd
+    scanBwdSkip
+        (noBracketOf open close)
         buf
         from
         0

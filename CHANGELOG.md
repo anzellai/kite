@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `n` and `N` on a line over 100,000 characters search a window round the
+  cursor (it grows until it holds a whole match) instead of listing every
+  match of the line: eight `N` with `[0-9]+` on a 10 MB line took 16.6 s and
+  now take 8 ms. A pattern with `^`, `$`, `\b`, `\B`, `\A` or `\z` is still
+  searched in the whole line (#13).
+- The pair keys (`mm`, `mi(`, `ma(`, `md`, `mr`) pass over the lines that
+  have neither bracket with one string search a line: `ma(` with no pair on
+  200,000 lines took 0.74 s and now takes 0.14 s (#12).
 - LSP: Kite follows `$/progress`. The MCP state lists each server's work in
   progress (`busy`), and an empty `gd` answer while the server still works
   (rust-analyzer indexing) says so, not just "no definition found".
