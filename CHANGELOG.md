@@ -11,6 +11,10 @@
   median stays at 2 to 7 ms. Under CPU load the scheduler holds any one key
   40 to 60 ms, with no garbage collection near it, so one sample does not
   measure a key (#19).
+- The range operator, scan and `type` budgets turn the language server off,
+  as the scroll budget does: clangd parsing the 1,000,000-line C file on the
+  same cores made `gg=G` take 5.6 s once on a 3-core macOS runner, where it
+  takes 2.3 to 3.0 s (#19).
 
 ## v0.1.3
 

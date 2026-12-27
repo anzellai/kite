@@ -51,8 +51,12 @@ def main():
             ("40,000 lines", "a.txt", "a\n" * 40000),
             ("1 MB Python file", "b.py", python_source(1_000_000)),
         ]
+        # No language server for b.py: the budget is Kite's own (#19).
+        no_lsp = os.path.join(d, "no-lsp.toml")
+        with open(no_lsp, "w") as f:
+            f.write("[lsp.python]\nenabled = false\n")
         for label, name, text in cases:
-            k = Kite(binary, d, files=[name], size="40x120")
+            k = Kite(binary, d, files=[name], size="40x120", config=no_lsp)
             try:
                 t0 = time.perf_counter()
                 k.call("type", text=text)
