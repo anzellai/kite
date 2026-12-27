@@ -1339,6 +1339,81 @@ digestTests =
                       , ( (E.currentDoc other).diskChanged, reloads otherEffs )
                       ))
     , Test.test
+          "the first recovery copy hashes the read on a task, not in the update a key waits for (#19)"
+          (\_ ->
+              let
+                  ( m0, _ ) = loadedNoDigest "a\nb\n"
+                  ( m1, _ ) =
+                      press
+                          "iz<esc>"
+                          { m0 | recoverDir = "/r", instanceKnown = True }
+                  ( m2, tickEffs ) =
+                      E.update (RecoverTick m1.recoverToken) m1
+                  copiesOf effs =
+                      List.filterMap
+                          (\e ->
+                              case e of
+
+                                  HashCopy h ->
+                                      Just
+                                          ( h.mtime
+                                          , h.size
+                                          , Crypto.sha256
+                                                (Buffer.toTextWith
+                                                    h.copy.crlf
+                                                    h.copy.finalNewline
+                                                    h.copy.buffer)
+                                          )
+
+                                  _ ->
+                                      Nothing)
+                          effs
+                  textsOf effs =
+                      List.filterMap
+                          (\e ->
+                              case e of
+
+                                  WriteRecover w ->
+                                      Just (w.text ())
+
+                                  _ ->
+                                      Nothing)
+                          effs
+                  digest = Crypto.sha256 "a\nb\n"
+                  ( m3, hashedEffs ) =
+                      E.update
+                          (DiskHashed
+                              { docId = (E.currentDoc m2).id
+                              , mtime = 100
+                              , size = 4
+                              , digest = digest
+                              })
+                          m2
+              in
+                  -- The tick leaves the digest unknown and asks a task for
+                  -- it; the copy is written when it comes, with the digest
+                  -- in its header.
+                  Test.equal
+                      ( ( Just "", [ ( 100, 4, digest ) ], [] )
+                      , ( Just digest, True, [ True ] )
+                      )
+                      ( ( Maybe.map .digest (diskOf m2)
+                        , copiesOf tickEffs
+                        , textsOf tickEffs
+                        )
+                      , ( Maybe.map .digest (diskOf m3)
+                        , Maybe.map (\_ -> ()) (E.currentDoc m3).diskCopy
+                              == Nothing
+                        , List.map
+                              (\t ->
+                                  String.contains
+                                      ("digest=" ++ digest ++ "\n")
+                                      t
+                                      && String.endsWith "--\nza\nb\n" t)
+                              (textsOf hashedEffs)
+                        )
+                      ))
+    , Test.test
           "a read with mixed line endings asks for the hash of the bytes it read"
           (\_ ->
               let

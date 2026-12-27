@@ -16,6 +16,13 @@ run is about 20 MB (the line itself and its pieces); RSS is 240-300 MB
 because the Sky runtime sets GOGC=400 (the heap may grow to five times the
 live size before a collection), so the RSS budget is 400 MB: far under the
 old figure, with room for the collector's timing.
+
+Every key budget is on the median of its samples, `A` too (nine times from
+the start of the line). One sample is not a measure of a key: on a shared
+runner the scheduler can hold any key 40-60 ms while the median stays at
+4-7 ms. `A` was one sample, and took 50.1 ms once on a macOS runner (#19);
+the same stall came back locally under CPU load for `l`, `w`, `a` and `z` as
+well, with no collection near it.
 """
 import os
 import shutil
@@ -35,6 +42,7 @@ OPEN_BUDGET_MS = round(1500 * SCALE, 2)
 KEY_BUDGET_MS = round(15 * SCALE, 2)
 WRITE_BUDGET_MS = round(1500 * SCALE, 2)
 RSS_BUDGET_MB = 400
+APPENDS = 9
 
 
 def make(path):
@@ -66,7 +74,14 @@ def main():
             k.key(b"\x1b")
             time.sleep(0.2)
             k.drain()
-            end_move = k.key(b"A")
+            # `A` from the start of the line, nine times: its median is
+            # budgeted, as every other key's is (#19).
+            appends = []
+            for _ in range(APPENDS):
+                k.key(b"0")
+                appends.append(k.key(b"A"))
+                k.key(b"\x1b")
+            k.key(b"A")
             end = [k.key(b"z") for _ in range(15)]
             k.key(b"\x1b")
             time.sleep(0.2)
@@ -85,9 +100,10 @@ def main():
             print("FAIL: the written file is wrong:", len(data), data[:40], data[-40:])
             sys.exit(1)
         move, typ_s, typ_e = statistics.median(moves), statistics.median(start), statistics.median(end)
+        end_move = statistics.median(appends)
         print(
             f"one line of {size / 1e6:.1f} MB: open {open_ms:.0f} ms (budget {OPEN_BUDGET_MS}); "
-            f"move p50 {move:.2f} ms, type at start p50 {typ_s:.2f} ms, A {end_move:.1f} ms, "
+            f"move p50 {move:.2f} ms, type at start p50 {typ_s:.2f} ms, A p50 {end_move:.2f} ms (max {max(appends):.1f}), "
             f"type at end p50 {typ_e:.2f} ms (budget {KEY_BUDGET_MS}); "
             f":w {write_ms:.0f} ms (budget {WRITE_BUDGET_MS}); RSS {mem:.0f} MB (budget {RSS_BUDGET_MB})"
         )

@@ -114,6 +114,25 @@ perform effect =
                             , digest = Crypto.sha256 h.text
                             }))
 
+        HashCopy h ->
+            -- The digest of a lossless read, from the buffer as it was read
+            -- (see `writeRecovery`): written out and hashed on this task,
+            -- never in the update a key waits for.
+            Just
+                (Task.lazy
+                    (\_ ->
+                        DiskHashed
+                            { docId = h.docId
+                            , mtime = h.mtime
+                            , size = h.size
+                            , digest =
+                                Crypto.sha256
+                                    (Buffer.toTextWith
+                                        h.copy.crlf
+                                        h.copy.finalNewline
+                                        h.copy.buffer)
+                            }))
+
         RunShell r ->
             Just
                 (Process.command r.program |> Process.withArgs r.args
