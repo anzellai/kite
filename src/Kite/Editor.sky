@@ -7566,69 +7566,243 @@ matcher needle =
 findText : Bool -> String -> Buffer -> Pos -> Maybe ( ( Pos, Int ), Bool )
 findText forward needle buf from =
     let
-        find = matcher needle
+        f = { find = matcher needle, windowed = windowSafe needle }
     in
         if forward then
-            findTextFwd find buf from False from.line
+            findTextFwd f buf from False from.line
 
         else
-            findTextBwd find buf from False from.line
+            findTextBwd f buf from False from.line
+
+{-| How a search looks in one line: `find` gives the matches of a text, and
+`windowed` says whether a slice of a long line may be searched in place of the
+whole line (see `longLine`). -}
+type alias Finder =
+    { find : String -> List ( Int, Int )
+    , windowed : Bool
+    }
+
+
+{-| A line longer than this is searched in windows round the cursor, not as a
+whole: a dense pattern (`[0-9]+`) on a line of megabytes has millions of
+matches, and listing them all for one `n` or `N` took about 0.45 s a step. -}
+longLine : Int
+longLine =
+    100000
+
+
+{-| The first window of a long-line search, in code points. It grows eight
+times over until it holds a whole match, or the line ends. -}
+searchWindow : Int
+searchWindow =
+    4096
+
+
+{-| A pattern whose matches do not depend on where the text starts or ends:
+no `^`, `$`, `\b`, `\B`, `\A` or `\z`. A slice of a line gives the same
+matches inside it as the whole line, except at its two edges, which the window
+search does not trust (it grows the window instead). -}
+windowSafe : String -> Bool
+windowSafe needle =
+    case Regex.fromString needle of
+
+        Ok _ ->
+            not
+                (List.any
+                    (\t -> String.contains t needle)
+                    [ "^", "$", "\\b", "\\B", "\\A", "\\z" ])
+
+        Err _ ->
+            True
+
+
+{-| The first match in line `i` that starts at column `a` or after, as
+(column, length). -}
+firstFrom : Finder -> Buffer -> Int -> Int -> Maybe ( Int, Int )
+firstFrom f buf i a =
+    let
+        len = Buffer.lineLength i buf
+    in
+        if f.windowed && len > longLine then
+            firstFromWindow f buf i a len searchWindow
+
+        else
+            List.head
+                (List.filter (\( c, _ ) -> c >= a) (f.find (Buffer.get i buf)))
+
+
+{-| `firstFrom` on a long line: search `a - w` .. `a + w`, and take the first
+match that starts at `a` or after. The search starts `w` before `a`, so a
+match that starts before `a` and runs over it is seen whole and skipped, as
+in a search of the whole line. A match at the left edge of the window may be
+part of an earlier one, so it counts only at the line start, and a match that
+reaches the right edge may go on past it: either way, and when the window has
+no match, the window grows eight times over and the search runs again, until
+the line ends. -}
+firstFromWindow : Finder -> Buffer -> Int -> Int -> Int -> Int -> Maybe ( Int, Int )
+firstFromWindow f buf i a len w =
+    if a >= len then
+        Nothing
+
+    else
+        let
+            a0 = max 0 (a - w)
+            b = min len (a + w)
+            found =
+                List.head
+                    (List.filter
+                        (\( x, _ ) -> a0 + x >= a && (x > 0 || a0 == 0))
+                        (f.find (Buffer.sliceLine i a0 b buf)))
+        in
+            case found of
+
+                Just ( x, l ) ->
+                    if a0 + x + l >= b && b < len then
+                        firstFromWindow f buf i a len (w * 8)
+
+                    else
+                        Just ( a0 + x, l )
+
+                Nothing ->
+                    if b >= len then
+                        Nothing
+
+                    else
+                        firstFromWindow f buf i a len (w * 8)
+
+
+{-| The last match in line `i` that starts before column `c`, as (column,
+length). -}
+lastBefore : Finder -> Buffer -> Int -> Int -> Maybe ( Int, Int )
+lastBefore f buf i c =
+    let
+        len = Buffer.lineLength i buf
+    in
+        if f.windowed && len > longLine then
+            lastBeforeWindow f buf i (min c len) len searchWindow
+
+        else
+            List.head
+                (List.reverse
+                    (List.filter (\( x, _ ) -> x < c) (f.find (Buffer.get i buf))))
+
+
+{-| `lastBefore` on a long line: search `c - w` .. `c + w`, and take the last
+match that starts before `c`. A match that starts at the left edge of the
+window may be part of an earlier one, so it counts only at the line start; a
+match that reaches the right edge may go on past it. Either way the window
+grows and the search runs again. -}
+lastBeforeWindow : Finder -> Buffer -> Int -> Int -> Int -> Int -> Maybe ( Int, Int )
+lastBeforeWindow f buf i c len w =
+    let
+        a = max 0 (c - w)
+        b = min len (c + w)
+        found =
+            List.head
+                (List.reverse
+                    (List.filter
+                        (\( x, _ ) -> a + x < c && (x > 0 || a == 0))
+                        (f.find (Buffer.sliceLine i a b buf))))
+        whole = a == 0 && b == len
+    in
+        case found of
+
+            Just ( x, l ) ->
+                if a + x + l >= b && b < len && not whole then
+                    lastBeforeWindow f buf i c len (w * 8)
+
+                else
+                    Just ( a + x, l )
+
+            Nothing ->
+                if whole then
+                    Nothing
+
+                else
+                    lastBeforeWindow f buf i c len (w * 8)
 
 
 {-| The first match at line `i` or after (then from the top, `wrapped`, up to
 the start line). Top-level and tail-recursive: constant stack over any
 number of lines. -}
-findTextFwd : (String -> List ( Int, Int )) -> Buffer -> Pos -> Bool -> Int -> Maybe ( ( Pos, Int ), Bool )
-findTextFwd find buf from wrapped i =
+findTextFwd : Finder -> Buffer -> Pos -> Bool -> Int -> Maybe ( ( Pos, Int ), Bool )
+findTextFwd f buf from wrapped i =
     if not wrapped && i >= Buffer.lineCount buf then
-        findTextFwd find buf from True 0
+        findTextFwd f buf from True 0
 
     else if wrapped && i > from.line then
         Nothing
 
     else
         let
-            ok c =
-                if wrapped then
-                    i /= from.line || c <= from.col
+            hit =
+                if wrapped && i == from.line then
+                    -- Back on the start line: a match at or before the cursor.
+                    case firstFrom f buf i 0 of
+
+                        Just ( c, l ) ->
+                            if c <= from.col then
+                                Just ( c, l )
+
+                            else
+                                Nothing
+
+                        Nothing ->
+                            Nothing
+
+                else if i == from.line then
+                    firstFrom f buf i (from.col + 1)
 
                 else
-                    i /= from.line || c > from.col
+                    firstFrom f buf i 0
         in
-            case List.filter (\( c, _ ) -> ok c) (find (Buffer.get i buf)) of
+            case hit of
 
-                ( c, len ) :: _ ->
+                Just ( c, len ) ->
                     Just ( ( pos i c, len ), wrapped )
 
-                [] ->
-                    findTextFwd find buf from wrapped (i + 1)
+                Nothing ->
+                    findTextFwd f buf from wrapped (i + 1)
 
 
-findTextBwd : (String -> List ( Int, Int )) -> Buffer -> Pos -> Bool -> Int -> Maybe ( ( Pos, Int ), Bool )
-findTextBwd find buf from wrapped i =
+findTextBwd : Finder -> Buffer -> Pos -> Bool -> Int -> Maybe ( ( Pos, Int ), Bool )
+findTextBwd f buf from wrapped i =
     if not wrapped && i < 0 then
-        findTextBwd find buf from True (Buffer.lineCount buf - 1)
+        findTextBwd f buf from True (Buffer.lineCount buf - 1)
 
     else if wrapped && i < from.line then
         Nothing
 
     else
         let
-            ok c =
-                if wrapped then
-                    i /= from.line || c >= from.col
+            hit =
+                if wrapped && i == from.line then
+                    -- Back on the start line: a match at or after the cursor.
+                    case lastBefore f buf i (Buffer.lineLength i buf + 1) of
+
+                        Just ( c, l ) ->
+                            if c >= from.col then
+                                Just ( c, l )
+
+                            else
+                                Nothing
+
+                        Nothing ->
+                            Nothing
+
+                else if i == from.line then
+                    lastBefore f buf i from.col
 
                 else
-                    i /= from.line || c < from.col
+                    lastBefore f buf i (Buffer.lineLength i buf + 1)
         in
-            case List.reverse
-                     (List.filter (\( c, _ ) -> ok c) (find (Buffer.get i buf))) of
+            case hit of
 
-                ( c, len ) :: _ ->
+                Just ( c, len ) ->
                     Just ( ( pos i c, len ), wrapped )
 
-                [] ->
-                    findTextBwd find buf from wrapped (i - 1)
+                Nothing ->
+                    findTextBwd f buf from wrapped (i - 1)
 
 
 -- ── Insert mode ────────────────────────────────────────────────────

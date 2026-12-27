@@ -168,6 +168,12 @@ The tests, by what they check:
    unchanged frame is written again for the server's messages; a small file
    writes nothing for 10 s after its diagnostics.
 
+12a. `tests/bench/search_pair_budget.py`: eight `n` and eight `N` with
+   `[0-9]+` on a 10 MB line (a match every 6 characters), `N` over a run of
+   10,000 characters with no match, a 10,000-character match found whole,
+   `^` searched in the whole line, each within 300 ms; `ma(`, `mr([` and
+   `md{` with no pair on 200,000 lines within 300 ms, and `mi(` round
+   200,000 lines within 800 ms (issues #12 and #13).
 13. `tests/e2e/test_save_crash.py`: a SIGKILL at 24 points during the save of
    a 33 MB file leaves the old text or the new, whole, each time; on Linux
    (`strace`, required in CI with `KITE_REQUIRE_STRACE=1`) the system calls of
