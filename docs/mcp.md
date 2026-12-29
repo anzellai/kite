@@ -5,13 +5,13 @@ message per line on stdin/stdout, protocol version `2025-06-18`). Tools:
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `open` | `path` (`path:line[:col]` works; spaces and quotes are part of the path; a file of the whole name, colon and all, wins: [files.md](docs/files.md#names-with-a-colon); a directory opens the tree) | state |
+| `open` | `path` (`path:line[:col]` works; spaces and quotes are part of the path; a file of the whole name, colon and all, wins: [files.md](files.md#names-with-a-colon); a directory opens the tree) | state |
 | `keys` | `keys`, e.g. `"ggxd"` or `"<esc>:w<ret>"` | state |
 | `type` | `text` (inserted exactly, as one paste: a newline is a line break with no auto-indent, a tab is a tab, no auto-pairs, one undo step, in time linear in the text); optional `keys: true` types each character as a key instead (completion and signature help open; still no auto-indent) | state |
 | `paste` | `text`, pasted as a terminal (bracketed) paste: in Normal mode after the selection as `p` does (line-wise when the text ends with a newline), in Insert mode at the cursor; text over 1 MiB goes in as 1 MiB pieces, as a terminal delivers it, and is still one paste and one undo step | state |
 | `state` | | mode, file, cursor, selection, dirty, message, pending keys, count, warnings, picker, tree, buffers |
 | `buffer` | optional `start`, `end` (lines from 1) | text, as a write would put it in the file (CRLF breaks in a CRLF buffer) |
-| `screen` | optional `rows`, `cols` (the size stays set) | the rendered rows, cursor row/col/shape, and `styles`: the coloured spans of each row ([docs/highlighting.md](docs/highlighting.md#over-mcp)) |
+| `screen` | optional `rows`, `cols` (the size stays set) | the rendered rows, cursor row/col/shape, and `styles`: the coloured spans of each row ([docs/highlighting.md](highlighting.md#over-mcp)) |
 | `command` | `command`, e.g. `"sd foo bar"` | state |
 | `close` | optional `force` | state (closes the current buffer) |
 | `diagnostics` | optional `path`, `wait` (ms), `min`, `all` | the file's LSP diagnostics; `wait` waits for fresh ones; a `path` that is not open is an error (open it first) |
