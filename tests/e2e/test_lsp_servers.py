@@ -114,6 +114,13 @@ def goto_and_hover(p, keys, here, there, hover):
     eq(busy, [], "the server's work in progress has ended")
     p.k.keys(keys)
     s = p.k.keys("gd")
+    # rust-analyzer reports its work as several steps one after the other
+    # ("Roots Scanned" can start after the others ended), so an empty list
+    # above does not mean it is done; Kite then says the server is still
+    # working. Ask again while it says so, within the same bound.
+    while s["error"] and "still working" in s["message"] and time.time() < end:
+        time.sleep(0.5)
+        s = p.k.keys("gd")
     eq(s["error"], False, f"gd: {s['message']}")
     eq((s["file"], cur(s)), there, "gd opens the other file at the definition")
     s = p.k.keys("<C-o>")

@@ -169,3 +169,12 @@ Written first, each failing on main.
   without reading the pty, and its checks could pass with no lister ever started. The test now
   reads the pty while it waits, waits for the lister's child before Esc, and checks that no
   process of the fake lister (sh, fd, sleep) is left.
+- 2026-12-29: CI Linux then failed once in `test_lsp_servers.py` (rust-analyzer `gd`: "the
+  server is still working (Roots Scanned)"). The test waited until the server reported no work,
+  but rust-analyzer reports its work as steps one after the other, so a step could start after
+  the check. The test now asks `gd` again while Kite says the server is still working, within
+  the same 60 s bound. Not caused by this change; fixed here.
+- 2026-12-29: not written as planned: a pty test that `:q!` or a second `space f` stops the
+  lister. In the picker every key goes to the filter, so neither can be typed while it scans.
+  The unit test "a second picker stops the first lister", the replace-by-another-picker unit
+  test and the SIGTERM pty test cover those paths.
