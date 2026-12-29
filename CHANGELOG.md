@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## v0.1.4
 
+- Built with Sky 0.35.2, a security patch of the toolchain (flake.nix pins
+  it by SHA-256). No change to keys, options or `kite.toml`.
 - The first recovery copy of a buffer read without a digest no longer hashes
   the file's text in the key's update: a task hashes it and the copy is
   written when the digest comes. On a 10 MB line a key that came at that
