@@ -38,5 +38,6 @@ Only the latest release. `kite upgrade` installs it. See
 `tests/e2e/test_lists.py` (in CI) checks that `src/Kite/Version.sky` names the
 newest `CHANGELOG.md` release with `-dev` after it, or, on a release commit
 (no `## Unreleased` section), the release itself. It also checks that each
-heading is a version or `Unreleased`. The release workflow refuses a tag that has no
+heading is a version or `Unreleased`, and that `version` in `sky.toml` (the
+SBOM reads it) is the newest release. The release workflow refuses a tag that has no
 `## vX.Y.Z` heading in `CHANGELOG.md`.

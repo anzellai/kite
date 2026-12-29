@@ -76,7 +76,8 @@ See [docs/versions.md](docs/versions.md) for what a version number promises.
 `src/Kite/Version.sky` says the newest release with `-dev` after it (for
 example `0.1.3-dev`). The release commit adds the `## vX.Y.Z` heading to
 `CHANGELOG.md` (the `Unreleased` items move under it) and sets
-`src/Kite/Version.sky` to `X.Y.Z`. The first change after it adds
-`## Unreleased` again and sets `X.Y.Z-dev`. A `vX.Y.Z` tag then runs
+`src/Kite/Version.sky` and `version` in `sky.toml` to `X.Y.Z` (the SBOM
+reads `sky.toml`). The first change after it adds `## Unreleased` again and
+sets `X.Y.Z-dev` in `Version.sky`. A `vX.Y.Z` tag then runs
 `.github/workflows/release.yml`, which refuses a tag with no CHANGELOG
 heading. Only the maintainer tags a release.

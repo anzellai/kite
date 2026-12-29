@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.5
 
 - The file picker (`SPC f`, `SPC F`) and the grep picker (`SPC /`) open on
   the same frame as the key and fill while `fd` / `git ls-files` / `find` or
@@ -19,6 +19,8 @@
 - New tests: `tests/tui/picker_stream.py`, `tests/bench/picker_budget.py`
   (300,000 files), `tests/PickerTest.sky`, and lister tests in
   `tests/e2e/test_files.py`.
+- `kite mcp` and the release SBOM now state Kite's version. Both said
+  `0.1.0` in every release.
 
 ## v0.1.4
 
