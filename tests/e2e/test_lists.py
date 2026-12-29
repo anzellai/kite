@@ -7,6 +7,8 @@
    `-dev` after it (a build from a checkout), or the release itself on a
    release commit (no `## Unreleased` section), and the release workflow
    refuses a tag with no CHANGELOG heading.
+4. The version in sky.toml (the SBOM reads it) is the newest CHANGELOG
+   release.
 
 Usage: python3 -B -I tests/e2e/test_lists.py
 """
@@ -59,6 +61,10 @@ def main():
         want = released[0] if "Unreleased" not in headings else released[0] + "-dev"
         check(version == want,
               f"src/Kite/Version.sky says {want} ({version!r})")
+        # The SBOM of a release takes its version from sky.toml.
+        project = re.search(r'^version = "([^"]+)"$', read("sky.toml"), re.M)
+        check(project is not None and project.group(1) == released[0],
+              f"sky.toml says {released[0]} ({project and project.group(1)!r})")
     check(all(h == "Unreleased" or re.fullmatch(r"v\d+\.\d+\.\d+", h) for h in headings),
           "each CHANGELOG heading is a version or Unreleased")
     check(headings.count("Unreleased") <= 1 and (not "Unreleased" in headings or headings[0] == "Unreleased"),

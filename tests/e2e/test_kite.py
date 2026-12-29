@@ -73,6 +73,8 @@ def protocol_initialize_and_tools():
         r = k.initialize["result"]
         eq(r["protocolVersion"], "2025-06-18", "protocol")
         eq(r["serverInfo"]["name"], "kite", "server")
+        printed = subprocess.run([BINARY, "--version"], capture_output=True, text=True, check=True).stdout
+        eq("kite " + r["serverInfo"]["version"], printed.strip(), "server version")
         names = [t["name"] for t in k.request("tools/list")["result"]["tools"]]
         eq(sorted(names), sorted(["open", "keys", "type", "paste", "state", "buffer", "screen", "command", "close", "diagnostics"]), "tools")
         eq(k.request("ping")["result"], {}, "ping")

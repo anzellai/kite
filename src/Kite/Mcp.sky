@@ -37,6 +37,7 @@ import Kite.Picker as Picker
 import Kite.Render as Render
 import Kite.Selection as S
 import Kite.Tree as Tree
+import Kite.Version as Version
 
 
 protocolVersion : String
@@ -1123,7 +1124,9 @@ handleRequest id req model =
                               , ( "serverInfo"
                                 , Encode.object
                                       [ ( "name", Encode.string "kite" )
-                                      , ( "version", Encode.string "0.1.0" )
+                                      , ( "version"
+                                        , Encode.string Version.version
+                                        )
                                       ]
                                 )
                               , ( "instructions"
