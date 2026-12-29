@@ -61,6 +61,23 @@ def marker_pids(mark=MARK):
     return [int(x) for x in out.split()]
 
 
+def running(mark=MARK, timeout=5.0):
+    """True once a `sleep MARK` runs, waiting up to `timeout` seconds."""
+    end = time.time() + timeout
+    while not marker_pids(mark):
+        if time.time() > end:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def tree(d):
+    """The processes whose command names `d` or this run's mark, for a
+    failure message."""
+    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,command="], capture_output=True, text=True).stdout
+    return [line.strip() for line in out.splitlines() if d in line or MARK in line]
+
+
 def gone(mark=MARK, timeout=3.0):
     """True when no `sleep MARK` runs, waiting up to `timeout` seconds."""
     end = time.time() + timeout

@@ -163,3 +163,9 @@ Written first, each failing on main.
   58 ms / 78 MB -> 14 ms / 15 ms / 88 MB; 630k 1815 ms / 243 ms / 285 MB -> 8 ms / 15 ms /
   283 MB; 1M 777 ms / 287 ms / 291 MB -> 8 ms / 9 ms / 319 MB; 3.5M 7376 ms / 1301 ms /
   1948 MB -> 16 ms / 19 ms / 1780 MB.
+- 2026-12-29: CI macOS failed twice, each in a different test. `tests/tui/lsp_idle.py` once
+  (the last edit of a 120,000-line file did not reach pylsp; not reproduced in 3 local runs,
+  filed as #27). Then `picker_stream.py` "the lister waits in its child": the test slept
+  without reading the pty, and its checks could pass with no lister ever started. The test now
+  reads the pty while it waits, waits for the lister's child before Esc, and checks that no
+  process of the fake lister (sh, fd, sleep) is left.

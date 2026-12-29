@@ -44,9 +44,34 @@ def wait_title(k, want, timeout=10.0):
     return k.read_until(pred, timeout)
 
 
+def lister_running(k, timeout=5.0):
+    """True once the fake lister waits in its `sleep` child. The pty is read
+    meanwhile: Kite blocks on a full pty, and a blocked Kite starts nothing."""
+    end = time.time() + timeout
+    while time.time() < end:
+        if fakelister.marker_pids():
+            return True
+        k.read_until(lambda b: False, 0.1)
+    return False
+
+
+def no_lister(k, d, timeout=3.0):
+    """True once no process of the fake lister runs (the `sh`, the fake `fd`,
+    its `sleep`), reading the pty meanwhile."""
+    end = time.time() + timeout
+    while fakelister.tree(d):
+        if time.time() > end:
+            print("  still running:", fakelister.tree(d), flush=True)
+            return False
+        k.read_until(lambda b: False, 0.1)
+    return True
+
+
 def start(d, env):
     k = PtyKite(BINARY, [], d, rows=20, cols=80, env=env)
-    if not k.wait_frames(1, timeout=30):
+    # The status line shows once the editor is up: a key before it (on the
+    # "loading" frame) is dropped, so a test that typed then lost its key.
+    if not k.wait_frames(1, contains=b" NOR ", timeout=30):
         raise RuntimeError("kite never drew")
     k.drain()
     return k
@@ -66,9 +91,10 @@ def streams_and_filters(d, env):
         text = "\n".join(k.screen_text())
         check("b/cé.txt" in text, "a name split inside a UTF-8 character reads whole")
         check("d.txt" not in text, "a new name that does not match stays out")
+        check(lister_running(k), "the lister waits in its child")
         k.key(b"\r")
         check(title(k) is None, "Enter opens the match")
-        check(fakelister.gone(), "opening a file stops the lister and its child")
+        check(no_lister(k, d), "opening a file stops the lister and its child")
     finally:
         k.close()
         fakelister.reap()
@@ -79,13 +105,18 @@ def esc_stops(d, env, at_once):
     try:
         os.write(k.fd, b" f")
         if not at_once:
-            wait_title(k, (1, 1, True))
+            ok = lister_running(k)
+            check(ok, "the lister waits in its child before Esc")
+            if not ok:
+                print("  screen:", [x.rstrip() for x in k.screen_text() if x.strip()], flush=True)
+                print("  processes:", fakelister.tree(d), flush=True)
             k.drain()
         os.write(k.fd, b"\x1b")
         k.drain(quiet=0.3)
-        time.sleep(1.0)
+        # Long enough for a lister that was not stopped to reach its child.
+        k.read_until(lambda b: False, 2.0)
         what = "Esc at once after space f" if at_once else "Esc during the scan"
-        check(fakelister.gone() and not fakelister.marker_pids(), what + " leaves no lister process")
+        check(no_lister(k, d), what + " leaves no lister process")
         check(title(k) is None, what + " closes the picker")
     finally:
         k.close()
@@ -96,12 +127,14 @@ def sigterm_stops(d, env):
     k = start(d, env)
     try:
         os.write(k.fd, b" f")
-        wait_title(k, (1, 1, True))
-        time.sleep(1.0)
-        check(bool(fakelister.marker_pids()), "the lister waits in its child")
+        ok = lister_running(k)
+        check(ok, "the lister waits in its child")
+        if not ok:
+            print("  screen:", [x.rstrip() for x in k.screen_text() if x.strip()], flush=True)
+            print("  processes:", fakelister.tree(d), flush=True)
         k.signal(signal.SIGTERM)
         k.wait_exit(5.0)
-        check(fakelister.gone(), "a SIGTERM to Kite leaves no lister process")
+        check(no_lister(k, d), "a SIGTERM to Kite leaves no lister process")
     finally:
         k.close()
         fakelister.reap()
