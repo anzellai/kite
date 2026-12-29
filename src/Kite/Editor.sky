@@ -397,8 +397,6 @@ type alias Target =
 
 type Purpose
     = UserCommand String Target
-    | FilesPicker String
-    | GrepPicker String
     | SdReplace Target
     | ClipCopy
     | ClipPaste
@@ -452,6 +450,35 @@ type Effect
     | ListCompletion { token : Int, dir : String, prefix : String, lead : String }
     | ReadLines { token : Int, lines : List { path : String, line : Int } }
     | FindCommands (List String)
+    -- A picker's lister (fd / git / find, rg / grep): the front end spawns
+    -- it, sends its output as `ListerOutput` / `ListerError` and its end as
+    -- `ListerEnded`, and closes it (the whole process group) on `ListerStop`.
+    | ListerStart { id : Int
+, program : String
+, args : List String
+, env : List ( String, String )
+}
+    | ListerStop Int
+
+{-| What a picker's lister lists: files (NUL-separated paths) or grep
+matches (lines; the first names the format, see `grepItem`). -}
+type ListerKind
+    = ListFiles String
+    | ListGrep String
+
+{-| The lister that fills the open picker (its `source` is `id`). `rest` is
+the output after the last separator, still to complete; `err` the start of
+its stderr (at most `listerErrMax` bytes); `lost` is True when output was
+overwritten before it was read; `format` the grep format once its first line
+arrived (True for `vimgrep`). -}
+type alias Lister =
+    { id : Int
+    , kind : ListerKind
+    , rest : String
+    , err : String
+    , lost : Bool
+    , format : Maybe Bool
+    }
 
 {-| What a write expects to find on disk: anything (`:w!`, another path), the
 file as Kite last read or wrote it, or no file (a new buffer). -}
@@ -511,6 +538,10 @@ type Msg
     | CompletionListed Int (List { name : String, isDir : Bool })
     | LinesRead Int (List { path : String, line : Int, text : String })
     | CommandsFound (Dict String String)
+    | ListerOutput Int String Bool
+    | ListerError Int String
+    | ListerEnded Int (Result String Int)
+    | PickerStep
 
 type alias Model =
     { docs : List Doc
@@ -616,6 +647,10 @@ type alias Model =
     , blockFixed : Maybe BlockGeom
     , blockShape : Maybe BlockShape
     , blockReg : Maybe String
+    , lister : Maybe Lister
+    , listerSeq : Int
+    , pickerBudget : Int
+    , pickerStepping : Bool
     }
 
 {-| An Insert session that a block (`C-v`) started with `I`, `A` or `c`: on
@@ -942,6 +977,10 @@ init boot =
             , blockFixed = Nothing
             , blockShape = Nothing
             , blockReg = Nothing
+            , lister = Nothing
+            , listerSeq = 0
+            , pickerBudget = 0
+            , pickerStepping = False
             }
     in
         ( model
@@ -2540,8 +2579,11 @@ update msg model0 =
                 lineSelectNormalise blocked
         ( m4, semEffects ) =
             semanticCheck (scrollIntoView (snapSelection lined))
+        ( m5, stopEffects ) = stopOrphanLister m4
     in
-        ( m4, recoverEffects ++ effects ++ syncEffects ++ semEffects )
+        ( m5
+        , recoverEffects ++ effects ++ syncEffects ++ semEffects ++ stopEffects
+        )
 
 
 {-| Keep the selection's ends on cluster starts (a motion by code points may
@@ -2748,6 +2790,47 @@ step msg m =
 
         ShellDone purpose result ->
             onShellDone purpose result m
+
+        ListerOutput id data dropped ->
+            onListerOutput id data dropped m
+
+        ListerError id data ->
+            case m.lister of
+
+                Just l ->
+                    if l.id == id && String.length l.err < listerErrMax then
+                        plain
+                            { m
+                                | lister =
+                                    Just
+                                        { l
+                                            | err =
+                                                String.left
+                                                    listerErrMax
+                                                    (l.err ++ data)
+                                        }
+                            }
+
+                    else
+                        plain m
+
+                Nothing ->
+                    plain m
+
+        ListerEnded id result ->
+            onListerEnded id result m
+
+        PickerStep ->
+            let
+                m2 = { m | pickerStepping = False }
+            in
+                case m2.picker of
+
+                    Just p ->
+                        pickerRun p m2
+
+                    Nothing ->
+                        plain m2
 
         DirListed dir result ->
             case result of
@@ -6341,17 +6424,16 @@ runAction action m =
                     plain { m | mode = Prompt CommandPrompt, prompt = "" }
 
                 "file_picker" ->
-                    ( say "listing files…" m
-                    , [ filesEffect "files" m.tree.root ]
-                    )
+                    startLister (ListFiles "files") (filesLister m.tree.root) m
 
                 "file_picker_dir" ->
                     let
                         dir = dirOf d.path
                     in
-                        ( say "listing files…" m
-                        , [ filesEffect ("files in " ++ dir) dir ]
-                        )
+                        startLister
+                            (ListFiles ("files in " ++ dir))
+                            (filesLister dir)
+                            m
 
                 "grep" ->
                     plain { m | mode = Prompt GrepPrompt, prompt = "" }
@@ -9206,15 +9288,11 @@ onPaste raw m =
                 case m.picker of
 
                     Just p ->
-                        plain
-                            { m
-                                | picker =
-                                    Just
-                                        (Picker.setFilter
-                                            (p.filter
-                                                ++ String.replace "\n" " " text)
-                                            p)
-                            }
+                        pickerRun
+                            (Picker.setFilterWith
+                                (p.filter ++ String.replace "\n" " " text)
+                                p)
+                            m
 
                     Nothing ->
                         plain m
@@ -9801,9 +9879,10 @@ promptKeyBase kind k m =
                                    plain m2
 
                                else
-                                   ( say ("grep " ++ text ++ "…") m2
-                                   , [ grepEffect m2.tree.root text ]
-                                   )
+                                   startLister
+                                       (ListGrep text)
+                                       (grepLister m2.tree.root text)
+                                       m2
 
                            RenamePrompt ->
                                if String.trim text == "" then
@@ -11722,6 +11801,9 @@ recoverSync old m effects =
                             RunShell _ ->
                                 True
 
+                            ListerStart _ ->
+                                True
+
                             _ ->
                                 False)
                     effects
@@ -12308,29 +12390,16 @@ shellEffect purpose program args env stdin =
         }
 
 
-filesEffect : String -> String -> Effect
-filesEffect title dir =
-    shellEffect
-        (FilesPicker title)
-        "sh"
+{-| The file lister: fd, else `git ls-files` in a repository, else find. -}
+filesLister : String -> { program : String, args : List String, env : List ( String, String ) }
+filesLister dir =
+    { program = "sh"
+    , args =
         [ "-c"
         , "if command -v fd >/dev/null 2>&1; then fd --type f --hidden --exclude .git --print0 . \"$KITE_DIR\"; elif [ \"$KITE_DIR\" = . ] && git rev-parse >/dev/null 2>&1; then git ls-files -z; else find \"$KITE_DIR\" -type f -not -path '*/.git/*' -print0; fi"
         ]
-        [ ( "KITE_DIR", dir ) ]
-        ""
-
-
-{-| The lines of grep output and their format: the script prints `vimgrep`
-(rg: `path NUL line:col:text`) or `grep` (`path NUL line:text`) first. -}
-grepLines : String -> List ( Bool, String )
-grepLines out =
-    case String.lines out of
-
-        first :: rest ->
-            List.map (\l -> ( first == "vimgrep", l )) (nonEmpty rest)
-
-        [] ->
-            []
+    , env = [ ( "KITE_DIR", dir ) ]
+    }
 
 
 {-| One match of the grep picker. The path ends at the NUL byte, so a file
@@ -12375,16 +12444,304 @@ grepItem ( vim, line ) =
             Nothing
 
 
-grepEffect : String -> String -> Effect
-grepEffect dir pattern =
-    shellEffect
-        (GrepPicker pattern)
-        "sh"
+{-| The grep lister: rg, else grep. It prints the format first (see
+`listerItems`). -}
+grepLister : String -> String -> { program : String, args : List String, env : List ( String, String ) }
+grepLister dir pattern =
+    { program = "sh"
+    , args =
         [ "-c"
         , "if command -v rg >/dev/null 2>&1; then echo vimgrep; rg --vimgrep --null --smart-case --max-columns 300 --max-columns-preview -- \"$KITE_ARGS\" \"$KITE_DIR\"; else echo grep; grep -rnI --null -- \"$KITE_ARGS\" \"$KITE_DIR\"; fi"
         ]
-        [ ( "KITE_ARGS", pattern ), ( "KITE_DIR", dir ) ]
-        ""
+    , env = [ ( "KITE_ARGS", pattern ), ( "KITE_DIR", dir ) ]
+    }
+
+
+-- ── Pickers that a lister fills ────────────────────────────────────
+{-| The most stderr a lister keeps (its first line is shown). -}
+listerErrMax : Int
+listerErrMax =
+    4096
+
+
+listerTitle : ListerKind -> String
+listerTitle kind =
+    case kind of
+
+        ListFiles title ->
+            title
+
+        ListGrep pattern ->
+            "grep " ++ pattern
+
+
+{-| Open an empty picker at once and start the lister that fills it. A
+lister still running for an earlier picker is stopped first. -}
+startLister : ListerKind -> { program : String, args : List String, env : List ( String, String ) } -> Model -> ( Model, List Effect )
+startLister kind cmd m =
+    let
+        id = m.listerSeq + 1
+        stopOld =
+            case m.lister of
+
+                Just old ->
+                    [ ListerStop old.id ]
+
+                Nothing ->
+                    []
+    in
+        ( { m
+              | mode = Picking
+              , picker = Just (Picker.streaming (listerTitle kind) id)
+              , listerSeq = id
+              , lister =
+                  Just
+                      { id = id
+                      , kind = kind
+                      , rest = ""
+                      , err = ""
+                      , lost = False
+                      , format = Nothing
+                      }
+              , message = ""
+              , isError = False
+          }
+        , stopOld
+              ++ [ ListerStart
+                       { id = id
+                       , program = cmd.program
+                       , args = cmd.args
+                       , env = cmd.env
+                       }
+                 ]
+        )
+
+
+{-| The lister and its picker, when `id` is the current lister. -}
+currentLister : Int -> Model -> Maybe ( Lister, Picker )
+currentLister id m =
+    case ( m.lister, m.picker ) of
+
+        ( Just l, Just p ) ->
+            if l.id == id && p.source == id then
+                Just ( l, p )
+
+            else
+                Nothing
+
+        _ ->
+            Nothing
+
+
+{-| The items of complete pieces of lister output. For grep the first line
+names the format (`vimgrep`: rg's `path NUL line:col:text`, `grep`:
+`path NUL line:text`), and a trailing CR is dropped as `String.lines` does. -}
+listerItems : Lister -> List String -> ( Lister, List Picker.Item )
+listerItems l pieces =
+    case l.kind of
+
+        ListFiles _ ->
+            ( l
+            , List.map
+                  (\piece ->
+                      let
+                          path = normPath piece
+                      in
+                          { label = path, action = Picker.OpenAt path 0 0 })
+                  (nonEmpty pieces)
+            )
+
+        ListGrep _ ->
+            let
+                lines =
+                    List.map
+                        (\x ->
+                            if String.endsWith "\r" x then
+                                String.dropRight 1 x
+
+                            else
+                                x)
+                        pieces
+            in
+                case ( l.format, lines ) of
+
+                    ( Nothing, first :: rest ) ->
+                        let
+                            vim = first == "vimgrep"
+                        in
+                            ( { l | format = Just vim }
+                            , List.filterMap
+                                  (\x -> grepItem ( vim, x ))
+                                  (nonEmpty rest)
+                            )
+
+                    ( Just vim, _ ) ->
+                        ( l
+                        , List.filterMap
+                              (\x -> grepItem ( vim, x ))
+                              (nonEmpty lines)
+                        )
+
+                    ( Nothing, [] ) ->
+                        ( l, [] )
+
+
+listerSep : ListerKind -> String
+listerSep kind =
+    case kind of
+
+        ListFiles _ ->
+            "\u{0000}"
+
+        ListGrep _ ->
+            "\n"
+
+
+{-| A chunk of lister output: the complete pieces join the picker, the last
+(unfinished) piece waits in `rest`, so a name split across two chunks (even
+in the middle of a character) is read whole. -}
+onListerOutput : Int -> String -> Bool -> Model -> ( Model, List Effect )
+onListerOutput id data dropped m =
+    case currentLister id m of
+
+        Just ( l, p ) ->
+            let
+                parts = String.split (listerSep l.kind) (l.rest ++ data)
+                n = List.length parts
+                rest =
+                    Maybe.withDefault "" (List.head (List.drop (n - 1) parts))
+                ( l2, items ) =
+                    listerItems
+                        { l | rest = rest, lost = l.lost || dropped }
+                        (List.take (n - 1) parts)
+            in
+                pickerRun (Picker.append items p) { m | lister = Just l2 }
+
+        Nothing ->
+            plain m
+
+
+{-| The lister ended (its exit code, or why it stopped): the last piece
+joins, and the picker stays with its items or closes with what went wrong,
+as the pickers said before they streamed. -}
+onListerEnded : Int -> Result String Int -> Model -> ( Model, List Effect )
+onListerEnded id result m =
+    case currentLister id m of
+
+        Just ( l, p ) ->
+            let
+                ( l2, items ) = listerItems l [ l.rest ]
+                p2 = Picker.finish (Picker.append items p)
+                n = Picker.total p2
+                errLine = firstLine l2.err
+                closed =
+                    { m | lister = Nothing, picker = Nothing, mode = Normal }
+            in
+                if n == 0 then
+                    case l.kind of
+
+                        ListFiles title ->
+                            case result of
+
+                                Err reason ->
+                                    plain (fail ("files: " ++ reason) closed)
+
+                                Ok code ->
+                                    if code /= 0 then
+                                        plain
+                                            (fail ("files: " ++ errLine) closed)
+
+                                    else
+                                        plain
+                                            (fail
+                                                (title ++ ": nothing to pick")
+                                                closed)
+
+                        ListGrep pattern ->
+                            case result of
+
+                                Err reason ->
+                                    plain (fail ("grep: " ++ reason) closed)
+
+                                Ok code ->
+                                    if code == 1 || errLine == "" then
+                                        plain
+                                            (fail
+                                                ("no matches for " ++ pattern)
+                                                closed)
+
+                                    else
+                                        plain
+                                            (fail ("grep: " ++ errLine) closed)
+
+                else
+                    let
+                        ( m3, effs ) = pickerRun p2 { m | lister = Nothing }
+                        count = String.fromInt n
+                        note =
+                            if l2.lost then
+                                fail
+                                    (p2.title
+                                        ++ ": part of the list was lost (Kite read it too slowly); open the picker again")
+
+                            else
+                                case result of
+
+                                    Err reason ->
+                                        fail
+                                            (p2.title ++ ": " ++ reason ++ " ("
+                                                ++ count
+                                                ++ " listed)")
+
+                                    Ok _ ->
+                                        say (p2.title ++ ": " ++ count)
+                    in
+                        ( note m3, effs )
+
+        Nothing ->
+            plain m
+
+
+{-| Put the picker back after a change and test what waits for its filter:
+at most `pickerBudget` entries now (0: all), and a `PickerStep` later for
+the rest. `pickerStepping` keeps one step in flight; a step steps whatever
+picker is open when it arrives, so a new picker is never left waiting. -}
+pickerRun : Picker -> Model -> ( Model, List Effect )
+pickerRun p m =
+    let
+        p2 = Picker.step m.pickerBudget p
+        m2 = { m | picker = Just p2 }
+    in
+        if Picker.pending p2 && not m2.pickerStepping then
+            ( { m2 | pickerStepping = True }
+            , [ Later { ms = 0, msg = PickerStep } ]
+            )
+
+        else
+            plain m2
+
+
+{-| A lister whose picker closed or was replaced is stopped. `update` runs
+this after every message, so Esc, Enter or any other close stops it. -}
+stopOrphanLister : Model -> ( Model, List Effect )
+stopOrphanLister m =
+    case m.lister of
+
+        Just l ->
+            case m.picker of
+
+                Just p ->
+                    if p.source == l.id then
+                        plain m
+
+                    else
+                        ( { m | lister = Nothing }, [ ListerStop l.id ] )
+
+                Nothing ->
+                    ( { m | lister = Nothing }, [ ListerStop l.id ] )
+
+        Nothing ->
+            plain m
 
 
 clipCopyScript : String
@@ -12530,38 +12887,6 @@ onShellDone purpose result m =
         Ok out ->
             case purpose of
 
-                FilesPicker title ->
-                    let
-                        items =
-                            List.map
-                                (\l ->
-                                    { label = normPath l
-                                    , action = Picker.OpenAt (normPath l) 0 0
-                                    })
-                                (nonEmpty (String.split "\u{0000}" out.stdout))
-                    in
-                        if out.code /= 0 && List.isEmpty items then
-                            plain (fail ("files: " ++ firstLine out.stderr) m)
-
-                        else
-                            plain (openPicker title items m)
-
-                GrepPicker pattern ->
-                    let
-                        items =
-                            List.filterMap grepItem (grepLines out.stdout)
-                    in
-                        if List.isEmpty items then
-                            if out.code == 1 || out.stderr == "" then
-                                plain (fail ("no matches for " ++ pattern) m)
-
-                            else
-                                plain
-                                    (fail ("grep: " ++ firstLine out.stderr) m)
-
-                        else
-                            plain (openPicker ("grep " ++ pattern) items m)
-
                 SdReplace target ->
                     if out.code /= 0 then
                         plain (fail ("sd: " ++ firstLine out.stderr) m)
@@ -12597,12 +12922,6 @@ purposeName p =
 
         UserCommand n _ ->
             n
-
-        FilesPicker _ ->
-            "files"
-
-        GrepPicker _ ->
-            "grep"
 
         SdReplace _ ->
             "sd"
@@ -12979,7 +13298,13 @@ pickerKey k m =
                                 pickAction item.action m2
 
                             Nothing ->
-                                plain m2
+                                -- Matches may still come: the lister or the
+                                -- filter is still working.
+                                if p.scanning || Picker.pending p then
+                                    plain m
+
+                                else
+                                    plain m2
 
                 "down" ->
                     plain { m | picker = Just (Picker.move 1 p) }
@@ -12997,10 +13322,10 @@ pickerKey k m =
                     plain { m | picker = Just (Picker.move (-1) p) }
 
                 _ ->
-                    case Picker.filterKey k p of
+                    case Picker.filterKeyWith k p of
 
                         Just p2 ->
-                            plain { m | picker = Just p2 }
+                            pickerRun p2 m
 
                         Nothing ->
                             plain m
@@ -15727,10 +16052,7 @@ onLinesRead lines m =
 
                         _ ->
                             item
-                p2 =
-                    Picker.setFilter
-                        p.filter
-                        { p | items = List.map fill p.items }
+                p2 = Picker.mapItems fill p
             in
                 { m | picker = Just { p2 | index = p.index } }
 

@@ -5,11 +5,14 @@ Usage: python3 -I tests/e2e/test_files.py <kite-binary> [test names...]
 Every test starts a fresh `kite mcp` in a fresh copy of the fixtures.
 """
 import os
+import shutil
 import sys
+import tempfile
 import time
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fakelister  # noqa: E402
 import test_kite  # noqa: E402
 from kite_mcp import Kite  # noqa: E402
 from test_kite import Ctx, cur, eq, seltext, tool_error  # noqa: E402
@@ -661,6 +664,84 @@ def editorconfig_sets_the_indent():
         eq(s["indent"], "tab", "[Makefile]")
         s = k.keys(":set sw=4<ret>:set<ret>")
         assert s["message"].startswith("indent=4 (:set)"), s["message"]
+
+
+# ── Pickers that a lister fills ────────────────────────────────────
+
+
+def fake_ctx(mark=fakelister.MARK, mode=None, env=None):
+    """A Ctx whose PATH finds the fake slow fd and rg first; the fake's
+    directory goes with the Ctx."""
+    fake = tempfile.mkdtemp(prefix="kite-fake-")
+    e = fakelister.install(fake, mark=mark, mode=mode)
+    e.update(env or {})
+    c = Ctx(env=e)
+    c.fake = fake
+    return c
+
+
+def drop_fake(c):
+    fakelister.reap()
+    shutil.rmtree(c.fake, ignore_errors=True)
+
+
+@test
+def file_picker_streams_from_a_slow_lister():
+    # The fake fd writes in pieces, splits a name across writes (inside a
+    # UTF-8 character, and its NUL in the next write) and waits in a child.
+    c = fake_ctx(mark="1.2")
+    try:
+        with c as k:
+            t = time.time()
+            s = k.keys(" f")
+            took = time.time() - t
+            eq(s["picker"]["items"], ["a.txt", "b/cé.txt", "d.txt", "last.txt"], "every item, whole")
+            eq((s["picker"]["scanning"], s["message"]), (False, "files: 4"), "the call returns once the lister ended")
+            assert took >= 1.2, took
+            s = k.keys("cé<ret>")
+            eq(s["file"], "b/cé.txt", "a filter and Enter in the same call")
+    finally:
+        drop_fake(c)
+
+
+@test
+def file_picker_lister_failure_says_why():
+    c = fake_ctx(mode="fail")
+    try:
+        with c as k:
+            s = k.keys(" f")
+            eq((s["mode"], s["error"], s["message"]), ("normal", True, "files: fd: permission denied"), "fails")
+    finally:
+        drop_fake(c)
+
+
+@test
+def file_picker_lister_stops_at_the_call_limit():
+    c = fake_ctx(mode="slow", env={"KITE_MCP_CALL_MS": "1500"})
+    try:
+        with c as k:
+            t = time.time()
+            s = k.keys(" f")
+            took = time.time() - t
+            assert took < 5, took
+            eq(s["picker"]["items"], ["first.txt"], "the picker keeps what arrived")
+            assert "time limit" in s["message"] and s["error"], s["message"]
+            assert fakelister.gone(), "the lister was closed"
+    finally:
+        drop_fake(c)
+
+
+@test
+def grep_picker_streams_lines():
+    c = fake_ctx()
+    try:
+        with c as k:
+            s = k.keys(" /zeta<ret>")
+            eq(s["picker"]["items"], ["t.txt:2:19:a zeta", "u.txt:1:1:zeta"], "lines split across writes, CR dropped")
+            s = k.keys("<ret>")
+            eq((s["file"], cur(s)), ("t.txt", (2, 19)), "Enter goes to the match")
+    finally:
+        drop_fake(c)
 
 
 def main():

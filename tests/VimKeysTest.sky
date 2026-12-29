@@ -203,7 +203,9 @@ cursorTests =
     , Test.test
           "space f f opens the file picker"
           (\_ ->
-              Test.equal "listing files…" (run "<space>ff" (start "a")).message)
+              Test.equal
+                  (Just "files")
+                  (Maybe.map .title (run "<space>ff" (start "a")).picker))
     , Test.test
           "space ? shows the vim keys"
           (\_ ->

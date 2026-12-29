@@ -43,9 +43,14 @@ never holds a call).
 Every call has a time limit, `$KITE_MCP_CALL_MS` (default 15000 ms). The keys
 of a `keys` or `type` call stop at it, and the answer is an error that says
 how many ran (the state is after them); a shell command the call runs (a
-`[commands]` entry, `:sd`, `fd` or `rg` for a picker) stops at it, and the
-answer is an error with the editor as it was before the call; every wait for a
-server stops at it too. So no call answers later than the limit plus the time of the one key
+`[commands]` entry or `:sd`) stops at it, and the answer is an error with the
+editor as it was before the call; every wait for a server stops at it too. A
+picker's lister (`fd` / `git ls-files` / `find`, `rg` / `grep`) runs inside the
+call that opens the picker: its output fills the picker as it comes, and the
+call answers once the lister has ended, so the answer has every item. At the
+limit the lister is stopped (with its children), the picker keeps what
+arrived, and the message says the time limit stopped it. The terminal opens
+the picker at once instead and fills it while the lister runs. So no call answers later than the limit plus the time of the one key
 that runs when it passes.
 
 Key notation for `keys`: each character is a key; `<esc> <ret> <tab> <bs>

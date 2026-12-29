@@ -1,17 +1,36 @@
 module Kite.Picker exposing
     ( Action(..)
+    , Entry
     , Item
     , Picker
+    , append
+    , count
     , filterKey
+    , filterKeyWith
+    , finish
+    , mapItems
     , matches
     , move
     , new
+    , pending
     , selected
     , setFilter
+    , setFilterWith
+    , shownItems
+    , step
+    , streaming
+    , total
+    , visible
     )
 
 {-| A list to pick from, with a typed filter. Each word of the filter must
-appear in the item (case does not matter). -}
+appear in the item (case does not matter).
+
+The items can arrive while the picker is open (`streaming`, `append`), and
+the filter can run in bounded steps (`step`), so a key on a million items
+draws the first matches at once and the count finishes on the next frames.
+Each item keeps its lower-case label (`Entry.lower`), made once when it joins.
+-}
 
 import Sky.Core.Prelude exposing (..)
 import Sky.Core.List as List
@@ -30,43 +49,292 @@ type alias Item =
     , action : Action
     }
 
+type alias Entry =
+    { item : Item
+    , lower : String
+    }
+
+{-| Entries kept as blocks, newest block first, so adding a block costs
+O(1) and never copies what is there. `size` counts the entries. A `List` is
+a slice here: `take`, `drop` and `length` cost O(1). -}
+type alias Blocks =
+    { rev : List (List Entry)
+    , size : Int
+    }
+
+{-| `todo` holds the entries still to test against the filter, in item
+order, after what `shown` holds. `source` is the lister that fills the
+picker (0 for none), and `scanning` is True while it runs. -}
 type alias Picker =
     { title : String
-    , items : List Item
+    , items : Blocks
     , filter : String
-    , shown : List Item
+    , shown : Blocks
+    , todo : List (List Entry)
     , index : Int
+    , scanning : Bool
+    , source : Int
     }
+
+
+entry : Item -> Entry
+entry i =
+    { item = i, lower = String.toLower i.label }
+
+
+noBlocks : Blocks
+noBlocks =
+    { rev = [], size = 0 }
+
+
+addBlock : List Entry -> Blocks -> Blocks
+addBlock block b =
+    if List.isEmpty block then
+        b
+
+    else
+        { rev = block :: b.rev, size = b.size + List.length block }
+
+
+{-| The blocks, oldest first. -}
+blockList : Blocks -> List (List Entry)
+blockList b =
+    List.reverse b.rev
 
 
 new : String -> List Item -> Picker
 new title items =
-    { title = title, items = items, filter = "", shown = items, index = 0 }
+    let
+        all = addBlock (List.map entry items) noBlocks
+    in
+        { title = title
+        , items = all
+        , filter = ""
+        , shown = all
+        , todo = []
+        , index = 0
+        , scanning = False
+        , source = 0
+        }
+
+
+{-| An empty picker that lister `source` fills. -}
+streaming : String -> Int -> Picker
+streaming title source =
+    { title = title
+    , items = noBlocks
+    , filter = ""
+    , shown = noBlocks
+    , todo = []
+    , index = 0
+    , scanning = True
+    , source = source
+    }
+
+
+{-| The lister ended: no more items come. -}
+finish : Picker -> Picker
+finish p =
+    { p | scanning = False }
+
+
+filterWords : String -> List String
+filterWords f =
+    String.words (String.toLower f)
 
 
 matches : String -> String -> Bool
 matches filter label =
-    let
-        l = String.toLower label
-    in
-        List.all
-            (\w -> String.contains w l)
-            (String.words (String.toLower filter))
+    matchWords (filterWords filter) (String.toLower label)
 
 
+matchWords : List String -> String -> Bool
+matchWords words lower =
+    List.all (\w -> String.contains w lower) words
+
+
+{-| Add items at the end. With no filter words they show at once; otherwise
+they wait for `step`. -}
+append : List Item -> Picker -> Picker
+append new_ p =
+    if List.isEmpty new_ then
+        p
+
+    else
+        let
+            added = List.map entry new_
+            items = addBlock added p.items
+        in
+            if List.isEmpty (filterWords p.filter) then
+                { p | items = items, shown = items }
+
+            else
+                { p | items = items, todo = p.todo ++ [ added ] }
+
+
+{-| Set the filter and run it to the end. -}
 setFilter : String -> Picker -> Picker
 setFilter f p =
-    { p
-        | filter = f
-        , shown = List.filter (\i -> matches f i.label) p.items
-        , index = 0
-    }
+    step 0 (setFilterWith f p)
+
+
+{-| Set the filter without testing any entry yet (see `step`). A filter that
+extends the current one keeps only matches of the current one (each of its
+words contains a word of the current one), so it tests `shown` and the work
+not done yet; any other filter tests every item. -}
+setFilterWith : String -> Picker -> Picker
+setFilterWith f p =
+    if f == p.filter then
+        p
+
+    else if List.isEmpty (filterWords f) then
+        { p | filter = f, shown = p.items, todo = [], index = 0 }
+
+    else if String.startsWith p.filter f then
+        { p
+            | filter = f
+            , shown = noBlocks
+            , todo = blockList p.shown ++ p.todo
+            , index = 0
+        }
+
+    else
+        { p
+            | filter = f
+            , shown = noBlocks
+            , todo = blockList p.items
+            , index = 0
+        }
+
+
+{-| Test at most `budget` waiting entries against the filter (0: all of
+them). Matches join `shown` in item order. -}
+step : Int -> Picker -> Picker
+step budget p =
+    if List.isEmpty p.todo then
+        p
+
+    else
+        let
+            words = filterWords p.filter
+            ( shown, todo ) = stepSegments words budget p.shown p.todo
+        in
+            { p | shown = shown, todo = todo }
+
+
+stepSegments : List String -> Int -> Blocks -> List (List Entry) -> ( Blocks, List (List Entry) )
+stepSegments words budget shown todo =
+    case todo of
+
+        [] ->
+            ( shown, [] )
+
+        seg :: rest ->
+            let
+                size = List.length seg
+                take =
+                    if budget <= 0 then
+                        size
+
+                    else
+                        min budget size
+                shown2 =
+                    addBlock
+                        (List.filter
+                            (\e -> matchWords words e.lower)
+                            (List.take take seg))
+                        shown
+            in
+                if take < size then
+                    ( shown2, List.drop take seg :: rest )
+
+                else if budget <= 0 then
+                    stepSegments words 0 shown2 rest
+
+                else if take >= budget then
+                    ( shown2, rest )
+
+                else
+                    stepSegments words (budget - take) shown2 rest
+
+
+{-| True while some entries still wait for the filter. -}
+pending : Picker -> Bool
+pending p =
+    not (List.isEmpty p.todo)
+
+
+count : Picker -> Int
+count p =
+    p.shown.size
+
+
+total : Picker -> Int
+total p =
+    p.items.size
+
+
+{-| `n` shown items from `start`. -}
+visible : Int -> Int -> Picker -> List Item
+visible start n p =
+    List.map .item (sliceBlocks start n (blockList p.shown) [])
+
+
+{-| `n` entries from `start` of the blocks (oldest first). -}
+sliceBlocks : Int -> Int -> List (List Entry) -> List (List Entry) -> List Entry
+sliceBlocks start n blocks acc =
+    case blocks of
+
+        [] ->
+            List.concat (List.reverse acc)
+
+        b :: rest ->
+            if n <= 0 then
+                List.concat (List.reverse acc)
+
+            else
+                let
+                    len = List.length b
+                in
+                    if start >= len then
+                        sliceBlocks (start - len) n rest acc
+
+                    else
+                        let
+                            part = List.take n (List.drop start b)
+                        in
+                            sliceBlocks
+                                0
+                                (n - List.length part)
+                                rest
+                                (part :: acc)
+
+
+shownItems : Picker -> List Item
+shownItems p =
+    List.map .item (List.concat (blockList p.shown))
+
+
+{-| Change every item (the labels too), then filter again. -}
+mapItems : (Item -> Item) -> Picker -> Picker
+mapItems f p =
+    let
+        items =
+            addBlock
+                (List.map
+                    (\e -> entry (f e.item))
+                    (List.concat (blockList p.items)))
+                noBlocks
+    in
+        setFilter
+            p.filter
+            { p | items = items, filter = "", shown = items, todo = [] }
 
 
 move : Int -> Picker -> Picker
 move d p =
     let
-        n = List.length p.shown
+        n = p.shown.size
     in
         if n == 0 then
             p
@@ -77,24 +345,30 @@ move d p =
 
 selected : Picker -> Maybe Item
 selected p =
-    List.head (List.drop p.index p.shown)
+    List.head (visible p.index 1 p)
 
 
 {-| Apply a typed key to the filter. Returns Nothing for keys the filter does
 not take. -}
 filterKey : String -> Picker -> Maybe Picker
 filterKey key p =
+    Maybe.map (step 0) (filterKeyWith key p)
+
+
+{-| `filterKey` without running the filter (see `step`). -}
+filterKeyWith : String -> Picker -> Maybe Picker
+filterKeyWith key p =
     if key == "bs" then
-        Just (setFilter (String.dropRight 1 p.filter) p)
+        Just (setFilterWith (String.dropRight 1 p.filter) p)
 
     else if key == "C-w" then
-        Just (setFilter "" p)
+        Just (setFilterWith "" p)
 
     else if key == "space" then
-        Just (setFilter (p.filter ++ " ") p)
+        Just (setFilterWith (p.filter ++ " ") p)
 
     else if String.length key == 1 then
-        Just (setFilter (p.filter ++ key) p)
+        Just (setFilterWith (p.filter ++ key) p)
 
     else
         Nothing

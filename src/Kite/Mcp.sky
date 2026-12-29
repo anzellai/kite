@@ -33,6 +33,7 @@ import Kite.Effects as Effects
 import Kite.Keymap as Keymap
 import Kite.Lsp.Frame as Frame
 import Kite.Lsp.Host as Host
+import Kite.Picker as Picker
 import Kite.Render as Render
 import Kite.Selection as S
 import Kite.Tree as Tree
@@ -342,6 +343,16 @@ runEffects effects s =
                         Nothing ->
                             runEffects rest s
 
+                E.ListerStart r ->
+                    let
+                        s2 <- runLister r s
+                    in
+                        runEffects rest s2
+
+                -- `runLister` ran the lister to its end: nothing to stop.
+                E.ListerStop _ ->
+                    runEffects rest s
+
                 E.Later r ->
                     if deferred r.msg s.model then
                         let
@@ -401,6 +412,81 @@ runEffects effects s =
 
                         Nothing ->
                             runEffects rest s
+
+
+{-| A picker's lister, run inside the call: its output is fed to the core
+chunk by chunk as it arrives, then its stderr and its end, so the call
+answers once the lister has finished (the terminal shows the picker at once
+and fills it). At the call's limit (`KITE_MCP_CALL_MS`) the lister is closed
+and ends with an error that says so; the picker keeps what arrived. -}
+runLister :
+    { id : Int
+    , program : String
+    , args : List String
+    , env : List ( String, String )
+    }
+    -> Session
+    -> Task Error Session
+runLister r s =
+    let
+        started <- Effects.listerOpen r |> Task.toResult
+    in
+        case started of
+
+            Ok ( p, q ) ->
+                readLister r.id p q s
+
+            Err e ->
+                applyThen (E.ListerEnded r.id (Err (Error.toString e))) [] s
+
+
+readLister : Int -> Process -> Queue Effects.ListerPiece -> Session -> Task Error Session
+readLister id p q s =
+    let
+        now <- Time.now ()
+        left =
+            if s.callDeadline > 0 then
+                s.callDeadline - now
+
+            else
+                1000
+    in
+        if left <= 0 then
+            let
+                _ <- Effects.listerClose p q
+            in
+                applyThen
+                    (E.ListerEnded
+                        id
+                        (Err
+                            ("stopped at the call's time limit of "
+                                ++ String.fromInt (callLimitMs ())
+                                ++ " ms (KITE_MCP_CALL_MS)")))
+                    []
+                    s
+
+        else
+            let
+                got <- Effects.listerTake (min left 1000) q |> Task.toResult
+            in
+                case got of
+
+                    Ok batch ->
+                        let
+                            s2 <- applyMsgs (Effects.listerMsgs id batch) s
+                        in
+                            if batch.exit /= Nothing then
+                                let
+                                    _ <- Effects.listerClose p q
+                                in
+                                    Task.succeed s2
+
+                            else
+                                readLister id p q s2
+
+                    Err _ ->
+                        -- Nothing came within the wait: look at the limit.
+                        readLister id p q s
 
 
 {-| A timer that keeps its delay by the clock instead of firing before the
@@ -1823,12 +1909,13 @@ stateJson m =
                         [ ( "title", Encode.string p.title )
                         , ( "filter", Encode.string p.filter )
                         , ( "index", Encode.int p.index )
-                        , ( "count", Encode.int (List.length p.shown) )
-                        , ( "total", Encode.int (List.length p.items) )
+                        , ( "count", Encode.int (Picker.count p) )
+                        , ( "total", Encode.int (Picker.total p) )
+                        , ( "scanning", Encode.bool p.scanning )
                         , ( "items"
                           , Encode.list
                                 (\i -> Encode.string i.label)
-                                (List.take 50 p.shown)
+                                (Picker.visible 0 50 p)
                           )
                         ]
 

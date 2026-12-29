@@ -179,6 +179,14 @@ The tests, by what they check:
    a 33 MB file leaves the old text or the new, whole, each time; on Linux
    (`strace`, required in CI with `KITE_REQUIRE_STRACE=1`) the system calls of
    a save are fsync of the temporary file, rename, fsync of the directory.
+13a. `tests/tui/picker_stream.py`: a fake slow `fd` (`tests/e2e/fakelister.py`)
+   writes in pieces and waits in a child: the picker shows before it ends,
+   names arrive while it runs (one split inside a UTF-8 character), a filter
+   typed meanwhile keeps only matching new names, and Esc (also at once),
+   Enter or a SIGTERM to Kite leave no process of it.
+   `tests/bench/picker_budget.py`: 300,000 empty files in a temporary
+   directory; the picker's first frame within 100 ms of `SPC f`, a key and a
+   backspace within 60 ms once every file is listed, RSS within 250 MB.
 14. `tests/tui/tmux.py`: Kite inside a private tmux server: colour on a
    Python file, Insert, Esc and `:w`, Alt-: from Insert mode, a paste through
    `tmux paste-buffer -p` (once, indent kept), a resize redraws at the new

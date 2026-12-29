@@ -19,7 +19,7 @@ import Sky.Core.Tuple as Tuple
 import Std.App as App
 import Std.Cmd as Cmd
 import Std.Sub as Sub
-import Std.Sync as Sync exposing (Mutex, Ref)
+import Std.Sync as Sync exposing (Mutex, Queue, Ref)
 import Kite.Buffer as Buffer
 import Kite.Boot as Boot
 import Kite.Editor as E
@@ -50,6 +50,8 @@ type Msg
     | Watched (Result Error WatchEvent)
     | Spawned String (Result Error (Result String ( Process, String )))
     | ProcEvent String Process.Event
+    | ListerOpened Int (Result Error ( Process, Queue Effects.ListerPiece ))
+    | ListerGot Int (Result Error Effects.ListerBatch)
     | Wrote String
     | SizeIs { cols : Int, rows : Int }
     | Pasted String
@@ -79,6 +81,8 @@ type alias Model =
     , inbuf : Dict String String
     , outq : Dict String (List String)
     , writing : Set String
+    , lister : Maybe ( Int, Process, Queue Effects.ListerPiece )
+    , listerWant : Int
     }
 
 {-| What the watcher compares with: the stamp of each open file. The watcher
@@ -119,6 +123,8 @@ init stash watchRef guard _ =
       , inbuf = Dict.empty
       , outq = Dict.empty
       , writing = Set.empty
+      , lister = Nothing
+      , listerWant = 0
       }
     , Cmd.perform (System.args () |> Task.andThen Boot.load) Booted
     )
@@ -257,6 +263,40 @@ perform effects model =
                             Nothing ->
                                 ( m, cmds )
 
+                    E.ListerStart r ->
+                        -- The core stops a lister before it starts the next,
+                        -- so at most one is wanted.
+                        ( { m | listerWant = r.id }
+                        , cmds
+                              ++ [ Cmd.perform
+                                       (Effects.listerOpen r)
+                                       (ListerOpened r.id)
+                                 ]
+                        )
+
+                    E.ListerStop id ->
+                        let
+                            m2 =
+                                if m.listerWant == id then
+                                    { m | listerWant = 0 }
+
+                                else
+                                    m
+                        in
+                            case m2.lister of
+
+                                Just ( lid, p, q ) ->
+                                    if lid == id then
+                                        ( { m2 | lister = Nothing }
+                                        , cmds ++ [ closeLister p q ]
+                                        )
+
+                                    else
+                                        ( m2, cmds )
+
+                                Nothing ->
+                                    ( m2, cmds )
+
                     E.Suspend ->
                         ( m, cmds ++ [ App.suspend ] )
 
@@ -279,6 +319,12 @@ perform effects model =
                                 ( m, cmds ))
             ( model, [] )
             effects
+
+
+{-| Close a lister: kill its whole group if it still runs, free its output. -}
+closeLister : Process -> Queue Effects.ListerPiece -> Cmd Msg
+closeLister p q =
+    Cmd.perform (Effects.listerClose p q) (\_ -> Ignore)
 
 
 {-| A store write or delete: under the lock, and not once the exit has begun
@@ -472,7 +518,10 @@ step msg model =
                 ( ed0, effects ) = E.init boot
                 -- The terminal sees an unmarked paste as fast keys (see
                 -- `E.burstMs`); MCP calls never do this.
-                ed = { ed0 | burstDetect = True }
+                -- A picker's filter tests at most this many items per update,
+                -- so a key draws at once on a million items (see `E.pickerRun`).
+                ed =
+                    { ed0 | burstDetect = True, pickerBudget = pickerBudget }
                 ( m2, cmds ) = perform effects { model | editor = Just ed }
             in
                 -- The size may have arrived before the editor was ready.
@@ -647,6 +696,85 @@ step msg model =
                             , writing = Set.remove key model.writing
                         }
 
+        ListerOpened id (Ok ( p, q )) ->
+            if id == model.listerWant then
+                ( { model | lister = Just ( id, p, q ) }
+                , Cmd.perform (Effects.listerTake (-1) q) (ListerGot id)
+                )
+
+            else
+                -- Stopped before it started.
+                ( model, closeLister p q )
+
+        ListerOpened id (Err e) ->
+            if id == model.listerWant then
+                applyCore
+                    (E.ListerEnded id (Err (Error.toString e)))
+                    { model | listerWant = 0 }
+
+            else
+                ( model, Cmd.none )
+
+        ListerGot id got ->
+            case model.lister of
+
+                Just ( lid, p, q ) ->
+                    if lid /= id then
+                        ( model, Cmd.none )
+
+                    else
+                        case got of
+
+                            Ok batch ->
+                                let
+                                    ended = batch.exit /= Nothing
+                                    m0 =
+                                        if ended then
+                                            { model
+                                                | lister = Nothing
+                                                , listerWant = 0
+                                            }
+
+                                        else
+                                            model
+                                    ( m1, cs ) =
+                                        List.foldl
+                                            (\msg ( mm, acc ) ->
+                                                let
+                                                    ( mm2, c ) =
+                                                        applyCoreList msg mm
+                                                in
+                                                    ( mm2, acc ++ c ))
+                                            ( m0, [] )
+                                            (Effects.listerMsgs id batch)
+                                    next =
+                                        if ended then
+                                            closeLister p q
+
+                                        else
+                                            Cmd.perform
+                                                (Effects.listerTake (-1) q)
+                                                (ListerGot id)
+                                in
+                                    ( m1, Cmd.batch (cs ++ [ next ]) )
+
+                            Err e ->
+                                let
+                                    ( m1, c1 ) =
+                                        applyCore
+                                            (E.ListerEnded
+                                                id
+                                                (Err (Error.toString e)))
+                                            { model
+                                                | lister = Nothing
+                                                , listerWant = 0
+                                            }
+                                in
+                                    ( m1, Cmd.batch [ c1, closeLister p q ] )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
         Wrote key ->
             let
                 ( m2, cmds ) =
@@ -700,6 +828,12 @@ render model =
 resize; not with `KITE_SIZE`), SIGHUP / SIGTERM / an outside SIGINT, and the
 return from Ctrl-Z. The files on disk are watched by `watchLoop`, which sends
 a message only when one changed (no timer here). -}
+{-| Picker items tested per update in the terminal (see `E.pickerRun`). -}
+pickerBudget : Int
+pickerBudget =
+    100000
+
+
 subscriptions : Model -> Sub Msg
 subscriptions model =
     let

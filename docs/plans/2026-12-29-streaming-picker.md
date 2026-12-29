@@ -154,3 +154,12 @@ Written first, each failing on main.
 
 - 2026-12-29: design review round 1 asked for changes 1-8; all taken in.
 - 2026-12-29: baseline measured at 1,000,000 files (699 ms open, about 290 ms a key, 289 MB).
+- 2026-12-29: the `Process.events` Sub fell behind `fd` and the 16 MiB ring overwrote output
+  (the error said so). The lister now has a pump task that copies its output into a
+  `Std.Sync` queue as it comes, and the editor takes up to 1 MiB a batch; the ring stays at
+  4 MiB and nothing is lost. `Sky.Core.Array` push copies its tail, so the picker keeps its
+  entries as blocks of `List` (slices) instead.
+- 2026-12-29: measured on the M1 (open / key p50 / RSS, before -> after): 100k files 416 ms /
+  58 ms / 78 MB -> 14 ms / 15 ms / 88 MB; 630k 1815 ms / 243 ms / 285 MB -> 8 ms / 15 ms /
+  283 MB; 1M 777 ms / 287 ms / 291 MB -> 8 ms / 9 ms / 319 MB; 3.5M 7376 ms / 1301 ms /
+  1948 MB -> 16 ms / 19 ms / 1780 MB.

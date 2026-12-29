@@ -370,7 +370,7 @@ lines takes their break with them; deleting every line leaves one empty line.
 
 | Key | Action |
 |---|---|
-| `SPC f` | pick a file (`fd`, respects `.gitignore`) |
+| `SPC f` | pick a file (`fd`, respects `.gitignore`); the picker opens at once and fills while `fd` runs (`files (shown/total…)`), Esc stops it |
 | `SPC F` | pick a file in the current file's directory |
 | `SPC /` | grep (`rg`) into a picker; Enter goes to the match |
 | `SPC b` | pick an open buffer |

@@ -1,4 +1,14 @@
-module Kite.Effects exposing (perform, statOne, writeRecover)
+module Kite.Effects exposing
+    ( ListerBatch
+    , ListerPiece
+    , listerClose
+    , listerMsgs
+    , listerOpen
+    , listerTake
+    , perform
+    , statOne
+    , writeRecover
+    )
 
 {-| Perform an editor effect. This is the only module that does IO for the
 core, and both front ends (terminal and MCP) use it. `Quit` is left to the
@@ -11,14 +21,214 @@ import Sky.Core.File as File
 import Sky.Core.List as List
 import Sky.Core.Process as Process
 import Sky.Core.String as String
-import Sky.Core.Task as Task
+import Sky.Core.Task as Task exposing (Step(..))
 import Sky.Core.Time as Time
+import Std.Sync as Sync exposing (Queue)
 import Kite.Buffer as Buffer
 import Kite.Editor as E exposing (Effect(..), Expect(..), Msg(..), WriteResult(..))
 import Kite.Health as Health
 import Kite.IndentStyle as IndentStyle
 import Kite.Lsp.Edit as LspEdit
 import Kite.Tree as Tree
+
+{-| What a lister's pump hands over: a piece of stdout (and whether output
+was overwritten before the pump read it), a piece of stderr, the exit code. -}
+type ListerPiece
+    = ListerOut String Bool
+    | ListerErr String
+    | ListerExit Int
+
+{-| The output that waited, joined: see `listerTake`. -}
+type alias ListerBatch =
+    { out : String
+    , dropped : Bool
+    , err : String
+    , exit : Maybe Int
+    }
+
+
+{-| Start a picker's lister (`E.ListerStart`). A pump task copies its output
+from the process ring into a queue as fast as it comes, so the ring never
+overwrites what the editor has not read, and the memory held is only the
+output the editor has not taken yet. Closing the process (and the queue)
+ends the pump. -}
+listerOpen : { r | program : String, args : List String, env : List ( String, String ) } -> Task Error ( Process.Process, Queue ListerPiece )
+listerOpen r =
+    let
+        p <-
+            Process.command r.program |> Process.withArgs r.args
+                |> Process.withEnv r.env
+                |> Process.withBufferSize (4 * 1024 * 1024)
+                |> Process.spawn
+        q <- Sync.newQueue 1000000000
+        _ <- Task.spawn (Task.loop (listerPump p q) ( Process.Stdout, 0 ))
+    in
+        Task.succeed ( p, q )
+
+
+{-| Stdout to its end, then stderr to its end, then the exit code. -}
+listerPump : Process.Process -> Queue ListerPiece -> ( Process.Stream, Int ) -> Task Error (Step ( Process.Stream, Int ) ())
+listerPump p q ( stream, offset ) =
+    let
+        chunk <- Process.readFrom p stream offset
+        _ <-
+            if chunk.data == "" && not chunk.dropped then
+                Task.succeed ()
+
+            else
+                case stream of
+
+                    Process.Stdout ->
+                        Sync.push (ListerOut chunk.data chunk.dropped) q
+
+                    Process.Stderr ->
+                        Sync.push (ListerErr chunk.data) q
+    in
+        if not chunk.eof then
+            Task.succeed (Loop ( stream, chunk.next ))
+
+        else
+            case stream of
+
+                Process.Stdout ->
+                    Task.succeed (Loop ( Process.Stderr, 0 ))
+
+                Process.Stderr ->
+                    let
+                        st <- Process.wait p
+                        _ <- Sync.push (ListerExit (listerCode st)) q
+                    in
+                        Task.succeed (Done ())
+
+
+{-| The most stdout one batch joins, so one update stays short. -}
+listerBatchBytes : Int
+listerBatchBytes =
+    1024 * 1024
+
+
+{-| Wait for the lister's next output (at most `ms` ms; below 0 without a
+limit; `Err Timeout` when nothing came), then join what else already waits,
+up to `listerBatchBytes` of stdout or the exit. -}
+listerTake : Int -> Queue ListerPiece -> Task Error ListerBatch
+listerTake ms q =
+    let
+        first <-
+            if ms < 0 then
+                Sync.pop q
+
+            else
+                Sync.popWithin ms q
+        empty =
+            { outs = [], size = 0, dropped = False, errs = [], exit = Nothing }
+    in
+        case first of
+
+            Just piece ->
+                listerGather q (listerAdd piece empty)
+
+            Nothing ->
+                -- Closed: the lister was stopped.
+                Task.succeed
+                    { out = "", dropped = False, err = "", exit = Just (-1) }
+
+type alias Gathered =
+    { outs : List String
+    , size : Int
+    , dropped : Bool
+    , errs : List String
+    , exit : Maybe Int
+    }
+
+
+listerAdd : ListerPiece -> Gathered -> Gathered
+listerAdd piece g =
+    case piece of
+
+        ListerOut data dropped ->
+            { g
+                | outs = data :: g.outs
+                , size = g.size + String.length data
+                , dropped = g.dropped || dropped
+            }
+
+        ListerErr data ->
+            { g | errs = data :: g.errs }
+
+        ListerExit code ->
+            { g | exit = Just code }
+
+
+listerGather : Queue ListerPiece -> Gathered -> Task Error ListerBatch
+listerGather q g =
+    if g.exit /= Nothing || g.size >= listerBatchBytes then
+        Task.succeed (listerBatch g)
+
+    else
+        let
+            next <- Sync.popWithin 0 q |> Task.toResult
+        in
+            case next of
+
+                Ok (Just piece) ->
+                    listerGather q (listerAdd piece g)
+
+                _ ->
+                    Task.succeed (listerBatch g)
+
+
+listerBatch : Gathered -> ListerBatch
+listerBatch g =
+    { out = String.concat (List.reverse g.outs)
+    , dropped = g.dropped
+    , err = String.concat (List.reverse g.errs)
+    , exit = g.exit
+    }
+
+
+{-| The core messages of a batch, in order. -}
+listerMsgs : Int -> ListerBatch -> List Msg
+listerMsgs id b =
+    (if b.out /= "" || b.dropped then
+        [ ListerOutput id b.out b.dropped ]
+
+    else
+        [])
+        ++ (if b.err /= "" then
+               [ ListerError id b.err ]
+
+           else
+               [])
+        ++ (case b.exit of
+
+               Just code ->
+                   [ ListerEnded id (Ok code) ]
+
+               Nothing ->
+                   [])
+
+
+{-| Stop a lister: close the process (its whole group) and the queue, which
+ends the pump. -}
+listerClose : Process.Process -> Queue ListerPiece -> Task Error ()
+listerClose p q =
+    let
+        _ <- Process.close p |> Task.toResult
+        _ <- Sync.close q |> Task.toResult
+    in
+        Task.succeed ()
+
+
+{-| A lister's exit status as an exit code (a signal as 128 + its number). -}
+listerCode : Process.ExitStatus -> Int
+listerCode st =
+    case st of
+
+        Process.ExitCode n ->
+            n
+
+        Process.Signalled n ->
+            128 + n
 
 
 perform : Effect -> Maybe (Task Error Msg)
@@ -171,6 +381,12 @@ perform effect =
             Nothing
 
         LspStop _ ->
+            Nothing
+
+        ListerStart _ ->
+            Nothing
+
+        ListerStop _ ->
             Nothing
 
         Later _ ->
