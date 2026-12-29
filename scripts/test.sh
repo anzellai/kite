@@ -63,6 +63,7 @@ pty() {
   run "idle: no output with no input, a resize and a change on disk still show (pty)" python3 -B -I tests/tui/idle.py kite-out/kite
   run "inside tmux: type, Alt keys, paste, resize, save" python3 -B -I tests/tui/tmux.py kite-out/kite
   run "terminal UI idle after edits to a large Python file with pylsp (pty)" python3 -B -I tests/tui/lsp_idle.py kite-out/kite
+  run "the file picker streams from a slow lister, Esc stops it (pty)" python3 -B -I tests/tui/picker_stream.py kite-out/kite
 }
 
 bench() {
@@ -75,6 +76,7 @@ bench() {
   run "range operator budget: gg=G, gg>G, gggUG over 1,000,000 lines (kite mcp)" python3 -B -I tests/bench/range_op_budget.py kite-out/kite
   run "search and pair budget: n / N with a dense pattern on a 10 MB line, pair keys with no pair on 200,000 lines (kite mcp)" python3 -B -I tests/bench/search_pair_budget.py kite-out/kite
   run "type and call budget: 40,000 lines and 1 MB through type, the call limit (kite mcp)" python3 -B -I tests/bench/type_budget.py kite-out/kite
+  run "file picker budget: 300,000 files, the first frame and each key (pty)" python3 -B -I tests/bench/picker_budget.py kite-out/kite
 }
 
 if [ "$#" -eq 0 ]; then

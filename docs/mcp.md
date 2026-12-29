@@ -5,13 +5,13 @@ message per line on stdin/stdout, protocol version `2025-06-18`). Tools:
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `open` | `path` (`path:line[:col]` works; spaces and quotes are part of the path; a file of the whole name, colon and all, wins: [files.md](docs/files.md#names-with-a-colon); a directory opens the tree) | state |
+| `open` | `path` (`path:line[:col]` works; spaces and quotes are part of the path; a file of the whole name, colon and all, wins: [files.md](files.md#names-with-a-colon); a directory opens the tree) | state |
 | `keys` | `keys`, e.g. `"ggxd"` or `"<esc>:w<ret>"` | state |
 | `type` | `text` (inserted exactly, as one paste: a newline is a line break with no auto-indent, a tab is a tab, no auto-pairs, one undo step, in time linear in the text); optional `keys: true` types each character as a key instead (completion and signature help open; still no auto-indent) | state |
 | `paste` | `text`, pasted as a terminal (bracketed) paste: in Normal mode after the selection as `p` does (line-wise when the text ends with a newline), in Insert mode at the cursor; text over 1 MiB goes in as 1 MiB pieces, as a terminal delivers it, and is still one paste and one undo step | state |
 | `state` | | mode, file, cursor, selection, dirty, message, pending keys, count, warnings, picker, tree, buffers |
 | `buffer` | optional `start`, `end` (lines from 1) | text, as a write would put it in the file (CRLF breaks in a CRLF buffer) |
-| `screen` | optional `rows`, `cols` (the size stays set) | the rendered rows, cursor row/col/shape, and `styles`: the coloured spans of each row ([docs/highlighting.md](docs/highlighting.md#over-mcp)) |
+| `screen` | optional `rows`, `cols` (the size stays set) | the rendered rows, cursor row/col/shape, and `styles`: the coloured spans of each row ([docs/highlighting.md](highlighting.md#over-mcp)) |
 | `command` | `command`, e.g. `"sd foo bar"` | state |
 | `close` | optional `force` | state (closes the current buffer) |
 | `diagnostics` | optional `path`, `wait` (ms), `min`, `all` | the file's LSP diagnostics; `wait` waits for fresh ones; a `path` that is not open is an error (open it first) |
@@ -43,9 +43,14 @@ never holds a call).
 Every call has a time limit, `$KITE_MCP_CALL_MS` (default 15000 ms). The keys
 of a `keys` or `type` call stop at it, and the answer is an error that says
 how many ran (the state is after them); a shell command the call runs (a
-`[commands]` entry, `:sd`, `fd` or `rg` for a picker) stops at it, and the
-answer is an error with the editor as it was before the call; every wait for a
-server stops at it too. So no call answers later than the limit plus the time of the one key
+`[commands]` entry or `:sd`) stops at it, and the answer is an error with the
+editor as it was before the call; every wait for a server stops at it too. A
+picker's lister (`fd` / `git ls-files` / `find`, `rg` / `grep`) runs inside the
+call that opens the picker: its output fills the picker as it comes, and the
+call answers once the lister has ended, so the answer has every item. At the
+limit the lister is stopped (with its children), the picker keeps what
+arrived, and the message says the time limit stopped it. The terminal opens
+the picker at once instead and fills it while the lister runs. So no call answers later than the limit plus the time of the one key
 that runs when it passes.
 
 Key notation for `keys`: each character is a key; `<esc> <ret> <tab> <bs>

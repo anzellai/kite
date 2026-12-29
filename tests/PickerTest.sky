@@ -1,0 +1,439 @@
+module PickerTest exposing (tests)
+
+{-| The picker's filter in steps, and the pickers that a lister fills. -}
+
+import Sky.Core.Prelude exposing (..)
+import Sky.Core.List as List
+import Sky.Core.String as String
+import Sky.Core.Tuple as Tuple
+import Sky.Test as Test exposing (Test)
+import Kite.Config as Config
+import Kite.Editor as E exposing (Effect(..), Mode(..), Msg(..))
+import Kite.Keymap as Keymap
+import Kite.Picker as Picker
+
+
+item : String -> Picker.Item
+item l =
+    { label = l, action = Picker.NoAction }
+
+
+labels : Picker.Picker -> List String
+labels p =
+    List.map .label (Picker.shownItems p)
+
+
+names : List String
+names =
+    List.map
+        (\i ->
+            "Dir" ++ String.fromInt (modBy 7 i) ++ "/File_" ++ String.fromInt i
+                ++ ".txt")
+        (List.range 1 300)
+
+
+{-| The filter run all at once over all items, the reference. -}
+reference : String -> List String -> List String
+reference f ls =
+    List.filter (Picker.matches f) ls
+
+
+{-| Type `keys` one at a time, each followed by steps of `budget`. -}
+typeSteps : Int -> List String -> Picker.Picker -> Picker.Picker
+typeSteps budget keys p =
+    List.foldl
+        (\k acc ->
+            case Picker.filterKeyWith k acc of
+
+                Just p2 ->
+                    Picker.step budget p2
+
+                Nothing ->
+                    acc)
+        p
+        keys
+
+
+finishSteps : Int -> Picker.Picker -> Picker.Picker
+finishSteps budget p =
+    if Picker.pending p then
+        finishSteps budget (Picker.step budget p)
+
+    else
+        p
+
+
+start : E.Model
+start =
+    let
+        ( m0, _ ) =
+            E.init
+                { config = Config.defaultConfig
+                , configPath = ""
+                , files = []
+                , cwd = "."
+                , rows = 10
+                , cols = 40
+                , recoverDir = ""
+                , instance = E.noInstance
+                }
+        ( m1, _ ) =
+            E.update
+                (FileRead { path = "f.txt", line = 0, col = 0 } (Ok (Just "a\n")))
+                m0
+    in
+        m1
+
+
+press : String -> E.Model -> ( E.Model, List Effect )
+press keys m =
+    feed (List.map KeyPress (Keymap.parseInput keys)) m
+
+
+feed : List Msg -> E.Model -> ( E.Model, List Effect )
+feed msgs m =
+    List.foldl
+        (\msg ( acc, effs ) ->
+            let
+                ( next, e ) = E.update msg acc
+            in
+                ( next, effs ++ e ))
+        ( m, [] )
+        msgs
+
+
+starts : List Effect -> List Int
+starts effs =
+    List.filterMap
+        (\e ->
+            case e of
+
+                ListerStart r ->
+                    Just r.id
+
+                _ ->
+                    Nothing)
+        effs
+
+
+stops : List Effect -> List Int
+stops effs =
+    List.filterMap
+        (\e ->
+            case e of
+
+                ListerStop id ->
+                    Just id
+
+                _ ->
+                    Nothing)
+        effs
+
+
+pickerLabels : E.Model -> List String
+pickerLabels m =
+    case m.picker of
+
+        Just p ->
+            labels p
+
+        Nothing ->
+            []
+
+
+filterTests : List Test
+filterTests =
+    [ Test.test
+          "typing in steps gives the filter of all items, in item order"
+          (\_ ->
+              let
+                  p =
+                      finishSteps
+                          7
+                          (typeSteps
+                              7
+                              [ "f", "i", "l", "e", "_", "1" ]
+                              (Picker.new "t" (List.map item names)))
+              in
+                  Test.equal (reference "file_1" names) (labels p))
+    , Test.test
+          "backspace and C-w test all items again"
+          (\_ ->
+              let
+                  p0 =
+                      finishSteps
+                          5
+                          (typeSteps
+                              5
+                              [ "d", "i", "r", "3", "bs", "bs", "space", "1" ]
+                              (Picker.new "t" (List.map item names)))
+                  p1 = finishSteps 5 (typeSteps 5 [ "C-w", "9" ] p0)
+              in
+                  Test.equal
+                      ( reference "di 1" names, reference "9" names )
+                      ( labels p0, labels p1 ))
+    , Test.test
+          "items that arrive during a filter join in order"
+          (\_ ->
+              let
+                  ( a, b ) = ( List.take 120 names, List.drop 120 names )
+                  p =
+                      Picker.streaming "t" 1 |> Picker.append (List.map item a)
+                          |> typeSteps 11 [ "3", "1" ]
+                          |> Picker.append (List.map item b)
+                          |> typeSteps 11 [ "." ]
+                          |> finishSteps 11
+              in
+                  Test.equal (reference "31." names) (labels p))
+    , Test.test
+          "a step tests at most its budget"
+          (\_ ->
+              let
+                  p =
+                      typeSteps
+                          50
+                          [ "f" ]
+                          (Picker.new "t" (List.map item names))
+              in
+                  Test.equal ( 50, True ) ( Picker.count p, Picker.pending p ))
+    , Test.test
+          "no filter words: every item shows at once"
+          (\_ ->
+              let
+                  p =
+                      Picker.streaming "t" 1
+                          |> Picker.append (List.map item names)
+                          |> typeSteps 3 [ "space" ]
+              in
+                  Test.equal ( 300, False ) ( Picker.count p, Picker.pending p ))
+    , Test.test
+          "case does not matter, and the label is kept"
+          (\_ ->
+              let
+                  p =
+                      Picker.setFilter
+                          "DIR2/file_9"
+                          (Picker.new "t" (List.map item names))
+              in
+                  Test.equal [ "Dir2/File_9.txt" ] (List.take 1 (labels p)))
+    , Test.test
+          "visible and selected read across blocks"
+          (\_ ->
+              let
+                  p =
+                      Picker.streaming "t" 1
+                          |> Picker.append (List.map item (List.take 3 names))
+                          |> Picker.append (List.map item (List.drop 3 names))
+                          |> Picker.move 4
+              in
+                  Test.equal
+                      ( List.take 4 (List.drop 2 names)
+                      , Maybe.map .label (Picker.selected p)
+                      )
+                      ( List.map .label (Picker.visible 2 4 p)
+                      , List.head (List.drop 4 names)
+                      ))
+    ]
+
+
+listerTests : List Test
+listerTests =
+    [ Test.test
+          "space f opens an empty picker at once and starts the lister"
+          (\_ ->
+              let
+                  ( m, effs ) = press "<space>f" start
+              in
+                  Test.equal
+                      ( m.mode == Picking
+                      , Maybe.map .scanning m.picker
+                      , starts effs
+                      )
+                      ( True, Just True, [ 1 ] ))
+    , Test.test
+          "NUL-separated names split across chunks are read whole"
+          (\_ ->
+              let
+                  ( m, _ ) = press "<space>f" start
+                  ( m2, _ ) =
+                      feed
+                          [ ListerOutput 1 "./a.txt\u{0000}b/c" False
+                          , ListerOutput 1 "é.txt\u{0000}d" False
+                          , ListerOutput 1 ".txt\u{0000}" False
+                          , ListerEnded 1 (Ok 0)
+                          ]
+                          m
+              in
+                  Test.equal
+                      ( [ "a.txt", "b/cé.txt", "d.txt" ], m2.message )
+                      ( pickerLabels m2, "files: 3" ))
+    , Test.test
+          "Esc stops the lister"
+          (\_ ->
+              let
+                  ( m, _ ) = press "<space>f" start
+                  ( m2, effs ) = press "<esc>" m
+              in
+                  Test.equal ( [ 1 ], Nothing ) ( stops effs, m2.lister ))
+    , Test.test
+          "a second picker stops the first lister, whose late output is ignored"
+          (\_ ->
+              let
+                  ( m, _ ) = press "<space>f" start
+                  ( m2, effs ) = press "<esc><space>f" m
+                  ( m3, _ ) =
+                      feed
+                          [ ListerOutput 1 "old\u{0000}" False
+                          , ListerError 1 "old error"
+                          , ListerEnded 1 (Ok 2)
+                          , ListerOutput 2 "new\u{0000}" False
+                          ]
+                          m2
+              in
+                  Test.equal
+                      ( stops effs, starts effs, pickerLabels m3, m3.isError )
+                      ( [ 1 ], [ 2 ], [ "new" ], False ))
+    , Test.test
+          "a picker that replaces it (a language server's answer) stops the lister"
+          (\_ ->
+              let
+                  ( m, _ ) = press "<space>f" start
+                  ( m2, effs ) =
+                      feed
+                          [ PickerStep ]
+                          { m
+                              | picker =
+                                  Just (Picker.new "references" [ item "x" ])
+                          }
+              in
+                  Test.equal ( [ 1 ], Nothing ) ( stops effs, m2.lister ))
+    , Test.test
+          "a failing lister with no items says its first stderr line"
+          (\_ ->
+              let
+                  ( m, _ ) = press "<space>f" start
+                  ( m2, _ ) =
+                      feed
+                          [ ListerError 1 "\nfd: permission denied\nmore"
+                          , ListerEnded 1 (Ok 1)
+                          ]
+                          m
+              in
+                  Test.equal
+                      ( "files: fd: permission denied", True, Nothing )
+                      ( m2.message, m2.isError, m2.picker ))
+    , Test.test
+          "stderr is kept up to its limit"
+          (\_ ->
+              let
+                  ( m, _ ) = press "<space>f" start
+                  ( m2, _ ) =
+                      feed
+                          (List.repeat
+                              300
+                              (ListerError 1 (String.repeat 100 "x")))
+                          m
+              in
+                  Test.equal
+                      (Just 4096)
+                      (Maybe.map (\l -> String.length l.err) m2.lister))
+    , Test.test
+          "output lost before it was read ends with an error, never silently"
+          (\_ ->
+              let
+                  ( m, _ ) = press "<space>f" start
+                  ( m2, _ ) =
+                      feed
+                          [ ListerOutput 1 "a\u{0000}" True
+                          , ListerEnded 1 (Ok 0)
+                          ]
+                          m
+              in
+                  Test.equal
+                      ( True, True )
+                      ( m2.isError, String.contains "lost" m2.message ))
+    , Test.test
+          "Enter with no match yet keeps the picker open while it scans"
+          (\_ ->
+              let
+                  ( m, _ ) = press "<space>fzz<ret>" start
+              in
+                  Test.equal True (m.mode == Picking))
+    , Test.test
+          "a budgeted filter asks for one step at a time"
+          (\_ ->
+              let
+                  ( m, _ ) = press "<space>f" { start | pickerBudget = 2 }
+                  ( m2, _ ) =
+                      feed
+                          [ ListerOutput
+                                1
+                                "a1\u{0000}a2\u{0000}a3\u{0000}a4\u{0000}"
+                                False
+                          ]
+                          m
+                  ( m3, effs ) = press "a" m2
+                  ( m4, effs2 ) = feed [ PickerStep ] m3
+                  laters es =
+                      List.length
+                          (List.filter
+                              (\e ->
+                                  case e of
+
+                                      Later _ ->
+                                          True
+
+                                      _ ->
+                                          False)
+                              es)
+              in
+                  Test.equal
+                      ( laters effs
+                      , pickerLabels m3
+                      , pickerLabels m4
+                      , laters effs2
+                      )
+                      ( 1, [ "a1", "a2" ], [ "a1", "a2", "a3", "a4" ], 0 ))
+    , Test.test
+          "grep streams lines: the first names the format, CR is dropped"
+          (\_ ->
+              let
+                  ( m, effs ) = press "<space>/zeta<ret>" start
+                  ( m2, _ ) =
+                      feed
+                          [ ListerOutput 1 "vimg" False
+                          , ListerOutput
+                                1
+                                "rep\nt.txt\u{0000}2:19:a zeta\r\nu.t"
+                                False
+                          , ListerOutput 1 "xt\u{0000}1:1:zeta" False
+                          , ListerEnded 1 (Ok 0)
+                          ]
+                          m
+              in
+                  Test.equal
+                      ( starts effs, pickerLabels m2 )
+                      ( [ 1 ], [ "t.txt:2:19:a zeta", "u.txt:1:1:zeta" ] ))
+    , Test.test
+          "grep with no matches closes the picker"
+          (\_ ->
+              let
+                  ( m, _ ) = press "<space>/zeta<ret>" start
+                  ( m2, _ ) =
+                      feed
+                          [ ListerOutput 1 "vimgrep\n" False
+                          , ListerEnded 1 (Ok 1)
+                          ]
+                          m
+              in
+                  Test.equal
+                      ( "no matches for zeta", Nothing )
+                      ( m2.message, Maybe.map .title m2.picker ))
+    ]
+
+
+tests : List Test
+tests =
+    [ Test.suite "picker filter" filterTests
+    , Test.suite "pickers that a lister fills" listerTests
+    ]

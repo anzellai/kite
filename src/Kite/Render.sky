@@ -1051,12 +1051,17 @@ overlayPicker m p base =
         x0 = pickerX m
         w = m.cols - 2 * x0
         listH = max 1 (body - 3)
-        n = List.length p.shown
         start = max 0 (p.index - listH + 1)
-        items = List.take listH (List.drop start p.shown)
+        items = Picker.visible start listH p
+        -- `…` while the lister runs or the filter is still testing items.
         title =
-            " " ++ p.title ++ " (" ++ String.fromInt n ++ "/"
-                ++ String.fromInt (List.length p.items)
+            " " ++ p.title ++ " (" ++ String.fromInt (Picker.count p) ++ "/"
+                ++ String.fromInt (Picker.total p)
+                ++ (if p.scanning || Picker.pending p then
+                       "…"
+
+                   else
+                       "")
                 ++ ") "
         borderRow left right fill label =
             [ text

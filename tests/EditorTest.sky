@@ -13,6 +13,7 @@ import Kite.Buffer as Buffer
 import Kite.Config as Config
 import Kite.Editor as E exposing (Effect(..), Expect(..), Mode(..), Msg(..))
 import Kite.Keymap as Keymap
+import Kite.Picker as Picker
 import Kite.Render as Render
 import Kite.Width as Width
 
@@ -618,9 +619,7 @@ miscTests =
                           }
                   m = run ":messages<ret>" m0
               in
-                  Test.equal
-                      (Just 3)
-                      (Maybe.map (\p -> List.length p.items) m.picker))
+                  Test.equal (Just 3) (Maybe.map Picker.total m.picker))
     , Test.test
           "a NUL byte makes a binary, read-only buffer"
           (\_ ->

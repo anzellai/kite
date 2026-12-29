@@ -149,7 +149,10 @@ selTests =
               Test.equal 2 (E.currentDoc (run "gl" (start "abc"))).sel.head.col)
     , Test.test
           "space f opens the file picker"
-          (\_ -> Test.equal "listing files…" (run "<space>f" (start "a")).message)
+          (\_ ->
+              Test.equal
+                  (Just "files")
+                  (Maybe.map .title (run "<space>f" (start "a")).picker))
     , Test.test
           "$ is not a Helix key (gl is)"
           (\_ -> Test.equal True (run "$" (start "abc")).isError)

@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- The file picker (`SPC f`, `SPC F`) and the grep picker (`SPC /`) open on
+  the same frame as the key and fill while `fd` / `git ls-files` / `find` or
+  `rg` / `grep` runs: the title shows `files (shown/total…)` until it ends.
+  You can type and move meanwhile. Closing the picker (Esc, Enter, another
+  picker) stops the lister and its children. Before, the picker opened only
+  once the lister had listed everything: 0.7 s at 1,000,000 files, 7 to
+  25 s in a home folder of millions.
+- The picker's filter keeps each item's lower-case label, filters what is
+  shown when the filter grows, and tests at most 100,000 items an update, so
+  a key draws in about 10 ms at 1,000,000 files (it took about 290 ms) and
+  the count finishes on the next frames. No item is left out.
+- `kite mcp` runs a picker's lister inside the call and answers once it has
+  ended, as before; at the call's limit it stops the lister and the picker
+  keeps what arrived. The picker in `state` has `scanning`.
+- New tests: `tests/tui/picker_stream.py`, `tests/bench/picker_budget.py`
+  (300,000 files), `tests/PickerTest.sky`, and lister tests in
+  `tests/e2e/test_files.py`.
+
 ## v0.1.4
 
 - Built with Sky 0.35.2, a security patch of the toolchain (flake.nix pins

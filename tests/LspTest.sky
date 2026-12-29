@@ -16,6 +16,7 @@ import Kite.Lsp.Frame as Frame
 import Kite.Lsp.Protocol as P
 import Kite.Lsp.Servers as Servers exposing (Resolution(..))
 import Kite.Mcp as Mcp exposing (SettleAction(..))
+import Kite.Picker as Picker
 import Kite.Toml as Toml
 
 
@@ -1134,7 +1135,7 @@ errorTests =
                                       String.contains
                                           "index out of range"
                                           i.label)
-                                  p.items
+                                  (Picker.shownItems p)
 
                           Nothing ->
                               False
