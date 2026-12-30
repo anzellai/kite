@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.6
+
+- Built with Sky 0.35.3, a patch of the toolchain (flake.nix pins it by
+  SHA-256). No change to keys, options or `kite.toml`.
+
 ## v0.1.5
 
 - The file picker (`SPC f`, `SPC F`) and the grep picker (`SPC /`) open on
