@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.8
+
+- Built with Sky 0.35.5, a patch of the toolchain (flake.nix pins it by
+  SHA-256). No change to keys, options or `kite.toml`.
+
 ## v0.1.7
 
 - Built with Sky 0.35.4, a patch of the toolchain (flake.nix pins it by

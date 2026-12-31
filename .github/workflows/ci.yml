@@ -1,5 +1,5 @@
 # Every group of `make test` (scripts/test.sh: unit, build, e2e, pty, bench)
-# on Linux and macOS, with the tools pinned in flake.nix (Sky 0.35.4, Go
+# on Linux and macOS, with the tools pinned in flake.nix (Sky 0.35.5, Go
 # 1.27.5, rg, fd, sd, the language servers, tmux). A budget over its limit
 # fails the job. tests/e2e/test_lists.py fails when a test is in no group or
 # CI skips a group.

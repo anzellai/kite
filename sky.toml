@@ -2,7 +2,7 @@
 # Full reference: https://github.com/anzellai/sky#skytoml
 
 name    = "kite"
-version = "0.1.7"
+version = "0.1.8"
 entry   = "src/Main.sky"
 bin     = "app"
 
